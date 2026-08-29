@@ -2,11 +2,14 @@
 
 - :class:`StageExecutor` —— 执行器抽象（构造器注入点，集成阶段可替换）。
 - :class:`MockExecutor` —— 确定性产出，MVP 默认实现（无外部依赖）。
+- :class:`LlmExecutor` —— 真实 AI 执行体（LLM 生成阶段产物，``app/llm_executor.py``；
+  ``DLC_EXECUTOR=llm`` 启用，token 从 ``DLC_LLM_API_KEY`` env 读取）。
 - :class:`OpenHandsExecutor` —— 真实 OpenHands SDK v1.43.1 的接口桩：
   本阶段**不 import openhands**，接入留到集成阶段（M-TOOL-01 integration）。
 
 测试接缝：
-- ``DLC_EXECUTOR=mock|openhands`` —— 选择执行器（默认 mock）。
+- ``DLC_EXECUTOR=mock|llm|openhands`` —— 选择执行器（默认 mock），
+  也可 ``get_executor(name)`` 显式传入覆盖。
 - ``DLC_MOCK_RESULT_STATUS`` —— 覆盖 Mock 结果状态
   （SUCCESS/FAILED/GATE_BLOCKED/NEEDS_REVIEW），用于集成验证 AT-6
   （四值业务状态 HTTP 一律 200）。
@@ -216,11 +219,20 @@ class OpenHandsExecutor(StageExecutor):
         )
 
 
-def get_executor() -> StageExecutor:
-    """执行器工厂：``DLC_EXECUTOR`` 选择 mock|openhands（默认 mock，每次调用读取环境变量）。"""
-    name = os.environ.get(_EXECUTOR_ENV, "mock").strip().lower()
-    if name == "openhands":
+def get_executor(name: str | None = None) -> StageExecutor:
+    """执行器工厂：``DLC_EXECUTOR`` 选择 mock|llm|openhands（默认 mock，每次调用读取环境变量）。
+
+    ``name`` 参数可显式覆盖环境变量（测试接缝：``get_executor("llm")``）。
+    ``llm`` 分支延迟 import ``LlmExecutor``：避免与 ``app/llm_executor.py``
+    （其模块级 import ``StageExecutor``）形成循环引用。
+    """
+    selected = (name or os.environ.get(_EXECUTOR_ENV, "mock")).strip().lower()
+    if selected == "llm":
+        from .llm_executor import LlmExecutor
+
+        return LlmExecutor()
+    if selected == "openhands":
         return OpenHandsExecutor()
-    if name != "mock":
-        logger.warning("未知执行器 %r，回退 MockExecutor", name)
+    if selected != "mock":
+        logger.warning("未知执行器 %r，回退 MockExecutor", selected)
     return MockExecutor()
