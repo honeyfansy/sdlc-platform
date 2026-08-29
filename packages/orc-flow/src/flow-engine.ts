@@ -43,6 +43,7 @@ import type {
   TemplateRef,
   TraceEvent,
 } from '@dlc/contracts';
+import { createHash } from 'node:crypto';
 import { DEFAULT_TEMPLATE } from './default-template.js';
 import {
   StageNotFoundError,
@@ -460,7 +461,7 @@ export class FlowEngineImpl implements FlowEngine {
       // 联合类型（'prepare'|'req'|...）。P1 用 as 断言；集成阶段需裁决是否放宽 StageContext。
       stageId: stageId as StageContext['stageId'],
       stageInputs,
-      traceId: `${runtime.workflowId}:${stageId}`,
+      traceId: traceIdFor(runtime.workflowId, stageId),
     };
   }
 
@@ -473,7 +474,7 @@ export class FlowEngineImpl implements FlowEngine {
     extra?: Record<string, unknown>,
   ): Promise<void> {
     const event: TraceEvent = {
-      traceId: `${runtime.workflowId}:${stageId ?? ''}`,
+      traceId: traceIdFor(runtime.workflowId, stageId),
       spanId: `${runtime.workflowId}:${stageId ?? ''}:${this.now()}`,
       type,
       stageId,
@@ -484,6 +485,11 @@ export class FlowEngineImpl implements FlowEngine {
     };
     await this.observability.emit(event);
   }
+}
+
+/** 生成 32 位十六进制 traceId（确定性，契约 schema traceId 要求 ^[0-9a-fA-F]{32}$）。 */
+function traceIdFor(workflowId: string, stageId: string | undefined): string {
+  return createHash('sha256').update(`${workflowId}:${stageId ?? ''}`).digest('hex').slice(0, 32);
 }
 
 /** 组装 StageState.failure（FAILED/GATE_BLOCKED/执行失败统一入口）。 */
