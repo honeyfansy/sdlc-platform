@@ -32,6 +32,8 @@ export {
 } from './state-machine.js';
 export { PipelineRegenerator, regeneratePipeline } from './pipeline-regenerator.js';
 export { DEFAULT_TEMPLATE } from './default-template.js';
+// SK-04 测试环节（B2）：档位分类 / 承诺登记 / 双时点调度 / L1 检查（见 src/sk04/README.md）。
+export * from './sk04/index.js';
 export {
   FlowEngineImpl,
   type FlowEngineOptions,
