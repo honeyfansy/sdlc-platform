@@ -62,6 +62,31 @@ export interface ArtifactRef {
   uri: string;
   checksum: string;
   producedBy?: string;
+  metaHeader?: MetaHeader;
+}
+
+/** 产物元信息头（契约#1 元信息头：type / stage / generated_at，L1 强制） */
+export interface MetaHeader {
+  type: string;
+  stage: string;
+  generated_at: string;
+  contractVersion: string;
+  based_on: Record<string, string>;
+}
+
+/** POST /api/v1/artifacts 写入引用：ArtifactRef 之上要求 metaHeader 必填 */
+export type ArtifactPutRef = ArtifactRef & { metaHeader: MetaHeader };
+
+/** POST /api/v1/artifacts 请求体（ArtifactPutInput） */
+export interface ArtifactPutInput {
+  ref: ArtifactPutRef;
+  content: string;
+}
+
+/** GET /api/v1/artifacts/:artifactId 响应（ArtifactResolveResult） */
+export interface ArtifactResolveResult {
+  content: string;
+  checksum: string;
 }
 
 /** 契约#3 门禁结果 */
@@ -82,4 +107,59 @@ export interface GateReport {
   decision: 'pass' | 'block' | 'flag';
   decidedBy: 'l1' | 'l2' | 'l3' | 'human';
   evidenceRef?: string;
+}
+
+// ===========================================================================
+// 以下为页面 → @dlc/api 的路由级请求/响应契约（对齐 packages/api/src/app.ts + schemas.ts）
+// ===========================================================================
+
+/** GET /api/v1/health */
+export interface HealthResult {
+  ok: boolean;
+  service: string;
+}
+
+/** POST /api/v1/projects/:projectId/start（StartWorkflowResult） */
+export interface StartWorkflowResult {
+  workflowId: string;
+  /** true = 二次触发被 REJECT_DUPLICATE 拒绝（防双跑），返回原 handle */
+  alreadyRunning: boolean;
+}
+
+/** GET /api/v1/projects/:projectId/running */
+export interface RunningResult {
+  running: boolean;
+}
+
+/** 审批决策值（契约#4 HumanGateDecision.decision） */
+export type HumanDecisionValue = 'approve' | 'reject' | 'request-changes';
+
+/** 契约#4 人工把关决策（命令模式） */
+export interface HumanGateDecision {
+  decision: HumanDecisionValue;
+  reviewer: string;
+  comment?: string;
+  timestamp: string;
+}
+
+/** POST /api/v1/stages/:stageId/decisions 请求体（SubmitDecisionInput，FR-01 幂等信封） */
+export interface SubmitDecisionInput {
+  requestId: string;
+  projectId: string;
+  stageId: string;
+  decision: HumanGateDecision;
+}
+
+/** POST /api/v1/stages/:stageId/retry 请求体（RetryStageSignal） */
+export interface RetryStageSignal {
+  requestId: string;
+  projectId: string;
+  stageId: string;
+  /** 打回原因，重执行时作为改进输入（F-403） */
+  reason?: string;
+}
+
+/** 写命令（decisions / retry / start）成功响应 */
+export interface OkResult {
+  ok: boolean;
 }

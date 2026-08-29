@@ -1,7 +1,16 @@
 // 运行时配置
 
 import type { RunTimeLayoutConfig } from '@umijs/max';
+import { App as AntdApp } from 'antd';
 import TagSwitcher from '@/components/TagSwitcher';
+
+/**
+ * 用 antd <App> 包裹整棵应用树，使 message/modal/notification 走 context
+ * （antd v5 静态方法无 context，会告警且吃不到 ConfigProvider 主题）。
+ */
+export function rootContainer(container: React.ReactNode) {
+  return <AntdApp>{container}</AntdApp>;
+}
 
 // 全局初始化数据配置，用于 Layout 用户信息和权限初始化
 // 更多信息见文档：https://umijs.org/docs/api/runtime-config#getinitialstate
