@@ -26,8 +26,9 @@ const DEP_RULES = {
   'orc-human': ['contracts', 'contracts-internal'],
   'orc-artifact': ['contracts', 'contracts-internal'],
   'orc-config': ['contracts', 'contracts-internal'],
-  api: ['contracts', 'contracts-internal', 'orc-flow', 'orc-gate', 'orc-human', 'orc-artifact', 'orc-config', 'observability'], // 组合根：依赖注入接线所有编排模块
-  worker: ['contracts', 'contracts-internal', 'orc-flow', 'orc-gate', 'orc-human', 'orc-artifact', 'orc-config', 'observability'], // 组合根：Temporal worker 装配
+  'tool-client': ['contracts', 'contracts-internal'], // M-TOOL-01 边车 HTTP 客户端共享包（叶子：只依赖数据契约 + 接缝类型）
+  api: ['contracts', 'contracts-internal', 'orc-flow', 'orc-gate', 'orc-human', 'orc-artifact', 'orc-config', 'observability', 'tool-client'], // 组合根：依赖注入接线所有编排模块
+  worker: ['contracts', 'contracts-internal', 'orc-flow', 'orc-gate', 'orc-human', 'orc-artifact', 'orc-config', 'observability', 'tool-client'], // 组合根：Temporal worker 装配
 };
 
 const PKG_RE = /[\\/]packages[\\/]([^\\/]+)[\\/]/;

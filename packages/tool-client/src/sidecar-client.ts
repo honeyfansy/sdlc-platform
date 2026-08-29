@@ -1,8 +1,11 @@
 /**
- * @dlc/api — SidecarHttpClient（M-TOOL-01 真实边车 HTTP 客户端，P6 I3-1）。
+ * @dlc/tool-client — SidecarHttpClient（M-TOOL-01 真实边车 HTTP 客户端，P6 I3-1）。
  *
  * 职责：编排层调用 Python 边车（packages/sidecar）的 TS 客户端，实现 ToolExecutor 接缝
  * （executeStage / health），替代 MockToolExecutor 作为真实执行体。
+ *
+ * 下沉来源：本文件自 @dlc/api 下沉到共享包 @dlc/tool-client（api 与 worker 两个组合根共用；
+ * worker 的 defaultActivityDeps 已切换到本客户端，见 packages/worker/src/worker.ts）。
  *
  * HTTP 契约（与 packages/sidecar/app/main.py 对齐，只读不改）：
  *   POST /v1/stages/run   请求体 = { context: StageContext, config: StageConfig }；

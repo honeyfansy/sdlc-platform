@@ -53,6 +53,9 @@ importers:
       '@dlc/orc-human':
         specifier: workspace:^
         version: link:../orc-human
+      '@dlc/tool-client':
+        specifier: workspace:^
+        version: link:../tool-client
       fastify:
         specifier: ^5.12.1
         version: 5.12.1
@@ -186,6 +189,19 @@ importers:
         specifier: ^5.9.3
         version: 5.9.3
 
+  packages/tool-client:
+    dependencies:
+      '@dlc/contracts':
+        specifier: workspace:*
+        version: link:../contracts
+      '@dlc/contracts-internal':
+        specifier: workspace:*
+        version: link:../contracts-internal
+    devDependencies:
+      typescript:
+        specifier: ^5.9.3
+        version: 5.9.3
+
   packages/worker:
     dependencies:
       '@dlc/contracts':
@@ -206,6 +222,9 @@ importers:
       '@dlc/orc-human':
         specifier: workspace:*
         version: link:../orc-human
+      '@dlc/tool-client':
+        specifier: workspace:*
+        version: link:../tool-client
       '@temporalio/activity':
         specifier: ^1.23.0
         version: 1.23.0

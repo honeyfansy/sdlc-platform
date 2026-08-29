@@ -16,6 +16,7 @@ import {
   buildApp,
   MOCK_SUCCESS_RESULT,
   MockToolExecutor,
+  SidecarHttpClient,
   stageStatusToHttp,
 } from '../src/index.js';
 import { failedResult, gateBlockedResult } from './helpers.js';
@@ -49,6 +50,22 @@ describe('assemble 组合根装配', () => {
     const runtime = await assemble({ namespace: 'acme', now });
     const result = await runtime.flowEngine.start({ projectId: 'p2' });
     expect(result.workflowId).toBe('acme:p2');
+  });
+});
+
+describe('assemble 边车接线（M-TOOL-01 SidecarHttpClient）', () => {
+  it('assemble({sidecarBaseUrl}) → toolExecutor 为 SidecarHttpClient（真实边车 HTTP 执行体）', async () => {
+    const runtime = await assemble({ sidecarBaseUrl: 'http://localhost:8000' });
+    expect(runtime.toolExecutor).toBeInstanceOf(SidecarHttpClient);
+  });
+
+  it('assemble() 缺省仍为 MockToolExecutor；显式 toolExecutor 优先于 sidecarBaseUrl', async () => {
+    const runtime = await assemble();
+    expect(runtime.toolExecutor).toBeInstanceOf(MockToolExecutor);
+
+    const custom = new MockToolExecutor();
+    const withBoth = await assemble({ sidecarBaseUrl: 'http://localhost:8000', toolExecutor: custom });
+    expect(withBoth.toolExecutor).toBe(custom);
   });
 });
 

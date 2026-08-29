@@ -39,7 +39,7 @@ import { HITLOrchestratorImpl } from '@dlc/orc-human';
 import { DEFAULT_TEMPLATE, FlowEngineImpl } from '@dlc/orc-flow';
 import type { FlowEngineOptions } from '@dlc/orc-flow';
 import { MemoryJsonlSink, ObservabilityImpl } from '@dlc/observability';
-import { SidecarHttpClient } from './sidecar-client.js';
+import { SidecarHttpClient } from '@dlc/tool-client';
 
 /** 确定性成功结果（所有阶段缺省输出；真实边车返回前仅作占位）。 */
 export const MOCK_SUCCESS_RESULT: StageResult = {

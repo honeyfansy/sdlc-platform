@@ -32,6 +32,7 @@
     "@dlc/orc-artifact": "workspace:*",
     "@dlc/orc-gate": "workspace:*",
     "@dlc/orc-human": "workspace:*",
+    "@dlc/tool-client": "workspace:*",
     "@temporalio/activity": "^1.23.0",
     "@temporalio/client": "^1.23.0",
     "@temporalio/common": "^1.23.0",

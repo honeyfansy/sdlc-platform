@@ -1,5 +1,5 @@
 /**
- * @dlc/api — SidecarHttpClient 测试（I3-1：真实边车 HTTP 客户端）。
+ * @dlc/tool-client — SidecarHttpClient 测试（I3-1：真实边车 HTTP 客户端）。
  *
  * 覆盖（注入 fetchImpl mock，不起真实边车）：
  *  - executeStage 请求体格式（url/method/content-type/body = {context, config}）；
@@ -7,19 +7,20 @@
  *  - health 解析（含 modelTemplate null → undefined 归一，Python DLC_MODEL_TEMPLATE 未设置场景）；
  *  - 错误语义：非 2xx → SidecarHttpError（status + body 摘要）；网络错误原样上抛；
  *    超时（AbortController）上抛 AbortError；2xx 非法响应 → SidecarProtocolError；
- *  - 构造：缺省 baseUrl / env DLC_SIDECAR_BASE / 尾部斜杠归一；
- *  - 组合根装配：assemble({sidecarBaseUrl}) 切换 SidecarHttpClient，显式 toolExecutor 优先。
+ *  - 构造：缺省 baseUrl / env DLC_SIDECAR_BASE / 尾部斜杠归一。
+ *
+ * 注：assemble({sidecarBaseUrl}) 组合根接线测试留在 @dlc/api（tests/compose.test.ts，
+ * 组合根行为属于 api 包）；本包只测客户端自身。makeArtifactRef/sha256 为内联的最小
+ * 复刻（原 api tests/helpers.ts 的对应函数），保持本测试自包含、不跨包 import。
  */
+import { createHash } from 'node:crypto';
 import { describe, expect, it, vi } from 'vitest';
-import type { StageConfig, StageContext, StageResult } from '@dlc/contracts';
+import type { ArtifactRef, StageConfig, StageContext, StageResult } from '@dlc/contracts';
 import {
-  assemble,
-  MockToolExecutor,
   SidecarHttpClient,
   SidecarHttpError,
   SidecarProtocolError,
 } from '../src/index.js';
-import { makeArtifactRef, sha256 } from './helpers.js';
 
 type MockFetch = (input: RequestInfo | URL, init?: RequestInit) => Promise<Response>;
 
@@ -31,6 +32,31 @@ const OK_RESULT: StageResult = {
   artifacts: [],
   metrics: { tokens: 10, durationMs: 5, retries: 0 },
 };
+
+/** 合法 ArtifactRef（checksum 需满足 artifact-ref schema，否则 L1 校验会拒）。 */
+function makeArtifactRef(artifactId = 'req-primary'): ArtifactRef {
+  return {
+    artifactId,
+    type: 'req-doc',
+    stage: 'req',
+    version: 'v1',
+    uri: `artifacts/demo-1/req/${artifactId}@v1.json`,
+    checksum: 'ignored',
+    producedBy: 'mock',
+    metaHeader: {
+      type: 'req-doc',
+      stage: 'req',
+      generated_at: '2026-01-01T00:00:00.000Z',
+      contractVersion: '1.0.0',
+      based_on: {},
+    },
+  };
+}
+
+/** sha256 hex（确定性，同 seed 同值）。 */
+function sha256(content: string): string {
+  return createHash('sha256').update(content, 'utf8').digest('hex');
+}
 
 /** 构造 json Response（默认 200）。 */
 function jsonResponse(body: unknown, status = 200): Response {
@@ -207,7 +233,7 @@ describe('SidecarHttpClient 错误语义', () => {
   });
 });
 
-describe('SidecarHttpClient 构造与组合根装配', () => {
+describe('SidecarHttpClient 构造', () => {
   it('缺省 baseUrl = http://localhost:8000', async () => {
     const fetchImpl = vi.fn<MockFetch>(async () => jsonResponse(OK_RESULT));
     const client = new SidecarHttpClient(undefined, { fetchImpl });
@@ -229,19 +255,5 @@ describe('SidecarHttpClient 构造与组合根装配', () => {
       if (prev === undefined) delete process.env.DLC_SIDECAR_BASE;
       else process.env.DLC_SIDECAR_BASE = prev;
     }
-  });
-
-  it('assemble({sidecarBaseUrl}) → toolExecutor 为 SidecarHttpClient', async () => {
-    const runtime = await assemble({ sidecarBaseUrl: 'http://localhost:8000' });
-    expect(runtime.toolExecutor).toBeInstanceOf(SidecarHttpClient);
-  });
-
-  it('assemble() 缺省仍为 MockToolExecutor；显式 toolExecutor 优先于 sidecarBaseUrl', async () => {
-    const runtime = await assemble();
-    expect(runtime.toolExecutor).toBeInstanceOf(MockToolExecutor);
-
-    const custom = new MockToolExecutor();
-    const withBoth = await assemble({ sidecarBaseUrl: 'http://localhost:8000', toolExecutor: custom });
-    expect(withBoth.toolExecutor).toBe(custom);
   });
 });

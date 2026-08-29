@@ -10,7 +10,7 @@
  *   ObservabilityImpl(MemoryJsonlSink) ← M-XCUT-01
  *   GateChainImpl({artifactStore, observability}) ← M-ORC-02（l3Evaluator 缺省 MockEvaluator）
  *   HITLOrchestratorImpl({artifactStore, observability}) ← M-ORC-03
- *   StubToolExecutor ← M-TOOL-01（MVP 占位；集成阶段换真实边车 HTTP 客户端）
+ *   SidecarHttpClient ← M-TOOL-01（真实边车 HTTP 客户端，共享包 @dlc/tool-client）
  *
  * 真实 Temporal server 联调：`createWorker({ connection, taskQueue })` 即可（environment 起来即接）。
  */
@@ -23,16 +23,17 @@ import { ArtifactStoreImpl, InMemoryStorage } from '@dlc/orc-artifact';
 import { GateChainImpl } from '@dlc/orc-gate';
 import { HITLOrchestratorImpl } from '@dlc/orc-human';
 import { MemoryJsonlSink, ObservabilityImpl } from '@dlc/observability';
+import { SidecarHttpClient } from '@dlc/tool-client';
 import { Worker, type NativeConnection } from '@temporalio/worker';
 import { executeStageActivity, setActivityDeps, type ActivityDeps } from './activities.js';
 
 // ---------------------------------------------------------------------------
-// 默认装配（MVP 内存实现；真实边车/DB/Langfuse 留集成阶段）
+// 默认装配（内存实现 + 真实边车 HTTP 客户端；DB/Langfuse 留集成阶段）
 // ---------------------------------------------------------------------------
 
 /**
  * 确定性占位 ToolExecutor（M-TOOL-01 接缝实现）：全部 SUCCESS、无产物。
- * 集成阶段替换为真实边车 HTTP 客户端（POST /v1/stages/run，P6）。
+ * 保留导出供测试/确定性回退使用（默认装配已切换到真实边车 SidecarHttpClient）。
  */
 export class StubToolExecutor implements ToolExecutor {
   async executeStage(_ctx: StageContext, _cfg: StageConfig): Promise<StageResult> {
@@ -48,12 +49,16 @@ export class StubToolExecutor implements ToolExecutor {
   }
 }
 
-/** 默认 Activity 依赖装配（可整体覆写：`createWorker({ deps })`）。 */
+/**
+ * 默认 Activity 依赖装配（可整体覆写：`createWorker({ deps })`）。
+ * toolExecutor = 真实边车 SidecarHttpClient（baseUrl 缺省读 env DLC_SIDECAR_BASE，
+ * 再缺省 http://localhost:8000；构造不发网络请求，executeStage/health 时才调边车）。
+ */
 export function defaultActivityDeps(): ActivityDeps {
   const artifactStore = new ArtifactStoreImpl(new InMemoryStorage());
   const observability = new ObservabilityImpl({ sink: new MemoryJsonlSink() });
   return {
-    toolExecutor: new StubToolExecutor(),
+    toolExecutor: new SidecarHttpClient(),
     gateChain: new GateChainImpl({ artifactStore, observability }),
     hitlOrchestrator: new HITLOrchestratorImpl({ artifactStore, observability }),
     artifactStore,

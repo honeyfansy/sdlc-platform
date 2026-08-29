@@ -53,6 +53,8 @@ const RULE_CONFIG = {
       // 精确包名（优先于通配）：observability 实现 Observability 接缝，contracts-internal 依赖数据契约
       observability: [CONTRACTS_EXTERNAL, CONTRACTS_INTERNAL],
       'contracts-internal': [CONTRACTS_EXTERNAL],
+      // 工具层共享包（M-TOOL-01）：SidecarHttpClient 实现 ToolExecutor 接缝，叶子包
+      'tool-client': [CONTRACTS_EXTERNAL, CONTRACTS_INTERNAL],
       // 组合根：api/worker 装配全部编排模块（依赖注入接线，AT-1 唯一放开的出口）
       api: [
         CONTRACTS_EXTERNAL,
@@ -63,6 +65,7 @@ const RULE_CONFIG = {
         '@dlc/orc-artifact',
         '@dlc/orc-config',
         '@dlc/observability',
+        '@dlc/tool-client',
       ],
       worker: [
         CONTRACTS_EXTERNAL,
@@ -73,6 +76,7 @@ const RULE_CONFIG = {
         '@dlc/orc-artifact',
         '@dlc/orc-config',
         '@dlc/observability',
+        '@dlc/tool-client',
       ],
     },
   },
