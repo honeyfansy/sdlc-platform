@@ -11,8 +11,8 @@
  *     ├─ ObservabilityImpl({sink: MemoryJsonlSink()})    ← M-XCUT-01（叶子；MVP 内存 sink 不写文件）
  *     ├─ GateChainImpl({artifactStore, observability})   ← M-ORC-02（l3Evaluator 缺省 MockEvaluator）
  *     ├─ HITLOrchestratorImpl({artifactStore, observability}) ← M-ORC-03
- *     ├─ MockToolExecutor                                 ← M-TOOL-01（确定性内存执行体；真实边车
- *     │                                                      HTTP 客户端留集成阶段 P6）
+ *     ├─ MockToolExecutor / SidecarHttpClient        ← M-TOOL-01（确定性内存执行体；
+ *     │     传 sidecarBaseUrl 时换真实边车 HTTP 客户端 P6）
  *     └─ FlowEngineImpl({gateChain, hitlOrchestrator, artifactStore,
  *                        configService, toolExecutor, observability}) ← M-ORC-01（状态机唯一写者 AT-3）
  *
@@ -20,8 +20,9 @@
  *  - api 是组合根（eslint DEP_RULES 放开），是唯一可 import 全部 orc-* + observability + contracts
  *    + contracts-internal 的出口；不得 import 其他组合根（worker）。
  *  - 各模块构造器注入接口（依赖倒置），本文件只做物理接线，不改任何模块源码。
- *  - MVP 全部走内存实现（InMemoryStorage / InMemoryTemplateRepository / MemoryJsonlSink /
- *    MockToolExecutor），不写文件、不起网络、不起真实 Temporal/边车 —— 集成阶段逐个换真实实现。
+ *  - MVP 缺省全部走内存实现（InMemoryStorage / InMemoryTemplateRepository / MemoryJsonlSink /
+ *    MockToolExecutor），不写文件、不起网络、不起真实 Temporal/边车 —— 集成阶段逐个换真实实现
+ *    （边车：assemble({ sidecarBaseUrl }) 即切换 SidecarHttpClient）。
  */
 import type {
   ArtifactStore,
@@ -38,6 +39,7 @@ import { HITLOrchestratorImpl } from '@dlc/orc-human';
 import { DEFAULT_TEMPLATE, FlowEngineImpl } from '@dlc/orc-flow';
 import type { FlowEngineOptions } from '@dlc/orc-flow';
 import { MemoryJsonlSink, ObservabilityImpl } from '@dlc/observability';
+import { SidecarHttpClient } from './sidecar-client.js';
 
 /** 确定性成功结果（所有阶段缺省输出；真实边车返回前仅作占位）。 */
 export const MOCK_SUCCESS_RESULT: StageResult = {
@@ -79,8 +81,10 @@ export interface AssembleOptions {
   namespace?: string;
   /** 时钟（默认 ISO now，FlowEngineOptions.now）。 */
   now?: () => string;
-  /** 工具执行体（默认 MockToolExecutor，全部 SUCCESS）。 */
+  /** 工具执行体（默认 MockToolExecutor，全部 SUCCESS；显式注入优先于 sidecarBaseUrl）。 */
   toolExecutor?: ToolExecutor;
+  /** 边车 baseUrl：传入时用 SidecarHttpClient 替代 MockToolExecutor（真实 HTTP 执行体，P6 I3-1）。 */
+  sidecarBaseUrl?: string;
   /** 项目 → 流程模板解析（默认 DEFAULT_TEMPLATE，FlowEngineOptions.resolveTemplate）。 */
   resolveTemplate?: (projectId: string) => Promise<FlowTemplate>;
 }
@@ -112,7 +116,9 @@ export async function assemble(options: AssembleOptions = {}): Promise<ComposedR
   // ---- 依赖注入接线（单向无环）----
   const gateChain = new GateChainImpl({ artifactStore, observability }); // l3Evaluator 缺省 MockEvaluator
   const hitlOrchestrator = new HITLOrchestratorImpl({ artifactStore, observability });
-  const toolExecutor = options.toolExecutor ?? new MockToolExecutor();
+  const toolExecutor =
+    options.toolExecutor ??
+    (options.sidecarBaseUrl ? new SidecarHttpClient(options.sidecarBaseUrl) : new MockToolExecutor());
 
   const flowEngineOptions: FlowEngineOptions = {
     gateChain,

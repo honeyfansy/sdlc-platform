@@ -1,0 +1,212 @@
+/**
+ * @dlc/api — SidecarHttpClient（M-TOOL-01 真实边车 HTTP 客户端，P6 I3-1）。
+ *
+ * 职责：编排层调用 Python 边车（packages/sidecar）的 TS 客户端，实现 ToolExecutor 接缝
+ * （executeStage / health），替代 MockToolExecutor 作为真实执行体。
+ *
+ * HTTP 契约（与 packages/sidecar/app/main.py 对齐，只读不改）：
+ *   POST /v1/stages/run   请求体 = { context: StageContext, config: StageConfig }；
+ *                         响应体 = StageResult 超集（额外 conversationId，本客户端剥离，
+ *                         返回对象严格保持 StageResult 契约五字段）。
+ *   GET  /v1/health       响应体 = { ok, modelTemplate, version }（modelTemplate 可 null，
+ *                         归一化为 undefined，符合 ToolHealth 可选字段）。
+ *
+ * 错误语义：
+ *   - 非 2xx          → 抛 SidecarHttpError（status + body 摘要，不吞）。
+ *   - 网络错误/超时   → 原样上抛（fetch 拒绝 / AbortError），调用方自行处理。
+ *   - 2xx 但响应体非法（非 JSON / L1 校验不过）→ 抛 SidecarProtocolError（契约对齐防线）。
+ *
+ * 可测性：fetchImpl 可注入（单测 mock，不起真实边车）；timeoutMs 走 AbortController
+ * 超时（默认 30000ms，timer unref 不阻塞进程退出）。
+ */
+import { validateStageResult } from '@dlc/contracts';
+import type {
+  ArtifactRef,
+  Failure,
+  GateReport,
+  Metrics,
+  StageConfig,
+  StageContext,
+  StageResult,
+} from '@dlc/contracts';
+import type { ToolExecutor, ToolHealth } from '@dlc/contracts-internal';
+
+/** 边车 HTTP 调用失败（非 2xx）：携带 status 与响应体摘要。 */
+export class SidecarHttpError extends Error {
+  readonly status: number;
+  /** 响应体摘要（截断到 BODY_SUMMARY_MAX 字符）。 */
+  readonly body: string;
+
+  constructor(status: number, body: string) {
+    super(`Sidecar HTTP ${status}: ${body}`);
+    this.name = 'SidecarHttpError';
+    this.status = status;
+    this.body = body;
+  }
+}
+
+/** 边车 2xx 但响应体非法（非 JSON / L1 契约校验不过）。 */
+export class SidecarProtocolError extends Error {
+  readonly issues: string[];
+
+  constructor(message: string, issues: string[] = []) {
+    super(message);
+    this.name = 'SidecarProtocolError';
+    this.issues = issues;
+  }
+}
+
+export interface SidecarClientOptions {
+  /** fetch 实现注入（默认 Node 24 全局 fetch；单测 mock 用）。 */
+  fetchImpl?: typeof fetch;
+  /** 单次请求超时 ms（默认 30000；0/负值 = 立即超时，由调用方自担）。 */
+  timeoutMs?: number;
+}
+
+const DEFAULT_BASE_URL = 'http://localhost:8000';
+const DEFAULT_TIMEOUT_MS = 30_000;
+const BODY_SUMMARY_MAX = 500;
+const STAGE_RESULT_STATUSES = ['SUCCESS', 'FAILED', 'GATE_BLOCKED', 'NEEDS_REVIEW'] as const;
+
+/** baseUrl 尾部斜杠归一（'http://h:8000/' → 'http://h:8000'，避免双斜杠路径）。 */
+function normalizeBaseUrl(baseUrl: string): string {
+  return baseUrl.replace(/\/+$/, '');
+}
+
+/** 非 2xx 时读取响应体摘要（截断；空体给占位说明）。 */
+async function readBodySummary(res: Response): Promise<string> {
+  let text = '';
+  try {
+    text = await res.text();
+  } catch {
+    text = '';
+  }
+  const trimmed = text.trim();
+  if (trimmed.length === 0) return '(empty body)';
+  return trimmed.length > BODY_SUMMARY_MAX ? `${trimmed.slice(0, BODY_SUMMARY_MAX)}…` : trimmed;
+}
+
+/**
+ * 把边车响应 JSON 解析为 StageResult：
+ * - 只挑选契约五字段（status/artifacts/gateReport/failure/metrics），额外字段
+ *   （如 conversationId）一律剥离 —— 不破坏 StageResult 契约（schema additionalProperties=false）。
+ * - 可选字段（gateReport/failure）遇 null/undefined 时省略（Python 侧 model_dump 可能带 null）。
+ * - 挑完后做 L1 ajv 校验（@dlc/contracts validateStageResult），不过抛 SidecarProtocolError。
+ */
+function parseStageResult(data: unknown): StageResult {
+  if (typeof data !== 'object' || data === null) {
+    throw new SidecarProtocolError('Sidecar 响应体不是 JSON 对象');
+  }
+  const record = data as Record<string, unknown>;
+
+  const status = record['status'];
+  if (
+    typeof status !== 'string' ||
+    !(STAGE_RESULT_STATUSES as readonly string[]).includes(status)
+  ) {
+    throw new SidecarProtocolError(
+      `Sidecar 响应 status 非法: ${String(status)}（期望 SUCCESS/FAILED/GATE_BLOCKED/NEEDS_REVIEW）`,
+    );
+  }
+
+  const picked: Record<string, unknown> = {
+    status,
+    artifacts: record['artifacts'] ?? [],
+    metrics: record['metrics'],
+  };
+  if (record['gateReport'] != null) picked['gateReport'] = record['gateReport'];
+  if (record['failure'] != null) picked['failure'] = record['failure'];
+
+  const check = validateStageResult(picked);
+  if (!check.valid) {
+    const issues = check.issues.map((i) => `${i.instancePath || '/'} ${i.message ?? i.keyword}`.trim());
+    throw new SidecarProtocolError(
+      `Sidecar 响应不满足 StageResult 契约（L1 校验不过）: ${issues.join('; ') || '未知原因'}`,
+      issues,
+    );
+  }
+
+  return {
+    status: status as StageResult['status'],
+    artifacts: picked['artifacts'] as ArtifactRef[],
+    metrics: picked['metrics'] as Metrics,
+    ...(picked['gateReport'] !== undefined ? { gateReport: picked['gateReport'] as GateReport } : {}),
+    ...(picked['failure'] !== undefined ? { failure: picked['failure'] as Failure } : {}),
+  };
+}
+
+/**
+ * 真实边车执行体（M-TOOL-01 接缝实现）。
+ *
+ * 构造：baseUrl 缺省从 env DLC_SIDECAR_BASE 读，再缺省 http://localhost:8000；
+ *       opts.fetchImpl 缺省 Node 全局 fetch；opts.timeoutMs 缺省 30000。
+ */
+export class SidecarHttpClient implements ToolExecutor {
+  private readonly baseUrl: string;
+  private readonly fetchImpl: typeof fetch;
+  private readonly timeoutMs: number;
+
+  constructor(baseUrl?: string, opts: SidecarClientOptions = {}) {
+    this.baseUrl = normalizeBaseUrl(baseUrl ?? process.env.DLC_SIDECAR_BASE ?? DEFAULT_BASE_URL);
+    this.fetchImpl = opts.fetchImpl ?? fetch;
+    this.timeoutMs = opts.timeoutMs ?? DEFAULT_TIMEOUT_MS;
+  }
+
+  /** 执行一个阶段 = 一次边车 Conversation run（POST /v1/stages/run）。 */
+  async executeStage(ctx: StageContext, cfg: StageConfig): Promise<StageResult> {
+    const { signal, done } = this.withTimeout();
+    try {
+      const res = await this.fetchImpl(`${this.baseUrl}/v1/stages/run`, {
+        method: 'POST',
+        headers: { 'content-type': 'application/json' },
+        body: JSON.stringify({ context: ctx, config: cfg }),
+        signal,
+      });
+      if (!res.ok) {
+        throw new SidecarHttpError(res.status, await readBodySummary(res));
+      }
+      let data: unknown;
+      try {
+        data = await res.json();
+      } catch (cause) {
+        throw new SidecarProtocolError(
+          'Sidecar 2xx 响应体不是合法 JSON',
+          [cause instanceof Error ? cause.message : String(cause)],
+        );
+      }
+      return parseStageResult(data);
+    } finally {
+      done();
+    }
+  }
+
+  /** 边车健康检查（GET /v1/health，含 modelTemplate 断言 I-22）。 */
+  async health(): Promise<ToolHealth> {
+    const { signal, done } = this.withTimeout();
+    try {
+      const res = await this.fetchImpl(`${this.baseUrl}/v1/health`, {
+        method: 'GET',
+        signal,
+      });
+      if (!res.ok) {
+        throw new SidecarHttpError(res.status, await readBodySummary(res));
+      }
+      const data = (await res.json()) as Partial<ToolHealth> | null;
+      return {
+        ok: data?.ok === true,
+        ...(data?.modelTemplate != null ? { modelTemplate: data.modelTemplate } : {}),
+        ...(data?.version != null ? { version: data.version } : {}),
+      };
+    } finally {
+      done();
+    }
+  }
+
+  /** AbortController 超时：timeoutMs 后 abort；done() 在 finally 清理定时器。 */
+  private withTimeout(): { signal: AbortSignal; done: () => void } {
+    const controller = new AbortController();
+    const timer = setTimeout(() => controller.abort(), this.timeoutMs);
+    timer.unref?.();
+    return { signal: controller.signal, done: () => clearTimeout(timer) };
+  }
+}

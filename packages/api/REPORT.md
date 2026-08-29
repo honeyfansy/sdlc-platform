@@ -127,3 +127,51 @@ pnpm lint                       # turbo 10/10
 pnpm test                       # turbo 20/20
 pnpm arch:check                 # 6/6 PASS（AT-1~AT-6）
 ```
+
+## 9. I3-1 补充：真实边车 HTTP 客户端（`SidecarHttpClient`）
+
+> 作者：I3-1 subagent（TS 侧 ToolExecutor 实现，接 P6 Python 边车）｜目标：`MockToolExecutor` → 真实 HTTP 执行体。
+
+### 9.1 交付内容
+
+| 文件 | 变更 | 职责 |
+|------|------|------|
+| `src/sidecar-client.ts` | **新增** | `SidecarHttpClient implements ToolExecutor`（executeStage / health）+ `SidecarHttpError` + `SidecarProtocolError` + `SidecarClientOptions` |
+| `src/compose.ts` | 修改 | `AssembleOptions` 新增 `sidecarBaseUrl?: string`；`assemble()` 中 `options.toolExecutor ?? (options.sidecarBaseUrl ? new SidecarHttpClient(options.sidecarBaseUrl) : new MockToolExecutor())`，其余装配逻辑零改动 |
+| `src/index.ts` | 修改 | 导出 `SidecarHttpClient` / `SidecarHttpError` / `SidecarProtocolError` / `type SidecarClientOptions` |
+| `tests/sidecar-client.test.ts` | **新增** | 18 用例（注入 `fetchImpl` mock，不起真实边车） |
+
+### 9.2 契约对齐（与 `packages/sidecar/app/main.py`，只读不改）
+
+| 边车端点 | 客户端行为 | 对齐点 |
+|----------|-----------|--------|
+| `POST /v1/stages/run` | body = `JSON.stringify({context: ctx, config: cfg})`，`content-type: application/json` | 请求体 = `StageRunRequest{context, config}` |
+| 响应 = StageResult + `conversationId` | **只挑选契约五字段**（status/artifacts/gateReport/failure/metrics）返回全新对象，`conversationId` 剥离——StageResult schema `additionalProperties: false`，直接透传会破坏契约 | 响应 = `StageRunResponse(StageResult 超集)` |
+| `GET /v1/health` | 返回 `{ok, modelTemplate?, version?}` | `modelTemplate: null`（Python 侧 `DLC_MODEL_TEMPLATE` 未设置）归一为 `undefined`，符合 `ToolHealth` 可选字段 |
+| 业务状态四值（AT-6） | 一律按 200 响应体解析，不做 HTTP 层状态映射 | SUCCESS/FAILED/GATE_BLOCKED/NEEDS_REVIEW 均为业务状态 |
+
+- **L1 契约防线**：挑选出的五字段对象再走 `@dlc/contracts` 的 `validateStageResult`（ajv）校验，不过抛 `SidecarProtocolError`（含 issue 明细）——响应漂移在客户端即被拦截，不流入编排层。
+- **接缝签名零改动**：`ToolExecutor`（contracts-internal，冻结）一字未动；`SidecarHttpClient implements ToolExecutor` 由 TS 结构检查保证一致。
+- **可注入性**：`fetchImpl`（单测 mock）/ `timeoutMs`（AbortController，默认 30000ms，timer `unref` 不阻塞退出）；baseUrl 缺省读 `env DLC_SIDECAR_BASE`，再缺省 `http://localhost:8000`，尾部斜杠归一。
+
+### 9.3 错误语义
+
+| 场景 | 行为 | 说明 |
+|------|------|------|
+| 非 2xx | 抛 `SidecarHttpError`（`status` + body 摘要，截断 500 字符，空体 → `(empty body)`） | 不吞；调用方（编排层/集成）可据此区分协议失败与业务失败 |
+| 网络错误（fetch 拒绝） | 原样上抛（TypeError 等） | 不吞、不包装 |
+| 超时 | AbortController abort → fetch 拒绝 `AbortError`，原样上抛 | `timeoutMs` 默认 30000 |
+| 2xx 非 JSON / 非法 status / L1 校验不过 | 抛 `SidecarProtocolError`（含 issues） | 契约防线，防响应漂移静默流入 |
+
+### 9.4 测试（api 包 31 → 49 用例全绿）
+
+`tests/sidecar-client.test.ts` 18 用例：请求体格式（url/method/headers/body 含 context+config）、响应解析（五字段 + 忽略 conversationId）、可选字段 null 归一、health 解析（含 `ok:false` 透传）、非 2xx → `SidecarHttpError`（status+body 摘要、空体占位）、网络错误上抛、超时（AbortError）、2xx 非法响应 → `SidecarProtocolError`、baseUrl 缺省/env/斜杠归一、`assemble({sidecarBaseUrl})` 切换 + 显式 `toolExecutor` 优先级。
+
+验证命令（全绿）：`pnpm --dir packages/api test` → 4 files / **49 tests passed**；`lint` 0 errors；`build` tsc pass；根 `pnpm build` 10/10、`pnpm lint` 10/10、`pnpm test` 20/20、`pnpm arch:check` 6/6 PASS。
+
+### 9.5 遗留 TODO（集成阶段）
+
+- [ ] **真实边车联调验证**：起 Python 边车（`packages/sidecar`，uvicorn `:8000`）→ `assemble({sidecarBaseUrl})` 或 `DLC_SIDECAR_BASE` 环境变量 → 走一遍 start→executeStage→health 的真实链路；用 `DLC_MOCK_RESULT_STATUS` 覆盖四值业务状态验证 AT-6 仍 200。
+- [ ] **conversationId 消费**：当前客户端按契约剥离会话锚点；集成阶段可考虑在调用侧透出 `conversationId`（如附到 TraceEvent/观测 span）供幂等重放与 OpenHands 会话续跑复用（边车 `generate_conversation_id` 已确定性推导）。
+- [ ] **超时策略调优**：`timeoutMs` 目前全局单一值；真实模型执行耗时可超过 30s，集成阶段可按阶段/模型调整或改为流式/轮询。
+- [ ] 组合根默认仍为 `MockToolExecutor`（缺省不建 SidecarHttpClient），避免无边车环境下 `assemble()` 隐式联网；真实装配入口（server bootstrap）显式传 `sidecarBaseUrl`。

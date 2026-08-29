@@ -24,6 +24,14 @@ export {
   type ComposedRuntime,
 } from './compose.js';
 
+// M-TOOL-01 真实边车 HTTP 客户端（P6 I3-1）：SidecarHttpClient 实现 ToolExecutor 接缝
+export {
+  SidecarHttpClient,
+  SidecarHttpError,
+  SidecarProtocolError,
+  type SidecarClientOptions,
+} from './sidecar-client.js';
+
 // Fastify HTTP 控制面
 export { buildApp, ApiResourceNotFoundError, type AppDeps, type BuildAppOptions } from './app.js';
 
