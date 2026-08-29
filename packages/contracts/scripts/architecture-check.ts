@@ -50,6 +50,9 @@ const RULE_CONFIG = {
     allowedDlcImports: {
       '*': [CONTRACTS_EXTERNAL],
       'orc-*': [CONTRACTS_EXTERNAL, CONTRACTS_INTERNAL],
+      // 精确包名（优先于通配）：observability 实现 Observability 接缝，contracts-internal 依赖数据契约
+      observability: [CONTRACTS_EXTERNAL, CONTRACTS_INTERNAL],
+      'contracts-internal': [CONTRACTS_EXTERNAL],
     },
   },
   // ---- AT-2：禁 02/03 侧读配置库（配置只能经 01 下发）----
@@ -305,8 +308,12 @@ export function checkAt1(pkgRoot: string, files: string[]): Violation[] {
     } catch {
       continue;
     }
-    // 允许矩阵：先取 'orc-*' 通配，再取包名精确
+    // 允许矩阵：'*' 通用 → 包名精确（优先）→ 'orc-*' 通配
     const allowed = [...(RULE_CONFIG.at1.allowedDlcImports['*'] ?? [])];
+    const exact = RULE_CONFIG.at1.allowedDlcImports[pkg];
+    if (exact) {
+      for (const a of exact) if (!allowed.includes(a)) allowed.push(a);
+    }
     if (pkg.startsWith('orc-')) {
       for (const a of RULE_CONFIG.at1.allowedDlcImports['orc-*'] ?? []) {
         if (!allowed.includes(a)) allowed.push(a);

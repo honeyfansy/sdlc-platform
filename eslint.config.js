@@ -19,13 +19,15 @@ const DLCSCOPE = '@dlc/';
  */
 const DEP_RULES = {
   contracts: [], // 叶子包：禁止 import 任何 @dlc/*
-  'orc-flow': ['contracts'],
-  'orc-gate': ['contracts'],
-  'orc-human': ['contracts'],
-  'orc-artifact': ['contracts'],
-  'orc-config': ['contracts'],
-  api: ['contracts'],
-  worker: ['contracts'],
+  'contracts-internal': ['contracts'], // 编排层内部接缝（纯类型）：只依赖数据契约
+  observability: ['contracts', 'contracts-internal'], // M-XCUT-01 实现 Observability 接缝
+  'orc-flow': ['contracts', 'contracts-internal'],
+  'orc-gate': ['contracts', 'contracts-internal'],
+  'orc-human': ['contracts', 'contracts-internal'],
+  'orc-artifact': ['contracts', 'contracts-internal'],
+  'orc-config': ['contracts', 'contracts-internal'],
+  api: ['contracts'], // 组合根（依赖注入接线）留待集成阶段放开
+  worker: ['contracts'], // 组合根（依赖注入接线）留待集成阶段放开
 };
 
 const PKG_RE = /[\\/]packages[\\/]([^\\/]+)[\\/]/;

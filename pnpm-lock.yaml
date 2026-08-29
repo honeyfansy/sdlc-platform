@@ -56,6 +56,29 @@ importers:
         specifier: 5.9.3
         version: 5.9.3
 
+  packages/contracts-internal:
+    dependencies:
+      '@dlc/contracts':
+        specifier: workspace:*
+        version: link:../contracts
+    devDependencies:
+      typescript:
+        specifier: ^5.9.3
+        version: 5.9.3
+
+  packages/observability:
+    dependencies:
+      '@dlc/contracts':
+        specifier: workspace:*
+        version: link:../contracts
+      '@dlc/contracts-internal':
+        specifier: workspace:*
+        version: link:../contracts-internal
+    devDependencies:
+      typescript:
+        specifier: ^5.9.3
+        version: 5.9.3
+
   packages/orc-artifact:
     dependencies:
       '@dlc/contracts':

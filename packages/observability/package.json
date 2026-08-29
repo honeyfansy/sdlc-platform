@@ -1,0 +1,32 @@
+{
+  "name": "@dlc/observability",
+  "version": "0.1.0",
+  "private": true,
+  "description": "M-XCUT-01 观测横切：span 树 + OTLP→Langfuse + 事件 Claim Check + BHS/成本/熔断（P7 落地）",
+  "type": "module",
+  "main": "./dist/index.js",
+  "types": "./dist/index.d.ts",
+  "exports": {
+    ".": {
+      "types": "./dist/index.d.ts",
+      "import": "./dist/index.js"
+    }
+  },
+  "files": ["dist"],
+  "engines": {
+    "node": ">=24.0.0"
+  },
+  "scripts": {
+    "build": "tsc -p tsconfig.json",
+    "lint": "eslint \"src/**/*.ts\"",
+    "test": "vitest run --passWithNoTests",
+    "clean": "rm -rf dist"
+  },
+  "dependencies": {
+    "@dlc/contracts": "workspace:*",
+    "@dlc/contracts-internal": "workspace:*"
+  },
+  "devDependencies": {
+    "typescript": "^5.9.3"
+  }
+}

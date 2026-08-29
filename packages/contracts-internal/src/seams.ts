@@ -1,0 +1,288 @@
+/**
+ * @dlc/contracts-internal — 编排层内部接缝（服务接口）冻结 v1
+ *
+ * 定位：这是 5 个编排模块（M-ORC-01~05）+ 观测横切（M-XCUT-01）+ 工具层接入（M-TOOL-01）
+ *       之间的**内部服务接口契约**，与 @dlc/contracts 的**数据契约**（20 schema + 生成类型）
+ *       是两个面：
+ *         - @dlc/contracts            = 数据契约（跨语言边界：TS↔Python、L1 ajv 校验）
+ *         - @dlc/contracts-internal   = 服务接缝（纯 TS 类型，仅供编排层模块间依赖注入）
+ *
+ * 组合模型（依赖倒置，保证 P1~P7 并行开发互不读实现）：
+ *   1. 每个 orc-* 包只 import @dlc/contracts（数据）+ @dlc/contracts-internal（本接口），
+ *      绝不 import 其他 orc-* 包的实现（AT-1 依赖边界强制）。
+ *   2. 各模块通过构造器注入接收其依赖的**接口实例**（TypeScript 结构化类型），
+ *      单测用内存 mock 实现接口即可，无需等待其他模块。
+ *   3. 物理组合（把真实实现接线到一起）在集成阶段由组合根（@dlc/api / @dlc/worker）完成。
+ *
+ * 依赖方向（ADR-002/003/004/005，单向无环）：
+ *   M-ORC-01(orc-flow) ──注入──▶ GateChain(02) / HITLOrchestrator(03) / ArtifactStore(04)
+ *        │                        / ConfigService(05) / ToolExecutor(TOOL) / Observability(XCUT)
+ *   M-ORC-02(orc-gate) ──注入──▶ ArtifactStore(04) / Observability(XCUT)
+ *   M-ORC-03(orc-human) ──注入──▶ ArtifactStore(04) / Observability(XCUT)
+ *   M-ORC-04(orc-artifact) / M-ORC-05(orc-config) / M-XCUT-01(observability) = 叶子，无编排内依赖
+ *
+ * 命名约定：接口 = 模块职责名；运行时消息类型（补 schema 缺口）= 显式 interface。
+ */
+
+import type {
+  ArtifactRef,
+  FlowTemplate,
+  GateReport,
+  HumanGateDecision,
+  StageConfig,
+  StageContext,
+  StageNode,
+  StageResult,
+  TemplateRef,
+  TraceEvent,
+} from '@dlc/contracts';
+
+// ===========================================================================
+// M-ORC-01 流程引擎核心（跑）—— 被应用层组合根（@dlc/api / @dlc/worker）调用
+// 接口清单：startWorkflow(I-08) / handleRetrySignal(I-07) / handleDecision(I-06) / applyPauseCommand(I-09)
+// ===========================================================================
+
+export interface StartWorkflowRequest {
+  projectId: string;
+}
+
+export interface StartWorkflowResult {
+  /** Temporal WorkflowId（= {namespace}:{projectId}） */
+  workflowId: string;
+  /** true = 二次触发被 REJECT_DUPLICATE 拒绝，返回原 handle（防双跑） */
+  alreadyRunning: boolean;
+}
+
+/** 重跑信号（I-07）：门禁打回 / 人工 request-changes 后的显式重执行入口 */
+export interface RetryStageSignal {
+  requestId: string;
+  projectId: string;
+  stageId: string;
+  /** 打回原因，重执行时作为改进输入（F-403） */
+  reason?: string;
+}
+
+/** 审批决策提交（I-06）：HumanGateDecision 包装为自包含命令，requestId 幂等 */
+export interface SubmitDecisionInput {
+  requestId: string;
+  projectId: string;
+  stageId: string;
+  decision: HumanGateDecision;
+}
+
+/** 干预命令（I-09）：观测侧唯一反向控制（熔断/成本暂停），必须经 01 状态守卫 */
+export interface PauseCommand {
+  projectId: string;
+  stageId: string;
+  action: 'pause' | 'resume';
+  reason?: string;
+}
+
+export interface FlowEngine {
+  /** 启动/实例化流程工作流（显式 REJECT_DUPLICATE 防双跑） */
+  start(req: StartWorkflowRequest): Promise<StartWorkflowResult>;
+  /** 重跑某阶段（Signal 异步） */
+  retryStage(signal: RetryStageSignal): Promise<void>;
+  /** 提交人工决策（Update 同步确认） */
+  submitDecision(input: SubmitDecisionInput): Promise<void>;
+  /** 应用暂停/恢复命令（唯一反向控制） */
+  applyPause(cmd: PauseCommand): Promise<void>;
+}
+
+// ===========================================================================
+// M-ORC-02 门禁编排（拦·机器）—— 责任链 L1→L2→L3 短路，GateReport 唯一汇聚点
+// 接口清单：GateChain.run(I-10) / driftCheck(I-13)
+// ===========================================================================
+
+export interface GateChainInput {
+  projectId: string;
+  stageId: string;
+  /** 本阶段门禁配置（L1/L2/L3），来自 StageConfig.gates 合并结果 */
+  stageConfig: StageConfig;
+  /** 阶段输入上下文（含上游产物引用，供 based_on 漂移检测对齐） */
+  stageContext: StageContext;
+  /** 本阶段待检查产物 */
+  artifacts: ArtifactRef[];
+  traceId: string;
+}
+
+export interface DriftCheckInput {
+  projectId: string;
+  stageId: string;
+  /** 产物头部登记的输入版本快照（based_on） */
+  basedOn: Record<string, string>;
+  /** 上游当前最新版本（由编排层从产物库/状态查询后传入） */
+  upstreamLatest: Record<string, string>;
+}
+
+export interface DriftCheckResult {
+  stale: boolean;
+  /** 落后的键列表（如 ['req_rev']，落后于上游最新版本） */
+  staleKeys: string[];
+}
+
+export interface GateChain {
+  /** 门禁责任链 L1→L2→L3：短路（L1/L2 不过不跑 L3），返回 GateReport（decision/decidedBy/evidenceRef） */
+  run(input: GateChainInput): Promise<GateReport>;
+  /** based_on 漂移检测（L2/编排层阻断，发现 stale 不允许进入下游） */
+  driftCheck(input: DriftCheckInput): Promise<DriftCheckResult>;
+}
+
+// ===========================================================================
+// M-ORC-03 人工把关编排（拦·人）—— 阶段级 humanGate 挂起请求
+// 接口清单：HITLOrchestrator.requestHumanGate(I-12)
+// 注意：决策的**状态转移执行**归 M-ORC-01（ADR-003），03 只出请求/解释，不写 StageState
+// ===========================================================================
+
+/** 人工把关运行时请求（补 schema 缺口：stage/artifact 实例数据 + config 派生） */
+export interface HumanGateRequest {
+  projectId: string;
+  stageId: string;
+  artifactId: string;
+  reviewerRoles: string[];
+  /** 为什么需要人工确认 */
+  reason: string;
+  timeoutPolicy: {
+    after: number;
+    action: 'escalate' | 'auto-pass' | 'auto-block';
+  };
+  /** 阻断式（打回循环）vs 非阻断式（仅标记）。默认按节点语义（用例 review=true） */
+  blocking: boolean;
+}
+
+export interface HITLOrchestrator {
+  /** 发起阶段级人工把关挂起（Temporal Signal/Update 零资源挂起；pipeline.json 记 needs-review+prevStatus） */
+  requestHumanGate(req: HumanGateRequest): Promise<void>;
+}
+
+// ===========================================================================
+// M-ORC-04 产物契约库（存）—— Claim Check + 版本化血缘 + checksum 幂等覆盖写
+// 接口清单：ArtifactStore.put/resolve/head/delete(I-14/15)
+// ===========================================================================
+
+export interface ArtifactPutInput {
+  /** 要写入的产物引用（含 uri/checksum/metaHeader/based_on 血缘） */
+  ref: ArtifactRef;
+  /** 产物内容（文本或字节）；内容与 checksum 一致 → 幂等不重写，变化 → version+1 更新 checksum */
+  content: string | Uint8Array;
+}
+
+export interface ArtifactResolveResult {
+  content: string;
+  checksum: string;
+}
+
+export interface ArtifactHeadResult {
+  exists: boolean;
+  checksum?: string;
+  version?: string;
+}
+
+export interface ArtifactStore {
+  /** 幂等覆盖写（活动级 at-least-once 配套）：checksum 一致不重写，变化则版本递增 */
+  put(input: ArtifactPutInput): Promise<ArtifactRef>;
+  /** 按引用取回内容 */
+  resolve(ref: ArtifactRef): Promise<ArtifactResolveResult>;
+  /** 只查元数据（exists/checksum/version），不取内容 */
+  head(ref: ArtifactRef): Promise<ArtifactHeadResult>;
+  delete(ref: ArtifactRef): Promise<void>;
+}
+
+// ===========================================================================
+// M-ORC-05 配置管理（配）—— 三层合并 + 快照锁定 + F-1005 校验 + F-1004 发布
+// 接口清单：ConfigService.mergeAndLock(I-16) / validate(I-17) / publish(I-18) / resolveStageConfig(I-19)
+// ===========================================================================
+
+/** 项目实例配置快照（三层合并后锁定，运行期零漂移，F-1004） */
+export interface ProjectTemplateSnapshot {
+  projectId: string;
+  templateRef: TemplateRef;
+  /** 合并后的 DAG 节点（阶段集合 + 依赖边 + mode/optional） */
+  nodes: StageNode[];
+  /** 每 stageId 合并后的 StageConfig（门禁只严不松 F-1002；提示词/产物就近覆盖 F-1003） */
+  stageConfigs: Record<string, StageConfig>;
+}
+
+export interface MergeAndLockInput {
+  projectId: string;
+  /** 引用的模板版本（三元组 id+version），锁定后运行期零漂移 */
+  templateRef: TemplateRef;
+  /** 项目级微调覆盖（仅可选阶段启停 + 轻量参数；门禁只严不松） */
+  projectOverrides?: Partial<FlowTemplate>;
+}
+
+export interface ValidationResult {
+  valid: boolean;
+  /** 结构化错误清单（哪条边/哪个节点不合法，F-1005） */
+  errors: string[];
+}
+
+export interface PublishResult {
+  ok: boolean;
+  /** 发布后的版本号（draft→in-review→active） */
+  version: string;
+}
+
+export interface ResolveStageConfigInput {
+  snapshot: ProjectTemplateSnapshot;
+  stageId: string;
+}
+
+export interface ConfigService {
+  /** 三层合并（project>team>global，门禁只严不松）+ 生成项目实例配置快照并锁定模板版本 */
+  mergeAndLock(input: MergeAndLockInput): Promise<ProjectTemplateSnapshot>;
+  /** F-1005 流程模板校验（无环/依赖合法/阶段齐备/连通），不过不允许发布 */
+  validate(template: FlowTemplate): Promise<ValidationResult>;
+  /** F-1004 版本化发布（draft→in-review→active；旧版本 superseded） */
+  publish(template: FlowTemplate): Promise<PublishResult>;
+  /** 从快照解析某 stageId 的合并后 StageConfig（下发到执行单元） */
+  resolveStageConfig(input: ResolveStageConfigInput): Promise<StageConfig>;
+}
+
+// ===========================================================================
+// M-XCUT-01 观测监控与安全（横切）—— span 树 + OTLP→Langfuse + 事件 Claim Check
+// 接口清单：emitTraceEvent(I-29)；BHS/成本/熔断为本包内部实现，不在接缝暴露
+// ===========================================================================
+
+/** 观测摘要（入 StageState/Workflow 状态，替代全量事件数组防膨胀，契约#5 Claim Check） */
+export interface TraceSummary {
+  eventCounts: {
+    stage: number;
+    gate: number;
+    humanGate: number;
+    toolCall: number;
+  };
+  /** 外部 trace 存储引用（JSONL 文件 / Langfuse trace id） */
+  traceStoreRef?: string;
+}
+
+export interface Observability {
+  /** 上报单个 TraceEvent（span 树节点；异步旁路，不阻塞主流程） */
+  emit(event: TraceEvent): Promise<void>;
+  /** 批量上报（Activity 后置实际 OTLP 上报用） */
+  emitBatch(events: TraceEvent[]): Promise<void>;
+  /** 计算某 traceId 的观测摘要（事件计数 + traceStoreRef） */
+  summarize(traceId: string): Promise<TraceSummary>;
+  /** 冲刷缓冲（进程退出前调用，防事件丢） */
+  flush(): Promise<void>;
+}
+
+// ===========================================================================
+// M-TOOL-01 工具层接入（执行体预设）—— 边车 HTTP 客户端（编排层侧）
+// 接口清单：executeStage(I-20) / health(I-22)
+// 注意：边车服务端（Python）另见 packages/sidecar；本接口是编排层调用边车的 TS 客户端契约
+// ===========================================================================
+
+export interface ToolHealth {
+  ok: boolean;
+  /** 边车声明的 modelTemplate（用于 health 断言，防止模型连接漂移） */
+  modelTemplate?: string;
+  version?: string;
+}
+
+export interface ToolExecutor {
+  /** 执行一个阶段 = 一次边车 Conversation run（POST /v1/stages/run） */
+  executeStage(ctx: StageContext, cfg: StageConfig): Promise<StageResult>;
+  /** 边车健康检查（GET /v1/health，含 modelTemplate 断言） */
+  health(): Promise<ToolHealth>;
+}
