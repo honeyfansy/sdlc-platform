@@ -7,7 +7,9 @@
  *
  * 短路语义（挂载点 A/B，v0.3 §契约#3）：
  *   L1 不过 → decision=block / decidedBy=l1，不跑 L2/L3
- *   L2 不过 → decision=block / decidedBy=l2，不跑 L3
+ *   L2 不过 → decision=block / decidedBy=l2（普通规则违规）；
+ *             覆盖率规则 ac-mapping-coverage 未达标 → report-only flag / V2 block，
+ *             同 decidedBy=l2（B1：覆盖率是确定性 L2 检查，非 L3），不跑 L3
  *   L1/L2 过 → L3：mode=shadow 时 decision 最多 flag（不阻断）；mode=block 时 flagged→block
  *   无 L3 配置 → 最后运行的确定性门禁（L2）判定放行（decision=pass / decidedBy=l2）
  *
@@ -18,7 +20,7 @@
  */
 
 import { randomUUID } from 'node:crypto';
-import type { GateReport, TraceEvent } from '@dlc/contracts';
+import type { ArtifactRef, GateReport, TraceEvent } from '@dlc/contracts';
 import type {
   ArtifactStore,
   DriftCheckInput,
@@ -27,11 +29,13 @@ import type {
   GateChainInput,
   Observability,
 } from '@dlc/contracts-internal';
+import { isAcBaseline, isAcMapping } from './coverage.js';
+import type { CoverageSummary } from './coverage-gate.js';
 import { runL1 } from './l1.js';
 import { driftCheck as evaluateDrift, runL2 } from './l2.js';
 import { MockEvaluator, writeL3Evidence } from './l3.js';
 import { mergeBasedOn, mergeGateConfigs } from './merge-config.js';
-import type { L3Evaluation, L3EvaluationInput, L3Evaluator } from './types.js';
+import type { L2CoverageRuleInput, L3Evaluation, L3EvaluationInput, L3Evaluator } from './types.js';
 
 export interface GateChainDeps {
   /** 产物契约库（存 L3 证据记录，Claim Check；失败不阻断门禁判定） */
@@ -41,6 +45,9 @@ export interface GateChainDeps {
   /** L3 评估器（缺省 MockEvaluator，确定性） */
   l3Evaluator?: L3Evaluator;
 }
+
+/** GateReport.l2 附加覆盖率汇总（冻结契约无该字段，附加输出供 pipeline.json/Dashboard JSON 消费） */
+type L2ReportWithCoverage = NonNullable<GateReport['l2']> & { coverage: CoverageSummary };
 
 export class GateChainImpl implements GateChain {
   readonly #store: ArtifactStore;
@@ -70,18 +77,35 @@ export class GateChainImpl implements GateChain {
     }
 
     // ================= L2：规则检查（确定性，短路） =================
+    // B1 覆盖率门禁：gate config 声明 ac-mapping-coverage 时，从 ArtifactStore 解析
+    // 覆盖率输入（AC 基线 + 用例映射）；解析失败 → undefined → 该规则按"缺少输入"违规
+    // （只严不松：声明了规则但无法验证即不通过），不静默跳过
+    let coverage: L2CoverageRuleInput | undefined;
+    if (eff.l2.rules.some((r) => r === 'ac-mapping-coverage' || r.startsWith('ac-mapping-coverage:'))) {
+      coverage = await this.#loadCoverageInputs(artifacts, stageContext.stageInputs);
+    }
     const l2 = runL2({
       artifacts,
       stageInputs: stageContext.stageInputs,
       rules: eff.l2.rules,
+      coverage,
     });
     report.l2 = { passed: l2.passed, violations: l2.violations };
-    this.#emitGate(traceId, stageId, l2.passed ? 'pass' : 'block');
+    // 覆盖率汇总（acVersion/分子分母/未覆盖清单）挂到 l2 段（GateReport 冻结契约无该字段，
+    // 以附加字段输出，pipeline.json/Dashboard 按 JSON 消费；详见 coverage.md）
+    if (l2.coverage) {
+      (report.l2 as L2ReportWithCoverage).coverage = l2.coverage;
+    }
     if (!l2.passed) {
-      report.decision = 'block';
+      // 普通规则违规 → block（只严不松）；覆盖率规则 report-only → flag（V1 不阻断），
+      // blockMode（V2）→ block；两种都 decidedBy='l2'（覆盖率是确定性 L2 检查，非 L3）
+      const decision = l2.decision ?? 'block';
+      report.decision = decision;
       report.decidedBy = 'l2';
+      this.#emitGate(traceId, stageId, decision);
       return report; // 短路：不跑 L3
     }
+    this.#emitGate(traceId, stageId, 'pass');
 
     // ================= L3：AI 评估（挂载点 B） =================
     if (!eff.l3) {
@@ -166,5 +190,38 @@ export class GateChainImpl implements GateChain {
     void this.#obs.emit(event).catch(() => {
       /* 观测失败不影响门禁判定 */
     });
+  }
+
+  /**
+   * B1 覆盖率门禁输入解析（Claim Check 落库读取）：
+   * - AC 基线：优先上游 stageInputs（req 阶段 ac-baseline 快照），其次本阶段产物
+   * - 用例映射：优先本阶段产物（SK-04 用例 maps_to 映射文档），其次上游
+   * 内容按形状识别（isAcBaseline/isAcMapping）；解析失败/缺失 → undefined，
+   * L2 规则按"缺少输入"违规（只严不松，不静默跳过）。
+   * 真实 ArtifactStore 接入留集成阶段（本阶段用内存/文件 stub）。
+   */
+  async #loadCoverageInputs(
+    artifacts: ArtifactRef[],
+    stageInputs: ArtifactRef[],
+  ): Promise<L2CoverageRuleInput | undefined> {
+    const baseline = await this.#resolveFirst(stageInputs.concat(artifacts), isAcBaseline);
+    const mapping = await this.#resolveFirst(artifacts.concat(stageInputs), isAcMapping);
+    if (!baseline || !mapping) return undefined;
+    return { baseline, mapping };
+  }
+
+  /** 按形状守卫逐个尝试解析产物内容（内容缺失/非 JSON/形状不符 → 跳过找下一个） */
+  async #resolveFirst<T>(refs: ArtifactRef[], guard: (x: unknown) => x is T): Promise<T | undefined> {
+    for (const ref of refs) {
+      try {
+        const { content } = await this.#store.resolve(ref);
+        const text = typeof content === 'string' ? content : Buffer.from(content).toString('utf8');
+        const parsed: unknown = JSON.parse(text);
+        if (guard(parsed)) return parsed;
+      } catch {
+        /* 该产物不可解析，尝试下一个 */
+      }
+    }
+    return undefined;
   }
 }

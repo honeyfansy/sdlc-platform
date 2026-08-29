@@ -19,6 +19,26 @@ export type { GateChainDeps } from './gate-chain.js';
 export { runL1, L1_META_HEADER_SCHEMA } from './l1.js';
 export { driftCheck, runL2 } from './l2.js';
 
+// B1 覆盖率门禁：AC 基线结构 + 用例计划完整度（AC 映射率）纯函数 + report-only 门禁判定
+export {
+  computeCoverage,
+  isAcBaseline,
+  isAcMapping,
+  MAX_ACS_PER_TEST_CASE,
+} from './coverage.js';
+export type { AcBaseline, AcItem, AcMapping, AcMappingEntry, AcTag, CoverageResult } from './coverage.js';
+export {
+  evaluateCoverageGate,
+  DEFAULT_GATE_LINE,
+  DEFAULT_PER_REQUIREMENT_FLOOR,
+} from './coverage-gate.js';
+export type {
+  CoverageGateInput,
+  CoverageGateParams,
+  CoverageGateResult,
+  CoverageSummary,
+} from './coverage-gate.js';
+
 // L3 评估器抽象 + 确定性 Mock + 证据链
 export { MockEvaluator, writeL3Evidence, MOCK_MODEL, MOCK_PROMPT_VERSION } from './l3.js';
 export type { L3Evaluator } from './types.js';
@@ -32,6 +52,7 @@ export type {
   L1Result,
   L2Result,
   L2RuleInput,
+  L2CoverageRuleInput,
   L3Evaluation,
   L3EvaluationInput,
   L3EvidenceRecord,

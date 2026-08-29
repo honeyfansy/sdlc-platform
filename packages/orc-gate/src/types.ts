@@ -6,6 +6,8 @@
  */
 
 import type { ArtifactRef } from '@dlc/contracts';
+import type { AcBaseline, AcMapping } from './coverage.js';
+import type { CoverageSummary } from './coverage-gate.js';
 
 /** GateConfig[]（F-1002 三层合并产物）归并后的“有效门禁配置” */
 export interface EffectiveGateConfig {
@@ -27,6 +29,26 @@ export interface L1Result {
 export interface L2Result {
   passed: boolean;
   violations: string[];
+  /**
+   * 覆盖率规则（ac-mapping-coverage）的判定决策：仅当该规则声明且未达标时存在
+   * （'flag' = report-only / 'block' = blockMode）；达标或未声明时为 undefined，
+   * GateChainImpl 对普通规则违规一律按 'block' 处理（只严不松）。
+   */
+  decision?: 'pass' | 'flag' | 'block';
+  /** ac-mapping-coverage 规则运行后的覆盖率汇总（仅该规则声明且输入齐备时存在） */
+  coverage?: CoverageSummary;
+}
+
+/** L2 覆盖率规则输入：AC 冻结基线 + 用例映射（GateChainImpl 从 ArtifactStore 解析后传入） */
+export interface L2CoverageRuleInput {
+  baseline: AcBaseline;
+  mapping: AcMapping;
+  /** 总量门禁线（百分比，默认 80；规则字符串参数可覆盖） */
+  gateLine?: number;
+  /** 单需求下限（百分比，默认 60；规则字符串参数可覆盖） */
+  perRequirementFloor?: number;
+  /** V2 阻断开关（默认 false = report-only，最多 flag；规则字符串参数可覆盖） */
+  blockMode?: boolean;
 }
 
 /** L2 规则检查的输入（内部展开，stageInputs 供 drift-check 规则对齐上游版本） */
@@ -34,8 +56,10 @@ export interface L2RuleInput {
   artifacts: ArtifactRef[];
   /** 上游产物引用（= StageContext.stageInputs），drift-check 用它推导 upstreamLatest */
   stageInputs: ArtifactRef[];
-  /** 规则字符串列表（如 'required-artifact-types:req-doc,arch-doc'、'based-on-key:req'、'drift-check'） */
+  /** 规则字符串列表（如 'required-artifact-types:req-doc,arch-doc'、'based-on-key:req'、'drift-check'、'ac-mapping-coverage:80,60'） */
   rules: string[];
+  /** ac-mapping-coverage 规则所需的覆盖率输入；声明了该规则但输入缺失 → 违规（只严不松，无法验证即不通过） */
+  coverage?: L2CoverageRuleInput;
 }
 
 /** L3 评估器输入（评估器所见：产物引用 + 上下文 + 与 based_on 对齐的输入版本快照） */

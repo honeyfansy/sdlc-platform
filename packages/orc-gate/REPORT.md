@@ -8,11 +8,16 @@
 |---|---|
 | `src/gate-chain.ts` | `class GateChainImpl implements GateChain`（显式标注）：L1→L2→L3 短路责任链，GateReport 唯一汇聚点 |
 | `src/l1.ts` | L1 规范检查（确定性，挂载点 A）：ContractValidator 校验 metaHeader（based_on 必填/contractVersion 非空/generated_at 合法）+ artifact 基本字段非空 + 可选额外 schema |
-| `src/l2.ts` | L2 确定性规则（挂载点 A）+ `driftCheck` 漂移检测纯函数 |
+| `src/l2.ts` | L2 确定性规则（挂载点 A）+ `driftCheck` 漂移检测纯函数；含 B1 `ac-mapping-coverage` 覆盖率规则 |
 | `src/l3.ts` | `L3Evaluator` 抽象 + `MockEvaluator`（确定性）+ `writeL3Evidence`（F-405 证据链写入 ArtifactStore） |
 | `src/merge-config.ts` | `GateConfig[]` → 有效门禁配置归并（门禁只严不松 F-1002） |
 | `src/types.ts` | 模块内部类型（不进 contracts-internal，接缝冻结） |
-| `tests/*.test.ts` | 41 个单测（内存 mock，不起真实 LLM/DB） |
+| `src/coverage.ts` | **B1** AC 基线结构 + 用例计划完整度纯函数 `computeCoverage` + 形状守卫 |
+| `src/coverage-gate.ts` | **B1** report-only 门禁判定 `evaluateCoverageGate`（默认门禁线 80 / 单需求下限 60） |
+| `tests/*.test.ts` | 77 个单测（内存 mock，不起真实 LLM/DB） |
+
+> **B1 覆盖率门禁（用例计划完整度 / AC 映射率）详细说明见 [`coverage.md`](./coverage.md)**：
+> 实现、覆盖率规则表、report-only 语义、遗留 TODO。
 
 ## 2. 行为语义
 
@@ -26,6 +31,13 @@
   - `based-on-key:<key>` — 每产物 based_on 必须含键
   - `checksum-present` — 每产物 checksum 非空
   - `drift-check` — 产物 based_on 与上游 stageInputs 版本对齐（stale 即违规，链内漂移阻断）
+  - `ac-mapping-coverage[:<gateLine>,<floor>[,block]]` — **B1** 用例计划完整度（AC 映射率）门禁：
+    双条件（总量 ≥ 门禁线默认 80 + 每需求 ≥ 单需求下限默认 60），report-only 未达标 → `flag`
+    （不阻断，看板标红 + 入监控），尾参 `block` = V2 阻断模式；`decidedBy` 恒为 `l2`（确定性 L2 检查）
+- **L2 覆盖率接入**：`GateChainImpl.run` 在 gate config 声明 `ac-mapping-coverage` 时，从注入的
+  `ArtifactStore` 解析 AC 基线 + 用例映射（形状识别 `isAcBaseline`/`isAcMapping`），覆盖率汇总以
+  附加字段挂 `GateReport.l2.coverage`（冻结契约无该字段，pipeline.json/Dashboard 按 JSON 消费）；
+  解析不到输入 → 违规（只严不松）。详见 [`coverage.md`](./coverage.md)。
 
 ## 3. 接口一致性
 
@@ -40,14 +52,20 @@
 - **AT-6**：`GATE_BLOCKED` 映射在编排层/HTTP 层（`http-mapping.ts`），本包只出 decision。
 - 未改动 contracts / contracts-internal / eslint.config.js / turbo.json / 根 package.json / pnpm-workspace.yaml（仅按开发指南为 orc-gate 增加 `@dlc/contracts-internal` 工作区依赖并 `pnpm install` 更新 lock importer 条目）。
 
-## 5. 单测覆盖（41 个，全绿）
+## 5. 单测覆盖（77 个，全绿）
 
 - `gate-chain.test.ts`（11）：L1 短路（decidedBy=l1 且不跑 L2/L3）、L2 短路（不跑 L3）、L2 drift-check 链内阻断、shadow→flag 不阻断、shadow→pass、block→block、无 L3 配置 pass/l2、L3 评估器抛错（shadow→flag/block→block）、GateReport 聚合（三层明细+decision/decidedBy/evidenceRef+证据内容）、driftCheck stale/一致。
 - `l1.test.ts`（12）：metaHeader 各字段（based_on 缺/contractVersion 空/generated_at 非法/metaHeader 缺失）、基本字段非空、多产物逐条报错、额外 schema（合法/非法 version/未知 schema 名）。
 - `l2.test.ts`（12）：driftCheck 纯函数 5 例 + 规则 7 例（齐备/缺参/based-on-key/checksum/drift-check/未知规则/空规则）。
 - `l3.test.ts`（6）：MockEvaluator 确定性（同输入同输出）、pass/flag/无产物场景、evidenceRef 格式与证据记录内容、无产物 `all` 占位。
+- `coverage.test.ts`（14，**B1 新增**）：computeCoverage 分子/分母（testable=false 不计分母、reviewed=false 不计分子、去重、基线外 AC 忽略）、单用例映射 ≤3（恰 3 计入/超限整体不计）、按需求分组 + 未覆盖清单排序、空基线、isAcBaseline/isAcMapping 形状守卫。
+- `coverage-gate.test.ts`（11，**B1 新增**）：100% pass、低于门禁线 flag（report-only）、blockMode→block（V2）、恰好等于门禁线/单需求下限（边界 ≥）、单需求低于下限 flag（防平均稀释）、自定义 gateLine/floor、covTotal=0 空分母 pass、默认常量、summary 完整输出。
+- `l2-coverage.test.ts`（11，**B1 新增**）：runL2 `ac-mapping-coverage`（未达标 flag/达标 pass/缺输入违规/超限违规/参数 90,70/block 尾参/与 checksum-present 共存）+ GateChainImpl 端到端（未达标 flag·decidedBy=l2、达标 pass·l2、空 store block、未声明不解析 store）。
 
-验证命令（均绿）：`pnpm --dir packages/orc-gate test` / `lint` / `build`；根 `pnpm build/test/lint` 通过（turbo 全包）。
+验证命令（均绿）：`pnpm --dir packages/orc-gate test` / `lint` / `build`；根 `pnpm build` 全绿（10/10）。
+⚠️ 根 `pnpm test` / `pnpm lint` 当前因 **packages/orc-flow 未提交的 SK-04 并行开发文件**
+（`src/sk04/`、`tests/sk04/`，另一 subagent 进行中，非本包）变红——orc-gate 在根 run 中 77/77 绿，
+属工作区并行状态，交集成阶段归拢。
 
 ## 6. 遗留 TODO / 发现的问题
 

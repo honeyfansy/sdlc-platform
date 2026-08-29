@@ -9,6 +9,11 @@
  *     based-on-key:<key>                  每个产物的 based_on 必须含该键
  *     checksum-present                    每个产物 checksum 非空
  *     drift-check                         产物 based_on 与上游 stageInputs 版本对齐（stale 即违规）
+ *     ac-mapping-coverage[:<gateLine>,<floor>[,block]]
+ *                                         B1 用例计划完整度（AC 映射率）门禁（report-only）：
+ *                                         covFront/covTotal + 单需求下限双条件，默认门禁线 80/下限 60，
+ *                                         'block' 尾参 = V2 阻断模式；需 L2RuleInput.coverage 提供
+ *                                         AC 基线 + 用例映射（缺输入即违规，只严不松）
  *   未知规则 = 违规（门禁只严不松 F-1002，避免静默降严）
  *
  * 注意：L2 只出判定（passed/violations），不写 StageState、不做状态转移（AT-3）。
@@ -16,6 +21,9 @@
 
 import type { ArtifactRef } from '@dlc/contracts';
 import type { DriftCheckInput, DriftCheckResult } from '@dlc/contracts-internal';
+import { computeCoverage, MAX_ACS_PER_TEST_CASE } from './coverage.js';
+import { evaluateCoverageGate } from './coverage-gate.js';
+import type { CoverageGateResult } from './coverage-gate.js';
 import type { L2Result, L2RuleInput } from './types.js';
 
 /** driftCheck 纯函数实际所需的最小输入（接缝 DriftCheckInput 的超集） */
@@ -54,12 +62,39 @@ function splitRule(rule: string): [string, string | undefined] {
 }
 
 /**
+ * 解析 ac-mapping-coverage 规则参数：'80,60,block' → { gateLine: 80, perReqFloor: 60, blockMode: true }。
+ * 语法：逗号分隔，前两个数值 = 门禁线 / 单需求下限，'block' 标记 = V2 阻断模式；
+ * 未知 token 忽略（参数合法性与取值范围归配置层，此处不静默改判）。
+ */
+function parseCoverageParams(param: string | undefined): {
+  gateLine?: number;
+  perReqFloor?: number;
+  blockMode?: boolean;
+} {
+  const out: { gateLine?: number; perReqFloor?: number; blockMode?: boolean } = {};
+  if (!param) return out;
+  for (const token of param.split(',')) {
+    const t = token.trim();
+    if (t === 'block') {
+      out.blockMode = true;
+    } else if (/^\d+(\.\d+)?$/.test(t)) {
+      const n = Number(t);
+      if (out.gateLine === undefined) out.gateLine = n;
+      else if (out.perReqFloor === undefined) out.perReqFloor = n;
+    }
+  }
+  return out;
+}
+
+/**
  * L2 确定性规则求值：纯函数，同一输入 → 同一 violations。
  * 无规则 → 通过（空违规）；规则为空字符串被 mergeGateConfigs 过滤，此处防御性跳过。
  */
 export function runL2(input: L2RuleInput): L2Result {
   const violations: string[] = [];
   const { artifacts, stageInputs, rules } = input;
+  /** ac-mapping-coverage 规则判定结果（用于聚合 decision + coverage 到 L2Result） */
+  let coverageGate: CoverageGateResult | undefined;
 
   for (const rule of rules) {
     const [id, param] = splitRule(rule);
@@ -110,10 +145,59 @@ export function runL2(input: L2RuleInput): L2Result {
         }
         break;
       }
+      case 'ac-mapping-coverage': {
+        // B1 用例计划完整度（AC 映射率）门禁：确定性 L2 检查，report-only（V1）不阻断。
+        // 需要 L2RuleInput.coverage（AC 基线 + 用例映射）；声明了规则但输入缺失 → 违规（只严不松）。
+        if (!input.coverage) {
+          violations.push(`规则 '${rule}': 缺少覆盖率输入（AC 基线 + 用例映射）—— 无法验证即违规（只严不松）`);
+          break;
+        }
+        const p = parseCoverageParams(param);
+        const { baseline, mapping } = input.coverage;
+
+        // 单用例映射 AC 上限 ≤3（防"万能用例"，方案 §三.4）：超限映射整体不计分子
+        // （computeCoverage 已排除），此处显式报违规，防止静默丢弃
+        for (const m of mapping.mappings) {
+          if (m.acIds.length > MAX_ACS_PER_TEST_CASE) {
+            violations.push(
+              `用例 '${m.testCaseId}' 映射 ${m.acIds.length} 个 AC，超过单用例上限 ${MAX_ACS_PER_TEST_CASE}（该用例映射不计入分子）`,
+            );
+          }
+        }
+
+        const result = computeCoverage(baseline, mapping);
+        const gate = evaluateCoverageGate(
+          { acVersion: baseline.version, ...result },
+          {
+            gateLine: p.gateLine ?? input.coverage.gateLine,
+            perRequirementFloor: p.perReqFloor ?? input.coverage.perRequirementFloor,
+            blockMode: p.blockMode ?? input.coverage.blockMode,
+          },
+        );
+        coverageGate = gate;
+
+        // 未达标项（低于门禁线 + 低于单需求下限）写入 violations；
+        // 门禁未通过时，未覆盖 AC 清单一并写入（任务口径：violations 含未覆盖 AC 清单）
+        violations.push(...gate.gateViolations);
+        if (gate.decision !== 'pass') {
+          violations.push(...gate.uncovered);
+        }
+        break;
+      }
       default:
         violations.push(`未知 L2 规则 '${rule}'（门禁只严不松，拒绝静默降严）`);
     }
   }
 
-  return { passed: violations.length === 0, violations };
+  // decision 仅当覆盖率规则未达标时存在（flag=report-only / block=V2），
+  // 由 GateChainImpl 用于 L2 非通过时的决策；普通规则违规一律 block（只严不松）。
+  const coverageDecision =
+    coverageGate && coverageGate.decision !== 'pass' ? coverageGate.decision : undefined;
+
+  return {
+    passed: violations.length === 0,
+    violations,
+    decision: coverageDecision,
+    coverage: coverageGate?.coverage,
+  };
 }
