@@ -67,6 +67,8 @@ _STAGE_TASKS = {
     "doc": "文档：编写阶段文档（技术规格/说明）。",
 }
 _FALLBACK_TASK = "阶段产物生成：按 SDLC 阶段语义输出对应产物。"
+# 上游产物内容注入的最大字符数（网关 completion 有 2048 硬顶，截断防 prompt 超预算）。
+_MAX_UPSTREAM_CHARS = 600
 
 # ArtifactRef.type 映射：dev/test/cicd → code，其余 → doc（与 MockExecutor 一致）。
 _CODE_STAGES = ("dev", "test", "cicd")
@@ -189,10 +191,7 @@ class LlmExecutor(StageExecutor):
     def _build_prompt(self, context: StageContext, config: StageConfig) -> str:
         stage_value = context.stageId.value
         task = _STAGE_TASKS.get(stage_value, _FALLBACK_TASK)
-        upstream = (
-            "、".join(f"{a.stage}@{a.version}" for a in context.stageInputs)
-            or "（无上游产物）"
-        )
+        upstream = self._build_upstream_block(context)
         goal_ref = context.goalRef or "（未指定）"
         return (
             "你是一个 SDLC 阶段执行体（sidecar LlmExecutor）。\n\n"
@@ -205,6 +204,37 @@ class LlmExecutor(StageExecutor):
             "不要用 ``` 代码围栏包裹整篇文档，不要输出思考/推理过程。"
             "请简明扼要，正文控制在 300 字以内。"
         )
+
+    def _build_upstream_block(self, context: StageContext) -> str:
+        """构造"上游产物"提示词块：优先注入上游产物文件内容，文件缺失降级为 artifactId 列表。
+
+        内容读取路径与 _write_artifact 落盘路径对齐（``{artifact_dir}/{projectId}/{stage}/{artifactId}.md``），
+        单篇截断到 ``_MAX_UPSTREAM_CHARS``，防止超网关 completion 预算。
+        """
+        if not context.stageInputs:
+            return "（无上游产物）"
+        blocks: list[str] = []
+        for ref in context.stageInputs:
+            content = self._read_upstream_content(context.projectId, ref)
+            header = f"- {ref.stage}@{ref.version}（{ref.artifactId}）"
+            if content is None:
+                blocks.append(f"{header}：内容不可用")
+            else:
+                blocks.append(f"{header} 内容：\n{content}")
+        return "\n\n".join(blocks)
+
+    def _read_upstream_content(
+        self, project_id: str, ref: ArtifactRef
+    ) -> str | None:
+        """按本地产物文件路径读上游产物正文；文件缺失/读失败返回 None（降级，不阻断）。"""
+        path = self.artifact_dir / project_id / ref.stage / f"{ref.artifactId}.md"
+        try:
+            text = path.read_text(encoding="utf-8")
+        except OSError:
+            return None
+        if len(text) > _MAX_UPSTREAM_CHARS:
+            text = text[:_MAX_UPSTREAM_CHARS] + "\n…（内容截断）"
+        return text
 
     # ------------------------------------------------------------------
     # 产物构造 / 落盘

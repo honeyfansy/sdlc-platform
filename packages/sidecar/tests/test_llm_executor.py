@@ -166,6 +166,38 @@ def test_build_prompt_no_upstream_no_goal():
     assert "未指定" in prompt
 
 
+def test_build_prompt_injects_upstream_content(tmp_path):
+    """上游产物文件存在时，注入其正文内容（路径与 _write_artifact 落盘对齐）。"""
+    exe = LlmExecutor(api_key="test-key", artifact_dir=tmp_path)
+    upstream = tmp_path / "proj-x" / "req" / "req-1.md"
+    upstream.parent.mkdir(parents=True, exist_ok=True)
+    upstream.write_text("这是需求文档正文：功能 A 需要登录。", encoding="utf-8")
+
+    prompt = exe._build_prompt(_context("req", inputs=[_artifact("req", "req-1")]), _config())
+    assert "req@v1" in prompt
+    assert "这是需求文档正文：功能 A 需要登录。" in prompt
+
+
+def test_build_prompt_upstream_missing_degrades(tmp_path):
+    """上游产物文件缺失 → 降级为"内容不可用"（不阻断、不抛异常）。"""
+    exe = LlmExecutor(api_key="test-key", artifact_dir=tmp_path)
+    prompt = exe._build_prompt(_context("req", inputs=[_artifact("req", "req-1")]), _config())
+    assert "req@v1" in prompt
+    assert "内容不可用" in prompt
+
+
+def test_build_prompt_truncates_long_upstream(tmp_path):
+    """超长上游内容截断到 _MAX_UPSTREAM_CHARS，防超网关 completion 预算。"""
+    exe = LlmExecutor(api_key="test-key", artifact_dir=tmp_path)
+    upstream = tmp_path / "proj-x" / "req" / "req-1.md"
+    upstream.parent.mkdir(parents=True, exist_ok=True)
+    upstream.write_text("字" * 2000, encoding="utf-8")
+
+    prompt = exe._build_prompt(_context("req", inputs=[_artifact("req", "req-1")]), _config())
+    assert "内容截断" in prompt
+    assert prompt.count("字") < 1000  # 原 2000 字被截到 600 字
+
+
 # --------------------------------------------------------------------------
 # LLM 成功 → 产物落盘 + ArtifactRef 字段
 # --------------------------------------------------------------------------
