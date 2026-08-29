@@ -1,0 +1,198 @@
+/**
+ * @dlc/api — Fastify HTTP 控制面（M-APP-01 读 / M-APP-02 写）。
+ *
+ * 路由清单（架构报告 §4.2 I-23~I-27 应用化 + MVP 产物测试入口）：
+ *   GET  /api/v1/health                        → {ok:true, service:'@dlc/api'}（I-24 简版）
+ *   GET  /api/v1/projects/:projectId/pipeline  → flowEngine.getPipeline（pipeline.json 单真相，I-23；
+ *                                                未启动项目 → 404）
+ *   GET  /api/v1/projects/:projectId/running   → {running: flowEngine.isRunning(projectId)}
+ *   POST /api/v1/projects/:projectId/start     → flowEngine.start（二次 start → alreadyRunning=true，
+ *                                                REJECT_DUPLICATE 防双跑 I-08）
+ *   POST /api/v1/stages/:stageId/decisions     → flowEngine.submitDecision（I-25，body=SubmitDecisionInput）
+ *   POST /api/v1/stages/:stageId/retry         → flowEngine.retryStage（I-26，body=RetryStageSignal）
+ *   POST /api/v1/artifacts                     → artifactStore.put（MVP 测试写入入口，返回存储后 ArtifactRef）
+ *   GET  /api/v1/artifacts/:artifactId         → artifactStore.resolve（I-27；查不到 → 404）
+ *
+ * AT-5/AT-6 映射：
+ *  - 业务状态（SUCCESS/FAILED/GATE_BLOCKED/NEEDS_REVIEW 及 StageState 7 态）一律 200 业务体
+ *    （见 http-mapping.ts；GATE_BLOCKED 不映射 4xx，结构性满足 QC-05 不自动重试）；
+ *  - 非 2xx 仅用于协议/校验层：请求体 schema 校验失败 → 400（Fastify）；AT-5 requestId 格式非法
+ *    → 422（assertRequestId，FR-01）；未启动项目/未知阶段/产物不存在 → 404；状态守卫冲突 → 409。
+ *  - 写命令（decisions/retry）在路由层调用 assertRequestId 做运行时防线（AT-5 双保险）。
+ */
+import Fastify from 'fastify';
+import type { FastifyInstance } from 'fastify';
+import { assertRequestId } from '@dlc/contracts';
+import type { ArtifactRef } from '@dlc/contracts';
+import type {
+  ArtifactPutInput,
+  ArtifactStore,
+  ConfigService,
+  Observability,
+  RetryStageSignal,
+  SubmitDecisionInput,
+} from '@dlc/contracts-internal';
+import { StageNotFoundError, StateGuardError, WorkflowNotFoundError } from '@dlc/orc-flow';
+import type { FlowEngineImpl } from '@dlc/orc-flow';
+import {
+  artifactPutBodySchema,
+  paramsSchema,
+  retryStageBodySchema,
+  submitDecisionBodySchema,
+} from './schemas.js';
+
+/** 路由注入的装配结果（来自 compose.assemble()）。 */
+export interface AppDeps {
+  flowEngine: FlowEngineImpl;
+  artifactStore: ArtifactStore;
+  configService: ConfigService;
+  observability: Observability;
+}
+
+export interface BuildAppOptions {
+  /** Fastify logger 开关（默认 false；测试静默，生产可开）。 */
+  logger?: boolean;
+}
+
+/** 产物不存在（应用层 404，与引擎 404 类错误同映射）。 */
+export class ApiResourceNotFoundError extends Error {
+  readonly statusCode = 404;
+
+  constructor(message: string) {
+    super(message);
+    this.name = 'ApiResourceNotFoundError';
+  }
+}
+
+/**
+ * 构建 Fastify 应用（不监听端口；测试用 app.inject，生产用 app.listen）。
+ * MVP 不打开真实端口、不起网络。
+ */
+export function buildApp(deps: AppDeps, options: BuildAppOptions = {}): FastifyInstance {
+  const app = Fastify({ logger: options.logger ?? false });
+
+  /** artifactId → 最新已提交 ArtifactRef（MVP 应用层索引；GET resolve 以 head 为准的完整
+   *  Claim Check 路径在集成阶段由产物浏览服务补齐）。 */
+  const artifactRegistry = new Map<string, ArtifactRef>();
+
+  // =========================================================================
+  // M-APP-01 读侧（状态/看板，I-23/I-24）
+  // =========================================================================
+
+  app.get('/api/v1/health', async () => ({ ok: true, service: '@dlc/api' }));
+
+  app.get<{ Params: { projectId: string } }>(
+    '/api/v1/projects/:projectId/pipeline',
+    { schema: { params: paramsSchema('projectId') } },
+    async (request) => deps.flowEngine.getPipeline(request.params.projectId),
+  );
+
+  app.get<{ Params: { projectId: string } }>(
+    '/api/v1/projects/:projectId/running',
+    { schema: { params: paramsSchema('projectId') } },
+    async (request) => ({ running: deps.flowEngine.isRunning(request.params.projectId) }),
+  );
+
+  // =========================================================================
+  // M-APP-02 写侧（窄入口：start / 审批 Update / 重跑 Signal，I-08/I-25/I-26）
+  // =========================================================================
+
+  app.post<{ Params: { projectId: string } }>(
+    '/api/v1/projects/:projectId/start',
+    { schema: { params: paramsSchema('projectId') } },
+    async (request) => deps.flowEngine.start({ projectId: request.params.projectId }),
+  );
+
+  app.post<{ Params: { stageId: string }; Body: SubmitDecisionInput }>(
+    '/api/v1/stages/:stageId/decisions',
+    { schema: { params: paramsSchema('stageId'), body: submitDecisionBodySchema } },
+    async (request) => {
+      // AT-5 运行时防线（展开成普通对象满足 WriteCommandLike 索引签名）
+      assertRequestId({ ...request.body }, `submitDecision(${request.params.stageId})`);
+      await deps.flowEngine.submitDecision(request.body);
+      return { ok: true };
+    },
+  );
+
+  app.post<{ Params: { stageId: string }; Body: RetryStageSignal }>(
+    '/api/v1/stages/:stageId/retry',
+    { schema: { params: paramsSchema('stageId'), body: retryStageBodySchema } },
+    async (request) => {
+      // AT-5 运行时防线（展开成普通对象满足 WriteCommandLike 索引签名）
+      assertRequestId({ ...request.body }, `retryStage(${request.params.stageId})`);
+      await deps.flowEngine.retryStage(request.body);
+      return { ok: true };
+    },
+  );
+
+  // =========================================================================
+  // 产物（I-27 简版 + MVP 写入测试入口）
+  // =========================================================================
+
+  app.post<{ Body: ArtifactPutInput }>(
+    '/api/v1/artifacts',
+    { schema: { body: artifactPutBodySchema } },
+    async (request) => {
+      const stored = await deps.artifactStore.put(request.body);
+      artifactRegistry.set(stored.artifactId, stored);
+      return stored;
+    },
+  );
+
+  app.get<{ Params: { artifactId: string } }>(
+    '/api/v1/artifacts/:artifactId',
+    { schema: { params: paramsSchema('artifactId') } },
+    async (request) => {
+      const ref = artifactRegistry.get(request.params.artifactId);
+      if (ref === undefined) {
+        throw new ApiResourceNotFoundError(`产物不存在: ${request.params.artifactId}`);
+      }
+      return deps.artifactStore.resolve(ref);
+    },
+  );
+
+  // =========================================================================
+  // 统一错误映射（AT-6：业务状态不进这里；这里只处理协议/校验/领域冲突）
+  // =========================================================================
+
+  app.setErrorHandler((error, _request, reply) => {
+    const status = httpStatusForError(error);
+    if (status >= 500) {
+      reply.log.error({ err: error }, 'api 未处理错误');
+    }
+    void reply.code(status).send({
+      ok: false,
+      error: {
+        name: error instanceof Error ? error.name : 'Error',
+        message: error instanceof Error ? error.message : String(error),
+      },
+    });
+  });
+
+  return app;
+}
+
+/** 错误 → HTTP 状态码（协议层映射；与业务状态映射 stageStatusToHttp 正交）。 */
+function httpStatusForError(error: unknown): number {
+  // 框架级错误（Fastify schema 校验 400 等）保留其自带状态码
+  if (typeof error === 'object' && error !== null) {
+    const statusCode = (error as { statusCode?: unknown }).statusCode;
+    if (typeof statusCode === 'number' && statusCode >= 400 && statusCode < 600) {
+      return statusCode;
+    }
+  }
+  if (
+    error instanceof WorkflowNotFoundError ||
+    error instanceof StageNotFoundError ||
+    error instanceof ApiResourceNotFoundError
+  ) {
+    return 404;
+  }
+  if (error instanceof StateGuardError) {
+    return 409; // 非法状态转移（决策/重跑前置条件不满足），域冲突
+  }
+  if (error instanceof TypeError) {
+    return 422; // AT-5 requestId 语义非法（FR-01：写命令无合法 requestId → 422）
+  }
+  return 500;
+}

@@ -12,7 +12,9 @@
       "import": "./dist/index.js"
     }
   },
-  "files": ["dist"],
+  "files": [
+    "dist"
+  ],
   "engines": {
     "node": ">=24.0.0"
   },
@@ -23,7 +25,15 @@
     "clean": "rm -rf dist"
   },
   "dependencies": {
-    "@dlc/contracts": "workspace:*"
+    "@dlc/contracts": "workspace:*",
+    "@dlc/contracts-internal": "workspace:^",
+    "@dlc/observability": "workspace:^",
+    "@dlc/orc-artifact": "workspace:^",
+    "@dlc/orc-config": "workspace:^",
+    "@dlc/orc-flow": "workspace:^",
+    "@dlc/orc-gate": "workspace:^",
+    "@dlc/orc-human": "workspace:^",
+    "fastify": "^5.12.1"
   },
   "devDependencies": {
     "typescript": "^5.9.3"

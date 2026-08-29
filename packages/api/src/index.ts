@@ -1,10 +1,39 @@
 /**
- * @dlc/api — Fastify 控制面（S0-3 空骨架）。
- * 职责：Dashboard 数据协议（读取 pipeline.json + .status，契约#6）、写命令入口
- * （approve/reject/request-changes/retry-stage，均须携带 requestId，AT-5）、
- * GATE_BLOCKED 一律 200 业务体（AT-6）。
- * 实现见 P 阶段；当前仅占位导出。
+ * @dlc/api — Fastify 控制面（应用层组合根，B3）。
+ *
+ * 职责：
+ *  - 组合根装配（src/compose.ts）：把 P1~P5 + P7 各模块真实实现按依赖倒置接线，
+ *    输出 { flowEngine, artifactStore, configService, observability, toolExecutor }。
+ *  - Fastify HTTP 控制面（src/app.ts）：Dashboard 数据协议（pipeline.json，契约#6）、
+ *    写命令窄入口（start / decisions / retry，requestId 断言 AT-5）、产物 put/resolve、
+ *    业务状态一律 200 业务体（AT-6，src/http-mapping.ts）。
+ *
+ * 架构红线：api 是组合根（唯一可 import 全部 orc-* + observability + contracts 的出口）；
+ * 不 import 其他组合根（worker）；真实边车 HTTP 客户端 / 真实 Temporal worker 留集成阶段。
  */
 
 export const PACKAGE_NAME = '@dlc/api';
 export const PACKAGE_VERSION = '0.1.0';
+
+// 组合根装配
+export {
+  assemble,
+  MockToolExecutor,
+  MOCK_SUCCESS_RESULT,
+  type AssembleOptions,
+  type ComposedRuntime,
+} from './compose.js';
+
+// Fastify HTTP 控制面
+export { buildApp, ApiResourceNotFoundError, type AppDeps, type BuildAppOptions } from './app.js';
+
+// AT-6 HTTP 映射
+export { stageStatusToHttp } from './http-mapping.js';
+
+// 路由 JSON Schema（校验失败 → Fastify 400）
+export {
+  paramsSchema,
+  submitDecisionBodySchema,
+  retryStageBodySchema,
+  artifactPutBodySchema,
+} from './schemas.js';

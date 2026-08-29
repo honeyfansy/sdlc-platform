@@ -1,0 +1,131 @@
+/**
+ * @dlc/api — 组合根（应用层装配）：把 P1~P5 + P7 各模块的真实实现按依赖倒置接线。
+ *
+ * 装配图（单向无环，ADR-002/003/004/005）：
+ *
+ *   assemble()
+ *     ├─ ArtifactStoreImpl(new InMemoryStorage())        ← M-ORC-04（叶子，Claim Check）
+ *     ├─ ConfigServiceImpl({repository: InMemoryTemplateRepository + DEFAULT_TEMPLATE})
+ *     │                                                   ← M-ORC-05（叶子；仓库预置 active 模板，
+ *     │                                                      否则 mergeAndLock 无法锁定引用 F-1004）
+ *     ├─ ObservabilityImpl({sink: MemoryJsonlSink()})    ← M-XCUT-01（叶子；MVP 内存 sink 不写文件）
+ *     ├─ GateChainImpl({artifactStore, observability})   ← M-ORC-02（l3Evaluator 缺省 MockEvaluator）
+ *     ├─ HITLOrchestratorImpl({artifactStore, observability}) ← M-ORC-03
+ *     ├─ MockToolExecutor                                 ← M-TOOL-01（确定性内存执行体；真实边车
+ *     │                                                      HTTP 客户端留集成阶段 P6）
+ *     └─ FlowEngineImpl({gateChain, hitlOrchestrator, artifactStore,
+ *                        configService, toolExecutor, observability}) ← M-ORC-01（状态机唯一写者 AT-3）
+ *
+ * 架构红线：
+ *  - api 是组合根（eslint DEP_RULES 放开），是唯一可 import 全部 orc-* + observability + contracts
+ *    + contracts-internal 的出口；不得 import 其他组合根（worker）。
+ *  - 各模块构造器注入接口（依赖倒置），本文件只做物理接线，不改任何模块源码。
+ *  - MVP 全部走内存实现（InMemoryStorage / InMemoryTemplateRepository / MemoryJsonlSink /
+ *    MockToolExecutor），不写文件、不起网络、不起真实 Temporal/边车 —— 集成阶段逐个换真实实现。
+ */
+import type {
+  ArtifactStore,
+  ConfigService,
+  Observability,
+  ToolExecutor,
+  ToolHealth,
+} from '@dlc/contracts-internal';
+import type { FlowTemplate, StageConfig, StageContext, StageResult } from '@dlc/contracts';
+import { ArtifactStoreImpl, InMemoryStorage } from '@dlc/orc-artifact';
+import { ConfigServiceImpl, InMemoryTemplateRepository } from '@dlc/orc-config';
+import { GateChainImpl } from '@dlc/orc-gate';
+import { HITLOrchestratorImpl } from '@dlc/orc-human';
+import { DEFAULT_TEMPLATE, FlowEngineImpl } from '@dlc/orc-flow';
+import type { FlowEngineOptions } from '@dlc/orc-flow';
+import { MemoryJsonlSink, ObservabilityImpl } from '@dlc/observability';
+
+/** 确定性成功结果（所有阶段缺省输出；真实边车返回前仅作占位）。 */
+export const MOCK_SUCCESS_RESULT: StageResult = {
+  status: 'SUCCESS',
+  artifacts: [],
+  metrics: { tokens: 0, durationMs: 0, retries: 0 },
+};
+
+/**
+ * 确定性内存 ToolExecutor（M-TOOL-01 接缝实现）。
+ *
+ * - executeStage：按 stageId 查 stageResults（缺省 SUCCESS、无产物）；stageResults 为公开可变字段，
+ *   测试可在运行时改值驱动 FAILED/GATE_BLOCKED/NEEDS_REVIEW 分支。
+ * - health：返回 {ok:true, modelTemplate:'mock'}（真实边车 health 含 modelTemplate 断言 I-22）。
+ *
+ * 真实 HTTP 调用边车（POST /v1/stages/run）留集成阶段（P6 SidecarHttpClient）。
+ */
+export class MockToolExecutor implements ToolExecutor {
+  /** stageId → 固定 StageResult（缺省 SUCCESS）。 */
+  stageResults: Record<string, StageResult>;
+
+  constructor(stageResults: Record<string, StageResult> = {}) {
+    this.stageResults = stageResults;
+  }
+
+  async executeStage(ctx: StageContext, _cfg: StageConfig): Promise<StageResult> {
+    const override = this.stageResults[ctx.stageId];
+    return override ?? MOCK_SUCCESS_RESULT;
+  }
+
+  async health(): Promise<ToolHealth> {
+    return { ok: true, modelTemplate: 'mock' };
+  }
+}
+
+/** assemble() 可覆写项（全部可选；缺省走 MVP 内存装配）。 */
+export interface AssembleOptions {
+  /** workflowId 命名空间前缀（默认 'dlc'，FlowEngineOptions.namespace）。 */
+  namespace?: string;
+  /** 时钟（默认 ISO now，FlowEngineOptions.now）。 */
+  now?: () => string;
+  /** 工具执行体（默认 MockToolExecutor，全部 SUCCESS）。 */
+  toolExecutor?: ToolExecutor;
+  /** 项目 → 流程模板解析（默认 DEFAULT_TEMPLATE，FlowEngineOptions.resolveTemplate）。 */
+  resolveTemplate?: (projectId: string) => Promise<FlowTemplate>;
+}
+
+/** assemble() 返回的装配结果（供路由注入 / 测试断言）。 */
+export interface ComposedRuntime {
+  /** 引擎实例（具体类，可调 getPipeline/isRunning/listRunningWorkflows）。 */
+  flowEngine: FlowEngineImpl;
+  artifactStore: ArtifactStore;
+  configService: ConfigService;
+  observability: Observability;
+  toolExecutor: ToolExecutor;
+}
+
+/**
+ * 组合根装配入口。返回 { flowEngine, artifactStore, configService, observability, toolExecutor }。
+ *
+ * 注意：InMemoryTemplateRepository 预置 DEFAULT_TEMPLATE（active）—— FlowEngineImpl.start 会先
+ * validate 再 mergeAndLock 锁定 templateRef，空仓库会导致 TEMPLATE_NOT_FOUND（F-1004）。
+ */
+export async function assemble(options: AssembleOptions = {}): Promise<ComposedRuntime> {
+  // ---- 叶子：M-ORC-04 / M-ORC-05 / M-XCUT-01 ----
+  const artifactStore = new ArtifactStoreImpl(new InMemoryStorage());
+  const repository = new InMemoryTemplateRepository();
+  await repository.save(DEFAULT_TEMPLATE); // bootstrap：active 模板入仓
+  const configService = new ConfigServiceImpl({ repository });
+  const observability = new ObservabilityImpl({ sink: new MemoryJsonlSink() });
+
+  // ---- 依赖注入接线（单向无环）----
+  const gateChain = new GateChainImpl({ artifactStore, observability }); // l3Evaluator 缺省 MockEvaluator
+  const hitlOrchestrator = new HITLOrchestratorImpl({ artifactStore, observability });
+  const toolExecutor = options.toolExecutor ?? new MockToolExecutor();
+
+  const flowEngineOptions: FlowEngineOptions = {
+    gateChain,
+    hitlOrchestrator,
+    artifactStore,
+    configService,
+    toolExecutor,
+    observability,
+    ...(options.namespace !== undefined ? { namespace: options.namespace } : {}),
+    ...(options.now !== undefined ? { now: options.now } : {}),
+    ...(options.resolveTemplate !== undefined ? { resolveTemplate: options.resolveTemplate } : {}),
+  };
+  const flowEngine = new FlowEngineImpl(flowEngineOptions);
+
+  return { flowEngine, artifactStore, configService, observability, toolExecutor };
+}
