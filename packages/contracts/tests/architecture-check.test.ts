@@ -1,7 +1,7 @@
 /**
  * Architecture Test 骨架自检单测：
  *  1) 自检模式：6 条规则对违规样例全捕获、对合规样例零误报（violationCaught / falsePositiveCheck）
- *  2) AT-1 边界：相对导入逃逸到其他包被捕获；包内相对导入不误报；非 orc-* 包导入 contracts-internal 被捕获
+ *  2) AT-1 边界：相对导入逃逸到其他包被捕获；包内相对导入不误报；叶子包导入 contracts-internal 被捕获
  */
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
@@ -23,7 +23,7 @@ test('自检：违规样例全捕获 + 合规样例零误报（6 条规则）', 
   }
 });
 
-test('AT-1：跨包相对导入被捕获、包内相对导入零误报、非 orc-* 包导入 contracts-internal 被捕获', () => {
+test('AT-1：跨包相对导入被捕获、包内相对导入零误报、叶子包导入 contracts-internal 被捕获', () => {
   const root = mkdtempSync(path.join(tmpdir(), 'at1-'));
   try {
     // 包内相对导入（合规）
@@ -36,8 +36,8 @@ test('AT-1：跨包相对导入被捕获、包内相对导入零误报、非 orc
     mkdirSync(path.dirname(cross), { recursive: true });
     writeFileSync(cross, "import { store } from '../../orc-artifact/store';\nexport const y = store;\n");
 
-    // 非 orc-* 包（api）导入 contracts-internal（违规：StageState 仅编排层内部）
-    const internal = path.join(root, 'packages/api/src/cmd.ts');
+    // 叶子包（contracts）导入 contracts-internal（违规：StageState 仅编排层内部/组合根可用）
+    const internal = path.join(root, 'packages/contracts/src/cmd.ts');
     mkdirSync(path.dirname(internal), { recursive: true });
     writeFileSync(internal, "import type { StageState } from '@dlc/contracts-internal';\nexport const s: StageState | null = null;\n");
 
@@ -51,7 +51,7 @@ test('AT-1：跨包相对导入被捕获、包内相对导入零误报、非 orc
     const flagged = new Set(violations.map((v) => v.file));
 
     assert.ok(flagged.has('packages/orc-gate/src/leak.ts'), '跨包相对导入必须被捕获');
-    assert.ok(flagged.has('packages/api/src/cmd.ts'), '非 orc-* 包导入 contracts-internal 必须被捕获');
+    assert.ok(flagged.has('packages/contracts/src/cmd.ts'), '叶子包导入 contracts-internal 必须被捕获');
     assert.ok(!flagged.has('packages/orc-gate/src/util.ts'), '包内相对导入不得误报');
     assert.ok(!flagged.has('packages/orc-flow/src/sm.ts'), 'orc-flow 导入 contracts-internal 属合规');
   } finally {

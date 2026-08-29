@@ -13,6 +13,7 @@
 | OTLP exporter | `src/otlp.ts` | `OtlpExporter` 抽象 + `MockOtlpExporter`（默认，本地 stub）+ `HttpOtlpExporter`（真实 HTTP，Node 内置 `fetch`，**默认不启用**，需显式 endpoint 或 `DLC_OTLP_ENDPOINT` env）；`/api/public/otel/v1/traces` + `x-langfuse-ingestion-version: 4` 头；**必须解析 207 响应体 `errors` 数组**（假成功 bug 防护）；`toOtlpTracePayload` OTLP/JSON 转换（traceId 32 hex / spanId 16 hex） |
 | BHS | `src/bhs.ts` | `computeBhs` 纯函数：`100 - (Rf*15 + Rb*20 + Rh*30 + S*5 + T*2)`，clamp [0,100]；`extractBhsInputs` 从事件流提取 5 类指标（MVP 启发式，见文件头） |
 | 成本归因（最小） | `src/cost.ts` | `sumTokens` / `tokensByTrace` / `costByTrace`（每百万 token 单价换算 USD） |
+| **成本治理闭环（B4）** | `src/cost.ts` | **F-701** `recordTokenCost`（token→费用，单位成本可配：env `DLC_TOKEN_COST_USD_PER_1K`，缺省占位常量 0.002）；**F-702** `attributeCost`（按 traceId 归因，projectId/stageId 维度留扩展点）；**F-703** `checkSoftThreshold`（累计 ≥ 软阈值 → breach+message，软阈值默认=硬阈值×0.8）；**F-704** `checkHardThreshold`（超支产 `PauseCommand`，**只产出不执行**）；`CostGovernor`（注入 unitCost/软硬阈值，组合 记录→归因→阈值判定→暂停命令，最小累计状态 + `reset`）。详见 `src/cost.md` |
 | 组合 | `src/impl.ts` | `class ObservabilityImpl implements Observability`：emit/emitBatch/summarize/flush 显式实现接缝；构造器注入 sink/exporter；缓冲超限自动落盘 |
 
 ## 2. 接口一致性
@@ -21,14 +22,14 @@
 - `TraceSummary`：`eventCounts`（4 键）+ `traceStoreRef`（JSONL 绝对路径 / memory:// 引用）按接缝返回。
 - 附加（非接缝）成员：`getDiagnostics()`（旁路诊断：validationIssues / persistenceFailures / exporterResults / totalEvents，供测试与运维）、`createObservability()` 工厂。
 
-## 3. 单测覆盖（vitest，6 文件 52 用例全绿）
+## 3. 单测覆盖（vitest，6 文件 69 用例全绿）
 
 - `tests/span-tree.test.ts`（10）：层级组织/深度/父子链、stage-end 挂 stage-start、多根级 stage、重复 spanId 报错、坏 parent 报错、parent 后到报错、严格层级违规（gate 下挂 gate、tool-call 下挂 tool-call）、strictHierarchy:false 放行、空 build 报错、kindOfEvent。
 - `tests/jsonl-sink.test.ts`（9）：路径布局、append/flush/readTrace 往返、跨月分区、跨 trace 一批、traceStoreRef（落盘后/缓冲未落盘/重启回填）、无目录空读、路径净化、月份 UTC。
 - `tests/impl.test.ts`（10）：emit 计数、emitBatch 计数、多 trace 独立、flush 落盘 + summarize 不重复、flush 后新事件合并、flush 触发 exporter 一次、无缓冲不触发、**坏 parent/重复 spanId 事件 emit 不抛错且仍计数（旁路）**、bufferLimit 自动落盘。
 - `tests/otlp.test.ts`（9）：payload 转换（hex id/name/attributes/parent）、UUID 与短 id 确定性、Mock 记录、**207+errors→ok=false 解析 errors（假成功防护）**、207+空 errors→ok=true、200/500、网络异常 status=0、版本 4 头 + content-type + body、authToken 头。
 - `tests/bhs.test.ts`（11）：满分基线、5 类单项扣分、组合线性、clamp 0、干净执行全 0、Rf/Rb/Rh/S/T 提取、computeBhsFromEvents。
-- `tests/cost.test.ts`（3）：sumTokens 缺失按 0、tokensByTrace、costByTrace 单价换算。
+- `tests/cost.test.ts`（20，其中 B4 新增 17）：sumTokens/tokensByTrace/costByTrace（P7 基础 3）+ F-701 换算与 env 默认 + F-702 traceId 归因 + F-703 软阈值（0.8×）+ F-704 超支产 PauseCommand/未超支 null + CostGovernor 组合流程（跨批累计、显式注入、reset、未配硬阈值恒 null）。
 
 ## 4. 旁路与安全约束
 
@@ -39,7 +40,7 @@
 ## 5. TODO(seams) 与发现的问题
 
 1. **`TraceEvent` 无 `spanType` 字段**（设计文档 v0.3 契约#5 有 `spanType` + `type='trace'` 根事件，生成类型只有 `type`+`parentSpanId`）：本实现由 `type` 派生层级、trace 根为合成节点。若集成阶段需要显式 trace 根事件，需 contracts 侧补类型（见 `span-tree.ts` TODO(seams)）。
-2. **`TraceEvent` 无 `projectId`**：JSONL 目录按 traceId 分区（spec 允许 projectId or traceId），见 `jsonl-sink.ts` TODO(seams)。
+2. **`TraceEvent` 无 `projectId`**：JSONL 目录按 traceId 分区（spec 允许 projectId or traceId），见 `jsonl-sink.ts` TODO(seams)；**成本归因（F-702）MVP 只能按 traceId**，projectId/stageId 维度待 contracts 补字段后扩展（见 `src/cost.md` 遗留 TODO）。
 3. **BHS 提取为 MVP 启发式**：Rf（stage 重入）、Rb（stage-end FAILED）、Rh（tool-call error/failed）、S（步数超预估）、T（token 超基线）——真实判定（plan 差异度、文件覆盖检测等）留集成阶段；`computeBhs` 公式本身精确。
 4. **OTLP id 转换**：UUID 去横线直用；非 UUID 短 id 用 sha256 截断（确定性，理论碰撞风险，MVP 可接受）。
 5. **bufferLimit 自动落盘为 fire-and-forget**：`sink.append` 失败会把事件放回缓冲并记 persistenceFailures；同 trace 并发自动落盘存在理论重复追加窗口（append-only 幂等性由集成阶段与 at-least-once 语义对齐）。
@@ -47,21 +48,20 @@
 
 ## 6. 验证结果（本包）
 
-- `pnpm --dir packages/observability test` → 6 files / 52 tests passed ✅
+- `pnpm --dir packages/observability test` → 6 files / 69 tests passed ✅（52 原有 + 17 B4 新增）
 - `pnpm --dir packages/observability lint` → 0 error ✅
 - `pnpm --dir packages/observability build` → tsc 通过 ✅
 - `pnpm exec turbo run build test lint --filter=@dlc/observability` → 5/5 ✅
 
 ## 7. 根管线状态（集成门禁，非本包问题）
 
-根 `pnpm build` / `pnpm test` 当前**变红**，失败均在**并发 subagent 正在实现的包**（不在本包改动范围）：
-- `@dlc/orc-config#build`：`src/template-repository.ts(44)` / `src/config-service.ts(18)` TS 错误（P2 进行中，文件 17:04–17:06 落盘）。
-- `@dlc/orc-flow#test`：`tests/state-machine.test.ts` 4 例失败（P1 进行中）。
-
-根 `pnpm lint` → 10/10 ✅。本包在 turbo 根跑中 build/test 均通过；上述红由其他包自身代码造成，与本包无依赖关系。集成阶段各包收敛后根管线应转绿。
+根 `pnpm build` → 10/10 ✅；根 `pnpm lint` → 10/10 ✅。
+根 `pnpm test` 当前**变红**（与本包改动无依赖关系，均来自并发 agent 的在途改动）：
+- `@dlc/contracts#test`：`tests/architecture-check.test.ts` AT-1 用例失败 —— 工作区中 `architecture-check.ts`/`eslint.config.js` 已被并发 agent 修改（api/worker 加入 contracts-internal 白名单），而 S0-4 自检 fixture 仍断言 `packages/api/src/cmd.ts` 导入 contracts-internal 必须被捕获 → 断言失效。该测试只扫描 tmpdir fixture，不涉及本包。
+- `@dlc/orc-flow#test`：`tests/state-machine.test.ts` 失败（P1 进行中，REPORT 基线已有）。
 
 ## 8. 遗留
 
 - 真实 Langfuse OTLP 联调（HttpOtlpExporter 已验证 207/errors 语义，服务接入留集成阶段）。
-- 单任务级熔断（观测侧反向控制 PauseCommand）未在本包实现——接缝中属 FlowEngine（P1）消费侧，本包只提供 exporter/summary 数据。
+- **成本暂停命令（F-704）只产出不执行**：本包 `checkHardThreshold`/`CostGovernor` 已产出 `PauseCommand`（观测旁路），但**执行**（把命令交给 orc-flow `applyPause` 状态守卫 + 通知人）属集成阶段职责；单任务级熔断（F-603）同理留集成阶段。单位成本为占位常量，真实模型定价留集成阶段注入。
 - Skill 健康趋势分（Trend = slope×0.4 + …）为长期指标，不在本 P7 范围。

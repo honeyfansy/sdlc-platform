@@ -26,8 +26,8 @@ const DEP_RULES = {
   'orc-human': ['contracts', 'contracts-internal'],
   'orc-artifact': ['contracts', 'contracts-internal'],
   'orc-config': ['contracts', 'contracts-internal'],
-  api: ['contracts'], // 组合根（依赖注入接线）留待集成阶段放开
-  worker: ['contracts'], // 组合根（依赖注入接线）留待集成阶段放开
+  api: ['contracts', 'contracts-internal', 'orc-flow', 'orc-gate', 'orc-human', 'orc-artifact', 'orc-config', 'observability'], // 组合根：依赖注入接线所有编排模块
+  worker: ['contracts', 'contracts-internal', 'orc-flow', 'orc-gate', 'orc-human', 'orc-artifact', 'orc-config', 'observability'], // 组合根：Temporal worker 装配
 };
 
 const PKG_RE = /[\\/]packages[\\/]([^\\/]+)[\\/]/;

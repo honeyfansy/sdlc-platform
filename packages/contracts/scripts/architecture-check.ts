@@ -53,6 +53,27 @@ const RULE_CONFIG = {
       // 精确包名（优先于通配）：observability 实现 Observability 接缝，contracts-internal 依赖数据契约
       observability: [CONTRACTS_EXTERNAL, CONTRACTS_INTERNAL],
       'contracts-internal': [CONTRACTS_EXTERNAL],
+      // 组合根：api/worker 装配全部编排模块（依赖注入接线，AT-1 唯一放开的出口）
+      api: [
+        CONTRACTS_EXTERNAL,
+        CONTRACTS_INTERNAL,
+        '@dlc/orc-flow',
+        '@dlc/orc-gate',
+        '@dlc/orc-human',
+        '@dlc/orc-artifact',
+        '@dlc/orc-config',
+        '@dlc/observability',
+      ],
+      worker: [
+        CONTRACTS_EXTERNAL,
+        CONTRACTS_INTERNAL,
+        '@dlc/orc-flow',
+        '@dlc/orc-gate',
+        '@dlc/orc-human',
+        '@dlc/orc-artifact',
+        '@dlc/orc-config',
+        '@dlc/observability',
+      ],
     },
   },
   // ---- AT-2：禁 02/03 侧读配置库（配置只能经 01 下发）----
