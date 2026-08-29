@@ -1,0 +1,56 @@
+# MVP 精简部署：有状态依赖（Postgres + Temporal）用 Docker 跑，
+# 无状态自研服务（sidecar / api / worker / frontend）用本地进程跑，联调更快。
+#
+# 用法：
+#   docker compose -f docker-compose.mvp.yml up -d
+#   docker compose -f docker-compose.mvp.yml logs -f temporal   # 首次含 schema 迁移，给足时间
+services:
+  postgres:
+    image: docker.io/postgres:16
+    container_name: dlc-postgres
+    restart: always
+    environment:
+      POSTGRES_USER: dlc
+      POSTGRES_PASSWORD: dlc-dev-password   # 本地测试用；生产必改
+      POSTGRES_DB: postgres
+      TZ: UTC
+      PGTZ: UTC
+    ports:
+      - "127.0.0.1:5432:5432"
+    volumes:
+      - dlc_postgres_data:/var/lib/postgresql/data
+      - ./init:/docker-entrypoint-initdb.d:ro
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U dlc -d postgres"]
+      interval: 5s
+      timeout: 5s
+      retries: 12
+      start_period: 10s
+
+  temporal:
+    image: temporalio/auto-setup:1.27.0
+    container_name: dlc-temporal
+    restart: always
+    depends_on:
+      postgres:
+        condition: service_healthy
+    environment:
+      DB: postgres12                  # Temporal 对 PG 方言标识（兼容 PG16）
+      DB_PORT: 5432
+      POSTGRES_USER: dlc
+      POSTGRES_PWD: dlc-dev-password
+      POSTGRES_SEEDS: postgres
+      DBNAME: temporal
+      VISIBILITY_DBNAME: temporal_visibility
+      DYNAMIC_CONFIG_FILE_PATH: config/dynamicconfig/docker.yaml
+    ports:
+      - "127.0.0.1:7233:7233"         # Temporal frontend gRPC（worker/client 连接点）
+    healthcheck:
+      test: ["CMD-SHELL", "bash -c 'exec 3<>/dev/tcp/127.0.0.1/7233' || exit 1"]
+      interval: 10s
+      timeout: 5s
+      retries: 6
+      start_period: 60s               # 首次含 schema 迁移 + server 启动
+
+volumes:
+  dlc_postgres_data:
