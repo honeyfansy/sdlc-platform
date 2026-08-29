@@ -27,7 +27,8 @@ mkdir -p src/generated
 BUNDLED="$(mktemp /tmp/dlc-bundled.XXXXXX.json)"
 node scripts/lib/bundle-schemas.mjs --out "$BUNDLED"
 
-# 2) 生成 pydantic v2 模型（单文件）
+# 2) 生成 pydantic v2 模型（单文件；--disable-timestamp + 自定义头保证可复现，
+#    否则 dmcg 会在头注写入时间戳导致每次生成 git diff 非空，CI 门禁失效）
 "$PY" -m datamodel_code_generator \
   --input "$BUNDLED" \
   --input-file-type jsonschema \
@@ -37,18 +38,10 @@ node scripts/lib/bundle-schemas.mjs --out "$BUNDLED"
   --skip-root-model \
   --target-python-version 3.10 \
   --reuse-model \
-  --capitalise-enum-members
+  --capitalise-enum-members \
+  --disable-timestamp \
+  --custom-file-header-path scripts/lib/generated_py_header.txt \
+  --custom-file-header-mode replace
 rm -f "$BUNDLED"
-
-# 3) 生成物头注（注明来源与禁止手改）
-cat > /tmp/generated_header.py <<'EOF'
-# DO NOT EDIT — 本文件由 scripts/generate-py.sh 自动生成（S0-2 三端生成链）
-# 单一事实源：src/schemas/*.schema.json（datamodel-code-generator 0.76.0, pydantic v2）
-# 改动请修改 schema 后运行 npm run generate:py；手改生成物会被 CI 拒绝
-EOF
-
-TMP="$(mktemp)"
-cat /tmp/generated_header.py src/generated/generated.py > "$TMP"
-mv "$TMP" src/generated/generated.py
 
 echo "[generate-py] OK: 20 个 schema → src/generated/generated.py"
