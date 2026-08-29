@@ -38,6 +38,20 @@ import type {
 import type { HumanGateDecision } from '@dlc/contracts';
 import type { ProjectTemplateSnapshot } from '@dlc/contracts-internal';
 import type * as activities from './activities.js';
+
+/** 确定性 32 位 hex traceId（workflow sandbox 禁 node:crypto，用纯 JS FNV-1a×4）。 */
+function hash32hex(input: string): string {
+  let out = '';
+  for (let seed = 0; seed < 4; seed += 1) {
+    let h = 0x811c9dc5 ^ (seed * 0x01000193);
+    for (let i = 0; i < input.length; i += 1) {
+      h ^= input.charCodeAt(i);
+      h = Math.imul(h, 0x01000193);
+    }
+    out += (h >>> 0).toString(16).padStart(8, '0');
+  }
+  return out;
+}
 import {
   applyDecision,
   buildPipelineJson,
@@ -282,7 +296,7 @@ export async function sdlcPipelineWorkflow(input: PipelineWorkflowInput): Promis
       // 与 orc-flow 同款 as 断言，集成阶段裁决是否放宽（见 packages/worker/REPORT.md）。
       stageId: stageId as StageContext['stageId'],
       stageInputs,
-      traceId: `${workflowInfo().workflowId}:${stageId}`,
+      traceId: hash32hex(`${workflowInfo().workflowId}:${stageId}`),
     };
   }
 }
