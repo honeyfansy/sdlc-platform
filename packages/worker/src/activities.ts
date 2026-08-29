@@ -1,0 +1,148 @@
+/**
+ * activities.ts —— Temporal Activity 定义（ADR-001：Activity = 阶段执行单元）。
+ *
+ * 架构定位（接缝设计 v0.3 §四）：
+ *  - Activity 承载全部 I/O：边车（ToolExecutor）+ 门禁（GateChain）+ 人工把关登记（HITL）。
+ *  - **Activity 只出判定/登记，不写 StageState**（AT-3：状态机唯一写者 = workflow）。
+ *    本文件返回 StageResult；状态转移由 workflow 经 workflow-logic 纯函数完成。
+ *  - Activity 与 orc-* 无硬编码耦合：依赖全部经 `ActivityDeps` **构造器注入**
+ *    （worker 启动时 `setActivityDeps`；测试注入内存 mock —— 不起真实边车/Temporal server）。
+ *
+ * 执行语义（与 orc-flow applyResult 对齐）：
+ *  1. ToolExecutor.executeStage（边车 Conversation run）→ StageResult；
+ *  2. GateChain.run（L1→L2→L3 责任链，gateReport 唯一汇聚点）；block → 返回 GATE_BLOCKED
+ *     （与 FAILED 严格分离，QC-05；GATE_BLOCKED/FAILED 均不触发自动重试）；
+ *  3. NEEDS_REVIEW 或 StageConfig.humanGate.enabled → HITLOrchestrator.requestHumanGate 登记
+ *     （Temporal Signal 零资源挂起；pipeline.json 记 needs-review + prevStatus）。
+ */
+import type { StageConfig, StageContext, StageResult, TraceEvent } from '@dlc/contracts';
+import type {
+  ArtifactStore,
+  GateChain,
+  HITLOrchestrator,
+  Observability,
+  ToolExecutor,
+} from '@dlc/contracts-internal';
+
+// ---------------------------------------------------------------------------
+// 依赖注入（组合根/测试接线）
+// ---------------------------------------------------------------------------
+
+/** Activity 运行时依赖（全部为 contracts-internal 接口实例，构造器注入）。 */
+export interface ActivityDeps {
+  toolExecutor: ToolExecutor;
+  gateChain: GateChain;
+  hitlOrchestrator: HITLOrchestrator;
+  artifactStore: ArtifactStore;
+  observability: Observability;
+}
+
+let deps: ActivityDeps | undefined;
+
+/** worker 启动前注入真实依赖（组合根职责，见 worker.ts）；测试注入内存 mock。 */
+export function setActivityDeps(d: ActivityDeps): void {
+  deps = d;
+}
+
+/** 读取注入依赖（未注入时抛错 —— 防止误用未装配的 activity）。 */
+export function getActivityDeps(): ActivityDeps {
+  if (deps === undefined) {
+    throw new Error('ActivityDeps 未注入：worker 启动前需调用 setActivityDeps()（见 worker.ts）');
+  }
+  return deps;
+}
+
+// ---------------------------------------------------------------------------
+// Activity 实现
+// ---------------------------------------------------------------------------
+
+/**
+ * 阶段执行单元：边车执行 → 门禁 → 人工把关登记 → 返回 StageResult（含 gateReport）。
+ *
+ * workflow 侧经 `proxyActivities` 调用（startToCloseTimeout 10m，不自动重试）。
+ */
+export async function executeStageActivity(
+  ctx: StageContext,
+  cfg: StageConfig,
+): Promise<StageResult> {
+  const { toolExecutor, gateChain, hitlOrchestrator, observability } = getActivityDeps();
+
+  // 1) 边车执行（ToolExecutor，M-TOOL-01）。
+  const result = await toolExecutor.executeStage(ctx, cfg);
+
+  // 2) 产物门禁（L1/L2/L3，GateChain 唯一汇聚点；FAILED 不进门禁）。
+  let gateReport = result.gateReport;
+  if (result.status !== 'FAILED' && gateReport === undefined) {
+    try {
+      gateReport = await gateChain.run({
+        projectId: ctx.projectId,
+        stageId: ctx.stageId,
+        stageConfig: cfg,
+        stageContext: ctx,
+        artifacts: result.artifacts,
+        traceId: ctx.traceId,
+      });
+    } catch {
+      // 门禁链路故障不阻断执行主流程（report-only 语义）；由 workflow 状态呈现。
+      gateReport = { decision: 'flag', decidedBy: 'l1' };
+    }
+  }
+  if (gateReport?.decision === 'block') {
+    await emit(observability, ctx, 'gate', 'blocked', { decidedBy: gateReport.decidedBy });
+    return { ...result, status: 'GATE_BLOCKED', gateReport };
+  }
+
+  // 3) 人工把关登记：工具 NEEDS_REVIEW 或 StageConfig.humanGate 开启。
+  const needsHuman = result.status === 'NEEDS_REVIEW' || cfg.humanGate?.enabled === true;
+  if (needsHuman) {
+    const artifactId = result.artifacts[0]?.artifactId ?? `${ctx.projectId}:${ctx.stageId}`;
+    try {
+      await hitlOrchestrator.requestHumanGate({
+        projectId: ctx.projectId,
+        stageId: ctx.stageId,
+        artifactId,
+        reviewerRoles: cfg.humanGate?.reviewerRoles ?? [],
+        reason: '阶段产物待人工确认',
+        timeoutPolicy:
+          cfg.humanGate?.timeoutPolicy ?? { after: 86_400, action: 'escalate' },
+        blocking: cfg.humanGate?.blocking ?? false,
+      });
+    } catch {
+      // 登记失败不阻断：workflow 仍按 needs-review 挂起，人工裁决以 Signal 到达为准。
+    }
+    await emit(observability, ctx, 'human-gate', 'needs-review', {
+      blocking: cfg.humanGate?.blocking ?? false,
+    });
+    return { ...result, gateReport };
+  }
+
+  await emit(observability, ctx, 'stage-end', result.status.toLowerCase(), {
+    artifactCount: result.artifacts.length,
+  });
+  return { ...result, gateReport };
+}
+
+/** 观测事件（异步旁路，不阻塞主流程；失败静默）。 */
+async function emit(
+  observability: Observability,
+  ctx: StageContext,
+  type: 'gate' | 'human-gate' | 'stage-end',
+  status: string,
+  extra?: Record<string, unknown>,
+): Promise<void> {
+  try {
+    const event: TraceEvent = {
+      traceId: ctx.traceId,
+      spanId: `${ctx.traceId}:${type}:${Date.now()}`,
+      type,
+      stageId: ctx.stageId,
+      status,
+      channel: 'orchestration',
+      timestamp: new Date().toISOString(),
+      ...(extra as Partial<TraceEvent>),
+    };
+    await observability.emit(event);
+  } catch {
+    // 观测故障静默（Claim Check 语义：不因观测失败阻断主流程）。
+  }
+}

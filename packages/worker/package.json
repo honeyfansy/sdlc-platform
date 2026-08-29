@@ -12,20 +12,34 @@
       "import": "./dist/index.js"
     }
   },
-  "files": ["dist"],
+  "files": [
+    "dist"
+  ],
   "engines": {
     "node": ">=24.0.0"
   },
   "scripts": {
     "build": "tsc -p tsconfig.json",
-    "lint": "eslint \"src/**/*.ts\"",
+    "lint": "eslint \"src/**/*.ts\" \"tests/**/*.ts\"",
     "test": "vitest run --passWithNoTests",
     "clean": "rm -rf dist"
   },
   "dependencies": {
-    "@dlc/contracts": "workspace:*"
+    "@dlc/contracts": "workspace:*",
+    "@dlc/contracts-internal": "workspace:*",
+    "@dlc/observability": "workspace:*",
+    "@dlc/orc-artifact": "workspace:*",
+    "@dlc/orc-gate": "workspace:*",
+    "@dlc/orc-human": "workspace:*",
+    "@temporalio/activity": "^1.23.0",
+    "@temporalio/client": "^1.23.0",
+    "@temporalio/common": "^1.23.0",
+    "@temporalio/worker": "^1.23.0",
+    "@temporalio/workflow": "^1.23.0"
   },
   "devDependencies": {
-    "typescript": "^5.9.3"
+    "@temporalio/testing": "^1.23.0",
+    "typescript": "^5.9.3",
+    "vitest": "^4.1.11"
   }
 }

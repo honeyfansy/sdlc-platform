@@ -1,9 +1,21 @@
 /**
- * @dlc/worker — Temporal worker（S0-3 空骨架）。
- * 职责：执行引擎（ADR-001 选型 Temporal）——阶段任务 worker、Activity 注册、
- * 断点续跑 / 心跳 / 重试策略。状态变更回调 orc-flow（状态机唯一写者，AT-3）。
- * 实现见 P 阶段；当前仅占位导出。
+ * @dlc/worker — Temporal worker（ADR-001：Temporal 编排底座）。
+ *
+ * 职责：执行引擎（Workflow = 流程 DAG 解释执行；Activity = 阶段执行单元），
+ * 断点续跑（durable execution）/ 心跳 / 重试策略 / 人工把关 Signal / 防双跑 Client。
+ *
+ * 模块划分：
+ *  - workflow-logic.ts  纯逻辑（Kahn 拓扑 / readiness 门 / 状态转移纯函数；sandbox 安全）
+ *  - workflows.ts       Temporal Workflow（sdlcPipelineWorkflow + Signal/Query 定义）
+ *  - activities.ts      Temporal Activity（executeStageActivity：边车+门禁+人工把关登记）
+ *  - worker.ts          Worker 启动（组合根装配，createWorker）
+ *  - client.ts          Client 启动（startPipeline，REJECT_DUPLICATE 防双跑）
  */
+export * from './workflow-logic.js';
+export * from './workflows.js';
+export * from './activities.js';
+export * from './worker.js';
+export * from './client.js';
 
 export const PACKAGE_NAME = '@dlc/worker';
 export const PACKAGE_VERSION = '0.1.0';

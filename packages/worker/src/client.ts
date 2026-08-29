@@ -1,0 +1,96 @@
+/**
+ * client.ts —— Temporal Client 启动（防双跑：REJECT_DUPLICATE + workflowId={namespace}:{projectId}）。
+ *
+ * 职责（ADR-001 / FlowEngine.start 语义对齐）：
+ *  - startPipeline(client, projectId, templateInput, opts?) → `client.workflow.start(sdlcPipelineWorkflow,
+ *    { workflowId, workflowIdReusePolicy: REJECT_DUPLICATE, taskQueue, args: [{ projectId, snapshot }] })`；
+ *  - 二次 start 捕获 `WorkflowExecutionAlreadyStartedError`（REJECT_DUPLICATE 语义）→ 返回原 handle
+ *    （`alreadyRunning: true`，不新建执行 —— 与 FlowEngineImpl.start 的防双跑行为一致）。
+ */
+import { Client, WorkflowExecutionAlreadyStartedError, WorkflowIdReusePolicy } from '@temporalio/client';
+import type { WorkflowHandle } from '@temporalio/client';
+import type { StageConfig, StageNode } from '@dlc/contracts';
+import type { ProjectTemplateSnapshot } from '@dlc/contracts-internal';
+import { sdlcPipelineWorkflow, type PipelineWorkflowInput } from './workflows.js';
+
+// ---------------------------------------------------------------------------
+// 类型
+// ---------------------------------------------------------------------------
+
+/** startPipeline 的模板输入（可扩展 stageConfigs；缺省节点无配置 → workflow 内兜底默认配置）。 */
+export interface PipelineTemplateInput {
+  id: string;
+  version: string;
+  nodes: StageNode[];
+  stageConfigs?: Record<string, StageConfig>;
+}
+
+export interface StartPipelineOptions {
+  /** workflow 所在 taskQueue（worker 注册的 taskQueue，必须一致）。 */
+  taskQueue: string;
+  /** workflowId 命名空间前缀（默认 'dlc'）：workflowId = `${namespace}:${projectId}`。 */
+  namespace?: string;
+  /** 复用策略（默认 REJECT_DUPLICATE —— 防双跑硬约束）。 */
+  workflowIdReusePolicy?: WorkflowIdReusePolicy;
+}
+
+export interface StartPipelineResult {
+  handle: WorkflowHandle<typeof sdlcPipelineWorkflow>;
+  workflowId: string;
+  /** true = 二次 start 被 REJECT_DUPLICATE 拒绝，返回原 handle（防双跑）。 */
+  alreadyRunning: boolean;
+}
+
+// ---------------------------------------------------------------------------
+// 实现
+// ---------------------------------------------------------------------------
+
+const DEFAULT_NAMESPACE = 'dlc';
+
+/** 由模板输入构建 workflow 入参快照（ProjectTemplateSnapshot，纯数据）。 */
+export function toSnapshot(
+  projectId: string,
+  template: PipelineTemplateInput,
+): ProjectTemplateSnapshot {
+  return {
+    projectId,
+    templateRef: { id: template.id, version: template.version },
+    nodes: template.nodes,
+    stageConfigs: template.stageConfigs ?? {},
+  };
+}
+
+/**
+ * 启动 workflow（幂等防双跑）：
+ *  - 首次 start → 返回新 handle（alreadyRunning=false）；
+ *  - 二次 start → `WorkflowExecutionAlreadyStartedError` → 返回原 handle（alreadyRunning=true）。
+ */
+export async function startPipeline(
+  client: Client,
+  projectId: string,
+  template: PipelineTemplateInput,
+  options: StartPipelineOptions,
+): Promise<StartPipelineResult> {
+  const namespace = options.namespace ?? DEFAULT_NAMESPACE;
+  const workflowId = `${namespace}:${projectId}`;
+  const args: [PipelineWorkflowInput] = [{ projectId, snapshot: toSnapshot(projectId, template) }];
+  try {
+    const handle = await client.workflow.start(sdlcPipelineWorkflow, {
+      workflowId,
+      taskQueue: options.taskQueue,
+      workflowIdReusePolicy:
+        options.workflowIdReusePolicy ?? WorkflowIdReusePolicy.REJECT_DUPLICATE,
+      args,
+    });
+    return { handle, workflowId, alreadyRunning: false };
+  } catch (err) {
+    if (err instanceof WorkflowExecutionAlreadyStartedError) {
+      // 防双跑：不新建执行，返回原 handle（REJECT_DUPLICATE 语义）。
+      const handle = client.workflow.getHandle<typeof sdlcPipelineWorkflow>(workflowId);
+      return { handle, workflowId, alreadyRunning: true };
+    }
+    throw err;
+  }
+}
+
+export { WorkflowExecutionAlreadyStartedError, WorkflowIdReusePolicy };

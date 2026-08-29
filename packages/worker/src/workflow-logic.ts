@@ -1,0 +1,410 @@
+/**
+ * workflow-logic.ts —— Temporal Workflow 内可安全 import 的**纯逻辑**（无 I/O、确定性）。
+ *
+ * 定位（ADR-001 / 接缝设计 v0.3 §四）：
+ *  - Temporal Workflow = 流程（DAG 解释执行）。workflow 文件受 **V8 sandbox** 约束：
+ *    禁止 I/O、随机、真实时钟；只允许纯类型 + 纯函数。
+ *  - 本文件只 import `@dlc/contracts` 的**类型**（`import type`，构建期被 swc 擦除，
+ *    不会进入 workflow bundle 运行时），逻辑全部内联 —— 因此 sandbox 安全。
+ *  - **刻意不 import @dlc/orc-flow**：flow-engine.ts 有 I/O 依赖，sandbox 红线（REPORT.md 记录）。
+ *    本文件内联了状态机转移 / Kahn 拓扑 / readiness 门的**最小纯函数子集**，语义与
+ *    orc-flow（StageStateMachine / FlowTemplateInterpreter）逐一对齐，保证双实现一致。
+ *
+ * 确定性红线：
+ *  - 时间只用 `workflowNow()`（= `new Date().toISOString()`；Temporal sandbox 里 `Date`
+ *    被替换为 workflow 时钟，replay 恒定）。
+ *  - 所有函数为纯函数式：入参当前 StageState / StageResult，返回下一 StageState，
+ *    不做任何外部副作用 —— 状态写者仍是 workflow（唯一写者，AT-3）。
+ */
+import type {
+  ArtifactRef,
+  DependsOn,
+  HumanGateDecision,
+  PipelineJson,
+  StageNode,
+  StageResult,
+  StageState,
+  TemplateRef,
+} from '@dlc/contracts';
+
+// ===========================================================================
+// 常量 / 工具
+// ===========================================================================
+
+/** 终态（workflow 视角）：done/skipped/blocked/failed。needs-review/in-progress/pending 均为非终态。 */
+const TERMINAL_STATUSES: ReadonlySet<StageState['status']> = new Set([
+  'done',
+  'skipped',
+  'blocked',
+  'failed',
+]);
+
+/** workflow 时钟（sandbox 内确定性；replay 恒定）。 */
+export function workflowNow(): string {
+  return new Date().toISOString();
+}
+
+/**
+ * 版本递增（v1 → v2；v3.2 → v3.3；无数字后缀 → 追加 .1）。
+ * 语义同 orc-flow/src/state-machine.ts 的 bumpVersion：「重执行，版本递增」——
+ * 打回后产物版本号递增，表示上轮输出被作废/待覆盖。
+ */
+export function bumpVersion(version: string): string {
+  const parts = version.split(/(\d+)/);
+  for (let i = parts.length - 1; i >= 0; i -= 1) {
+    const part = parts[i];
+    if (part !== undefined && /^\d+$/.test(part)) {
+      parts[i] = String(Number(part) + 1);
+      return parts.join('');
+    }
+  }
+  return `${version}.1`;
+}
+
+// ===========================================================================
+// F-1000 DAG 解释：Kahn 拓扑排序 + 环检测（同层按模板声明序，确定性）
+// ===========================================================================
+
+/**
+ * Kahn 拓扑排序（稳定/确定性）：
+ *  - 同层候选按模板声明序取首个，保证相同输入 → 相同输出；
+ *  - 剩余节点入度均 > 0 即存在环 → throw（F-1005 #1）；
+ *  - dependsOn.nodeId 引用不存在节点 / 重复 stageId → throw（F-1005 #2）。
+ * 语义对齐 orc-flow/src/template-interpreter.ts 的 buildExecutionPlan。
+ */
+export function topoOrder(nodes: readonly StageNode[]): string[] {
+  const nodeIds = new Set(nodes.map((n) => n.stageId));
+  if (nodeIds.size !== nodes.length) {
+    throw new Error('模板存在重复 stageId');
+  }
+  for (const node of nodes) {
+    for (const dep of node.dependsOn ?? []) {
+      if (!nodeIds.has(dep.nodeId)) {
+        throw new Error(`阶段 ${node.stageId} 依赖了不存在的节点 ${dep.nodeId}`);
+      }
+    }
+  }
+
+  const declIndex = new Map<string, number>();
+  nodes.forEach((n, i) => declIndex.set(n.stageId, i));
+
+  const inDegree = new Map<string, number>();
+  const successors = new Map<string, string[]>();
+  for (const node of nodes) {
+    inDegree.set(node.stageId, 0);
+    successors.set(node.stageId, []);
+  }
+  for (const node of nodes) {
+    for (const dep of node.dependsOn ?? []) {
+      inDegree.set(node.stageId, (inDegree.get(node.stageId) ?? 0) + 1);
+      successors.get(dep.nodeId)?.push(node.stageId);
+    }
+  }
+
+  const ordered: string[] = [];
+  const remaining = new Set(nodeIds);
+  while (remaining.size > 0) {
+    const next = [...remaining]
+      .filter((id) => (inDegree.get(id) ?? 0) === 0)
+      .sort((a, b) => (declIndex.get(a) ?? 0) - (declIndex.get(b) ?? 0))[0];
+    if (next === undefined) {
+      const cycleMembers = [...remaining].sort(
+        (a, b) => (declIndex.get(a) ?? 0) - (declIndex.get(b) ?? 0),
+      );
+      throw new Error(`依赖图存在环，环内节点: ${cycleMembers.join(', ')}`);
+    }
+    ordered.push(next);
+    remaining.delete(next);
+    for (const succ of successors.get(next) ?? []) {
+      inDegree.set(succ, (inDegree.get(succ) ?? 0) - 1);
+    }
+  }
+  return ordered;
+}
+
+// ===========================================================================
+// 运行时 readiness 门（dependsOn waitFor all/any + optional 已裁决）
+// ===========================================================================
+
+export interface ReadinessVerdict {
+  ready: boolean;
+  /** 未就绪原因清单（供观测/调试/测试断言）。 */
+  reasons: string[];
+}
+
+interface EdgeVerdict {
+  satisfied: boolean;
+  reason?: string;
+}
+
+/**
+ * readiness 门（运行时，语义对齐 orc-flow isStageReady）：
+ *  - 合并规则 = 所有 waitFor:'all'（默认）边必须全部满足，且 waitFor:'any' 边组至少一个满足；
+ *  - 单条边满足：上游 done → 满足（produced，「已裁决」）；上游 skipped 且边 optional:true → 满足；
+ *    其余（pending/in-progress/needs-review/failed/blocked、非 optional 的 skipped）→ 不满足。
+ */
+export function isReady(
+  stageId: string,
+  states: Readonly<Record<string, StageState>>,
+  nodes: ReadonlyMap<string, StageNode>,
+): ReadinessVerdict {
+  const node = nodes.get(stageId);
+  if (node === undefined) {
+    throw new Error(`stageId ${stageId} 不在执行计划中`);
+  }
+  const deps = node.dependsOn ?? [];
+  if (deps.length === 0) return { ready: true, reasons: [] };
+
+  const reasons: string[] = [];
+  const allGroup: DependsOn[] = [];
+  const anyGroup: DependsOn[] = [];
+  for (const dep of deps) {
+    (dep.waitFor === 'any' ? anyGroup : allGroup).push(dep);
+  }
+
+  for (const dep of allGroup) {
+    const verdict = edgeSatisfied(dep, states);
+    if (!verdict.satisfied && verdict.reason !== undefined) reasons.push(verdict.reason);
+  }
+  if (anyGroup.length > 0) {
+    const anySatisfied = anyGroup.some((dep) => edgeSatisfied(dep, states).satisfied);
+    if (!anySatisfied) {
+      reasons.push(`any 组无满足上游（${anyGroup.map((d) => d.nodeId).join(', ')}）`);
+    }
+  }
+  return { ready: reasons.length === 0, reasons };
+}
+
+function edgeSatisfied(
+  dep: DependsOn,
+  states: Readonly<Record<string, StageState>>,
+): EdgeVerdict {
+  const upstream = states[dep.nodeId];
+  if (upstream === undefined) {
+    return { satisfied: false, reason: `上游 ${dep.nodeId} 无运行状态` };
+  }
+  switch (upstream.status) {
+    case 'done':
+      return { satisfied: true };
+    case 'skipped':
+      if (dep.optional === true) return { satisfied: true };
+      return { satisfied: false, reason: `上游 ${dep.nodeId} 已跳过，但依赖边未标记 optional` };
+    case 'needs-review':
+      return { satisfied: false, reason: `上游 ${dep.nodeId} 待人工裁决（needs-review）` };
+    case 'failed':
+      return { satisfied: false, reason: `上游 ${dep.nodeId} 失败（failed）` };
+    case 'blocked':
+      return { satisfied: false, reason: `上游 ${dep.nodeId} 被阻断（blocked）` };
+    case 'in-progress':
+    case 'pending':
+      return { satisfied: false, reason: `上游 ${dep.nodeId} 未完成（${upstream.status}）` };
+  }
+}
+
+// ===========================================================================
+// 状态转移（纯函数；workflow = 唯一写者，AT-3）
+// 语义对齐 orc-flow/src/state-machine.ts 的 StageStateMachine
+// ===========================================================================
+
+/** 初始状态：mode:skip 直接落 skipped 终态（可选阶段机制 §5.6），否则 pending。 */
+export function createInitialState(node: StageNode, now: string): StageState {
+  if (node.mode === 'skip') {
+    return { status: 'skipped', mode: 'skip', artifacts: [], updatedAt: now };
+  }
+  return {
+    status: 'pending',
+    mode: node.mode ?? 'ai',
+    artifacts: [],
+    updatedAt: now,
+  };
+}
+
+/** pending → in-progress（开始执行）。 */
+export function startState(state: StageState, now: string): StageState {
+  if (state.status !== 'pending') {
+    throw new Error(`非法转移 start: 仅允许从 pending 转移，当前 ${state.status}`);
+  }
+  return { ...state, status: 'in-progress', updatedAt: now };
+}
+
+/**
+ * 执行结果落态（纯函数）：FAILED→failed / GATE_BLOCKED(或 gateReport.block)→blocked /
+ * NEEDS_REVIEW(或 humanGate 开启)→needs-review（记录 prevStatus='in-progress'）/ SUCCESS→done。
+ * GATE_BLOCKED 与 FAILED 严格分离（QC-05），均不触发自动重试。
+ */
+export function nextStatus(
+  state: StageState,
+  result: StageResult,
+  humanGateEnabled: boolean,
+): StageState {
+  const now = workflowNow();
+  const gateReport = result.gateReport;
+
+  // 1) 执行失败（与门禁拦截严格分离 QC-05）。
+  if (result.status === 'FAILED') {
+    return {
+      ...state,
+      status: 'failed',
+      gateReport,
+      failure: toFailure(result, gateReport, 'EXEC_FAILED'),
+      updatedAt: now,
+    };
+  }
+
+  // 2) 门禁拦截（GATE_BLOCKED 业务状态 或 GateReport.decision==='block' 双保险）。
+  if (result.status === 'GATE_BLOCKED' || gateReport?.decision === 'block') {
+    return {
+      ...state,
+      status: 'blocked',
+      gateReport,
+      failure: toFailure(result, gateReport, 'GATE_BLOCKED'),
+      updatedAt: now,
+    };
+  }
+
+  // 3) 人工把关：工具 NEEDS_REVIEW 或 StageConfig.humanGate 开启 → 挂起等 submitDecision Signal。
+  const needsHuman = result.status === 'NEEDS_REVIEW' || humanGateEnabled === true;
+  if (needsHuman) {
+    return {
+      ...state,
+      status: 'needs-review',
+      prevStatus: 'in-progress',
+      gateReport,
+      updatedAt: now,
+    };
+  }
+
+  // 4) 成功 → done（清 prevStatus）。
+  return { ...state, status: 'done', prevStatus: undefined, gateReport, updatedAt: now };
+}
+
+/**
+ * 人工决策落态（纯函数）：approve → done（恢复 prevStatus 的完成态）；
+ * reject / request-changes → 打回循环 in-progress（attempts+1、保留最近 failure、产物版本递增）。
+ */
+export function applyDecision(state: StageState, decision: HumanGateDecision): StageState {
+  const now = workflowNow();
+  if (state.status !== 'needs-review') {
+    throw new Error(
+      `非法转移 applyDecision: 仅允许对 needs-review 阶段裁决，当前 ${state.status}`,
+    );
+  }
+  if (decision.decision === 'approve') {
+    return { ...state, status: 'done', prevStatus: undefined, updatedAt: now };
+  }
+  // reject / request-changes：打回循环
+  return returnToWork(state, decision, now);
+}
+
+/**
+ * 显式重试落态（retry-stage Signal）：failed | blocked → in-progress（attempts+1）。
+ */
+export function retryState(state: StageState, reason: string | undefined): StageState {
+  if (state.status !== 'failed' && state.status !== 'blocked') {
+    throw new Error(
+      `非法转移 retry: 仅允许从 failed/blocked 重试，当前 ${state.status}`,
+    );
+  }
+  return returnToWork(
+    state,
+    { decision: 'request-changes', reviewer: 'retry-stage', timestamp: workflowNow() },
+    workflowNow(),
+    {
+      code: state.failure?.code ?? 'RETRY',
+      reason: reason ?? state.failure?.reason ?? '显式重试',
+    },
+  );
+}
+
+/** Activity 抛异常落态（工具侧瞬态故障）：in-progress → failed，不自动重试。 */
+export function failState(state: StageState, error: unknown): StageState {
+  const message = error instanceof Error ? error.message : String(error);
+  return {
+    ...state,
+    status: 'failed',
+    failure: { code: 'ACTIVITY_ERROR', reason: message, retryable: true, attempts: 1 },
+    updatedAt: workflowNow(),
+  };
+}
+
+/** 打回共用：needs-review/failed/blocked → in-progress，attempts+1、保留最近 failure、版本递增。 */
+function returnToWork(
+  state: StageState,
+  decision: HumanGateDecision,
+  now: string,
+  overrides?: { code?: string; reason?: string },
+): StageState {
+  const prev = state.failure;
+  const attempts = (prev?.attempts ?? 0) + 1;
+  const fallbackCode =
+    decision.decision === 'reject' ? 'REJECTED' : decision.decision === 'request-changes' ? 'REQUEST_CHANGES' : 'RETRY';
+  const failure: NonNullable<StageState['failure']> = {
+    code: overrides?.code ?? prev?.code ?? fallbackCode,
+    reason: overrides?.reason ?? decision.comment ?? prev?.reason ?? `人工打回：${decision.decision}`,
+    retryable: true,
+    occurredAt: prev?.occurredAt ?? now,
+    attempts,
+  };
+  return {
+    ...state,
+    status: 'in-progress',
+    prevStatus: undefined,
+    artifacts: state.artifacts.map((a) => ({ ...a, version: bumpVersion(a.version) })),
+    failure,
+    updatedAt: now,
+  };
+}
+
+// ===========================================================================
+// 终态判定 / pipeline.json 重生成
+// ===========================================================================
+
+/** 单阶段是否终态（done/skipped/blocked/failed）。 */
+export function isStageTerminal(state: StageState): boolean {
+  return TERMINAL_STATUSES.has(state.status);
+}
+
+/** 全部阶段是否终态（workflow 返回条件）。 */
+export function isAllTerminal(stages: Readonly<Record<string, StageState>>): boolean {
+  return Object.values(stages).every(isStageTerminal);
+}
+
+/** 重生成 pipeline.json 快照（纯函数；stages 为运行时单真相，契约#2）。 */
+export function buildPipelineJson(
+  projectId: string,
+  templateRef: TemplateRef,
+  stages: Readonly<Record<string, StageState>>,
+): PipelineJson {
+  return { projectId, templateRef, stages: { ...stages } };
+}
+
+/** 组装 StageState.failure（FAILED/GATE_BLOCKED/执行失败统一入口，语义对齐 flow-engine toFailure）。 */
+function toFailure(
+  result: StageResult,
+  gateReport: StageResult['gateReport'],
+  fallbackCode: string,
+): NonNullable<StageState['failure']> {
+  if (result.failure !== undefined) {
+    return {
+      code: result.failure.code,
+      reason: result.failure.reason,
+      retryable: result.failure.retryable,
+      attempts: 1,
+    };
+  }
+  if (gateReport !== undefined && gateReport.decision === 'block') {
+    return {
+      code: 'GATE_BLOCKED',
+      reason: `门禁拦截（${gateReport.decidedBy}）`,
+      retryable: true,
+      attempts: 1,
+    };
+  }
+  return { code: fallbackCode, reason: fallbackCode, retryable: false, attempts: 1 };
+}
+
+// ---------------------------------------------------------------------------
+// 类型再导出（供 workflows.ts / index.ts 使用；纯类型，构建期擦除）
+// ---------------------------------------------------------------------------
+
+export type { ArtifactRef };

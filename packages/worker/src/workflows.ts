@@ -1,0 +1,305 @@
+/**
+ * workflows.ts —— Temporal Workflow 定义（ADR-001：Workflow = 流程，DAG 解释执行）。
+ *
+ * 架构定位（接缝设计 v0.3 §四）：
+ *  - **Temporal Workflow = 流程（DAG 解释执行）**：六阶段拓扑调度 + 状态机，
+ *    durable execution 断点续跑 —— 状态全部在 workflow 内存（temporal history 快照），
+ *    workflow 重启/迁移后从最后一次 event 继续。
+ *  - **Temporal Activity = 阶段执行单元**（见 activities.ts）：边车（ToolExecutor）+
+ *    门禁（GateChain）+ 人工把关（HITL），I/O 密集全在 activity。
+ *  - **Signal = 人工把关 / 干预**：submitDecision / retryStage / pauseStage / resumeStage；
+ *    needs-review 用 `condition()` 挂起（零资源挂起，可等数天）。
+ *  - **Query = 只读观测**：getPipeline（当前 PipelineJson）、isRunning。
+ *
+ * 确定性红线（workflow sandbox）：
+ *  - 本文件 + workflow-logic.ts 不 import 任何有 I/O 的模块；时间用 `workflowNow()`（sandbox 时钟）。
+ *  - 状态转移只经 workflow-logic 纯函数（workflow 是状态机唯一写者，AT-3）。
+ *  - 阶段执行一律经 `proxyActivities`（executeStageActivity），不在 workflow 内做任何 I/O。
+ *
+ * 输入：`PipelineWorkflowInput { projectId, snapshot }` —— snapshot 为
+ * `ProjectTemplateSnapshot`（nodes + stageConfigs + templateRef，纯数据，随 args 传入）。
+ */
+import {
+  condition,
+  defineQuery,
+  defineSignal,
+  proxyActivities,
+  setHandler,
+  workflowInfo,
+} from '@temporalio/workflow';
+import type {
+  PipelineJson,
+  StageConfig,
+  StageContext,
+  StageNode,
+  StageResult,
+  StageState,
+} from '@dlc/contracts';
+import type { HumanGateDecision } from '@dlc/contracts';
+import type { ProjectTemplateSnapshot } from '@dlc/contracts-internal';
+import type * as activities from './activities.js';
+import {
+  applyDecision,
+  buildPipelineJson,
+  createInitialState,
+  failState,
+  isAllTerminal,
+  isReady,
+  nextStatus,
+  retryState,
+  startState,
+  topoOrder,
+  workflowNow,
+} from './workflow-logic.js';
+
+// ---------------------------------------------------------------------------
+// 类型 / 常量
+// ---------------------------------------------------------------------------
+
+/** workflow 输入：项目 + 已合并锁定的模板快照（纯数据，可序列化）。 */
+export interface PipelineWorkflowInput {
+  projectId: string;
+  snapshot: ProjectTemplateSnapshot;
+}
+
+/** submitDecision Signal 载荷（AT-5 命令信封：requestId 幂等）。 */
+export interface SubmitDecisionSignalInput {
+  requestId: string;
+  projectId: string;
+  stageId: string;
+  decision: HumanGateDecision;
+}
+
+/** retryStage Signal 载荷（failed/blocked 显式重执行）。 */
+export interface RetryStageSignalInput {
+  requestId: string;
+  projectId: string;
+  stageId: string;
+  reason?: string;
+}
+
+/** pauseStage / resumeStage Signal 载荷（观测侧唯一反向控制 I-09）。 */
+export interface PauseStageSignalInput {
+  projectId: string;
+  stageId: string;
+  reason?: string;
+}
+
+/** 活动代理配置：阶段执行一次到关（不自动重试 —— 业务失败走显式 retry-stage 信号，QC-05）。 */
+const { executeStageActivity } = proxyActivities<typeof activities>({
+  startToCloseTimeout: '10 minutes',
+  retry: { maximumAttempts: 1, initialInterval: '1 second', backoffCoefficient: 1 },
+});
+
+// ---------------------------------------------------------------------------
+// Signal / Query 定义（client 侧 import 复用）
+// ---------------------------------------------------------------------------
+
+/** 人工把关决策（approve / reject / request-changes）。 */
+export const submitDecisionSignal = defineSignal<[SubmitDecisionSignalInput]>('submitDecision');
+/** 显式重跑（仅 failed/blocked 有效）。 */
+export const retryStageSignal = defineSignal<[RetryStageSignalInput]>('retryStage');
+/** 暂停（pending/in-progress 阶段冻结，不启动/挂起结果）。 */
+export const pauseStageSignal = defineSignal<[PauseStageSignalInput]>('pauseStage');
+/** 恢复。 */
+export const resumeStageSignal = defineSignal<[PauseStageSignalInput]>('resumeStage');
+/** 当前 PipelineJson 快照。 */
+export const getPipelineQuery = defineQuery<PipelineJson>('getPipeline');
+/** workflow 是否仍在运行（存在非终态阶段）。 */
+export const isRunningQuery = defineQuery<boolean>('isRunning');
+
+// ---------------------------------------------------------------------------
+// Workflow 主体
+// ---------------------------------------------------------------------------
+
+/**
+ * sdlcPipelineWorkflow —— 项目级 SDLC 流程编排（DAG 解释执行 + durable 断点续跑）。
+ *
+ * 调度模型（与 orc-flow FlowEngineImpl.advance 对齐）：
+ *  1. 初始化：全部阶段 pending（mode:skip → skipped 终态）。
+ *  2. 循环（按拓扑序反复扫描）：找「pending 且 readiness 门通过且未暂停」的阶段 →
+ *     置 in-progress → proxyActivities 调 executeStageActivity → nextStatus 落态；
+ *     落 needs-review → `condition()` 挂起等 submitDecision Signal。
+ *  3. 无进展且未终态 → `condition()` 等外部信号（retry/resume/decision）驱动的状态变化。
+ *  4. 全部阶段终态（done/skipped/blocked/failed）→ 返回最终 PipelineJson。
+ *
+ * 防双跑：由 client 侧 `workflowIdReusePolicy: REJECT_DUPLICATE` + `workflowId={namespace}:{projectId}`
+ * 保证（本 workflow 不感知；二次 start 由 client 捕获 WorkflowExecutionAlreadyStartedError）。
+ */
+export async function sdlcPipelineWorkflow(input: PipelineWorkflowInput): Promise<PipelineJson> {
+  const { projectId, snapshot } = input;
+  // Kahn 拓扑排序 + 环检测（F-1005 #1/#2）；有环 → workflow 直接失败（确定性错误）。
+  const orderedStageIds = topoOrder(snapshot.nodes);
+  const nodes = new Map<string, StageNode>(snapshot.nodes.map((n: StageNode) => [n.stageId, n]));
+
+  // 运行时单真相：stages（唯一写者 = 本 workflow；所有变更经 workflow-logic 纯函数）。
+  const stages: Record<string, StageState> = {};
+  for (const node of snapshot.nodes) {
+    stages[node.stageId] = createInitialState(node, workflowNow());
+  }
+
+  // 控制面（全部为 workflow 内存状态，durable 快照）。
+  const paused = new Set<string>();
+  const decided = new Set<string>();
+  const pendingDecisions = new Map<string, HumanGateDecision>();
+
+  // ---- Signal / Query 处理器（同步、确定性；只改内存状态，不做 I/O）----
+  setHandler(submitDecisionSignal, (sig: SubmitDecisionSignalInput) => {
+    const cur = stages[sig.stageId];
+    if (cur === undefined) return;
+    if (cur.status === 'needs-review') {
+      // 决策落态（approve→done / reject·request-changes→in-progress attempts+1）。
+      stages[sig.stageId] = applyDecision(cur, sig.decision);
+      decided.add(sig.stageId);
+    } else {
+      // 早到决策（阶段尚未挂起）：暂存，等该阶段进入 needs-review 后消费。
+      pendingDecisions.set(sig.stageId, sig.decision);
+    }
+  });
+
+  setHandler(retryStageSignal, (sig: RetryStageSignalInput) => {
+    const cur = stages[sig.stageId];
+    if (cur === undefined) return;
+    if (cur.status === 'failed' || cur.status === 'blocked') {
+      stages[sig.stageId] = retryState(cur, sig.reason);
+    }
+  });
+
+  setHandler(pauseStageSignal, (sig: PauseStageSignalInput) => {
+    const cur = stages[sig.stageId];
+    if (cur === undefined) return;
+    if (cur.status === 'pending' || cur.status === 'in-progress') {
+      paused.add(sig.stageId);
+    }
+  });
+
+  setHandler(resumeStageSignal, (sig: PauseStageSignalInput) => {
+    paused.delete(sig.stageId);
+  });
+
+  setHandler(getPipelineQuery, () => buildPipelineJson(projectId, snapshot.templateRef, stages));
+  setHandler(isRunningQuery, () => !isAllTerminal(stages));
+
+  // ---- 调度循环 ----
+  while (!isAllTerminal(stages)) {
+    let progressed = false;
+    for (const stageId of orderedStageIds) {
+      const cur = stages[stageId];
+      if (cur === undefined) continue;
+      if (cur.status !== 'pending' && cur.status !== 'in-progress') continue;
+      if (paused.has(stageId)) continue;
+      // pending 需过 readiness 门；in-progress（reject/retry 打回）直接重执行。
+      if (cur.status === 'pending' && !isReady(stageId, stages, nodes).ready) continue;
+
+      await runStage(stageId);
+      progressed = true;
+
+      // 人工把关：阶段进入 needs-review → 挂起等 submitDecision Signal（零资源，可数天）。
+      if (stages[stageId]?.status === 'needs-review') {
+        await waitForDecision(stageId);
+        progressed = true;
+      }
+    }
+
+    if (!progressed) {
+      // 无就绪可执行阶段（如 pause 冻结 / 等待外部信号）→ 挂起直到状态被信号改变。
+      await condition(() => hasSchedulableWork(orderedStageIds, stages, nodes, paused));
+    }
+  }
+
+  return buildPipelineJson(projectId, snapshot.templateRef, stages);
+
+  // -------------------------------------------------------------------------
+  // 内部实现（闭包内，workflow 确定性）
+  // -------------------------------------------------------------------------
+
+  /** 执行单个阶段：pending→in-progress → activity（边车+门禁+人工登记）→ nextStatus 落态。 */
+  async function runStage(stageId: string): Promise<void> {
+    const cur = stages[stageId];
+    if (cur === undefined) return;
+    if (cur.status === 'pending') {
+      stages[stageId] = startState(cur, workflowNow());
+    }
+    const cfg = resolveStageConfig(stageId);
+    const ctx = buildStageContext(stageId);
+    let result: StageResult;
+    try {
+      result = await executeStageActivity(ctx, cfg);
+    } catch (err) {
+      // Activity 抛异常（工具侧瞬态故障）→ 阶段 failed，不自动重试；显式 retry-stage 恢复。
+      const current = stages[stageId];
+      if (current !== undefined) {
+        stages[stageId] = failState(current, err);
+      }
+      return;
+    }
+    // 暂停挂起：activity 运行期间收到 pauseStage → 结果暂不落态，等 resume。
+    if (paused.has(stageId)) {
+      await condition(() => !paused.has(stageId));
+    }
+    const current = stages[stageId];
+    if (current !== undefined) {
+      stages[stageId] = nextStatus(
+        current,
+        result,
+        cfg.humanGate?.enabled === true,
+      );
+    }
+  }
+
+  /** 挂起等待该阶段的人工决策；早到决策（pendingDecisions）优先消费。 */
+  async function waitForDecision(stageId: string): Promise<void> {
+    const early = pendingDecisions.get(stageId);
+    if (early !== undefined) {
+      pendingDecisions.delete(stageId);
+      const cur = stages[stageId];
+      if (cur?.status === 'needs-review') {
+        stages[stageId] = applyDecision(cur, early);
+      }
+      return;
+    }
+    await condition(() => decided.has(stageId));
+    decided.delete(stageId);
+  }
+
+  /** 阶段配置：快照合并后的 StageConfig；缺失时兜底默认配置（gates 空、无 humanGate）。 */
+  function resolveStageConfig(stageId: string): StageConfig {
+    const cfg = snapshot.stageConfigs[stageId];
+    if (cfg !== undefined) return cfg;
+    return { templateRef: snapshot.templateRef, gates: [] };
+  }
+
+  /** 组装 StageContext（上游 done 阶段产物作为 stageInputs；traceId = workflowId:stageId）。 */
+  function buildStageContext(stageId: string): StageContext {
+    const stageInputs: StageContext['stageInputs'] = [];
+    for (const dep of nodes.get(stageId)?.dependsOn ?? []) {
+      const upstream = stages[dep.nodeId];
+      if (upstream?.status === 'done') stageInputs.push(...upstream.artifacts);
+    }
+    return {
+      projectId,
+      // TODO(seams): 模板 stageId 为自由字符串，而 StageContext.stageId 收窄为阶段库联合类型；
+      // 与 orc-flow 同款 as 断言，集成阶段裁决是否放宽（见 packages/worker/REPORT.md）。
+      stageId: stageId as StageContext['stageId'],
+      stageInputs,
+      traceId: `${workflowInfo().workflowId}:${stageId}`,
+    };
+  }
+}
+
+/** 是否存在「调度循环可立即推进」的阶段（无进展挂起条件的谓词，确定性）。 */
+function hasSchedulableWork(
+  orderedStageIds: string[],
+  stages: Readonly<Record<string, StageState>>,
+  nodes: ReadonlyMap<string, StageNode>,
+  paused: ReadonlySet<string>,
+): boolean {
+  return orderedStageIds.some((stageId) => {
+    const cur = stages[stageId];
+    if (cur === undefined) return false;
+    if (cur.status !== 'pending' && cur.status !== 'in-progress') return false;
+    if (paused.has(stageId)) return false;
+    if (cur.status === 'pending' && !isReady(stageId, stages, nodes).ready) return false;
+    return true;
+  });
+}
