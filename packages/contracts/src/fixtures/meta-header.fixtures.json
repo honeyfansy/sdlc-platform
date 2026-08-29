@@ -1,0 +1,33 @@
+{
+  "valid": [
+    {
+      "type": "test-case",
+      "stage": "test-case",
+      "generated_at": "2026-08-29T10:00:00Z",
+      "contractVersion": "1.0.0",
+      "based_on": { "req": "REQ-001", "arch": "ADR-003" }
+    },
+    {
+      "type": "doc",
+      "stage": "doc",
+      "generated_at": "2026-08-29T12:00:00+08:00",
+      "contractVersion": "1.0.0",
+      "based_on": {}
+    }
+  ],
+  "invalid": [
+    {
+      "type": "test-case",
+      "stage": "test-case",
+      "generated_at": "2026-08-29",
+      "contractVersion": "1.0.0",
+      "based_on": {}
+    },
+    {
+      "type": "test-case",
+      "stage": "test-case",
+      "generated_at": "2026-08-29T10:00:00Z",
+      "based_on": {}
+    }
+  ]
+}

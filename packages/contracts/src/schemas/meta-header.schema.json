@@ -1,0 +1,16 @@
+{
+  "$schema": "http://json-schema.org/draft-07/schema#",
+  "$id": "https://dlc/contracts/meta-header.schema.json",
+  "title": "MetaHeader",
+  "description": "产物元信息头（L1 强制）",
+  "type": "object",
+  "required": ["type", "stage", "generated_at", "contractVersion", "based_on"],
+  "additionalProperties": false,
+  "properties": {
+    "type": { "type": "string" },
+    "stage": { "type": "string" },
+    "generated_at": { "type": "string", "format": "date-time" },
+    "contractVersion": { "type": "string" },
+    "based_on": { "type": "object", "additionalProperties": { "type": "string" } }
+  }
+}

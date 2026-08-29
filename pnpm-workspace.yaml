@@ -1,0 +1,6 @@
+# S0-3 monorepo 脚手架 — pnpm workspace（契约冻结方案-S0 §四）
+# packages/* 为 TS 工作区包；sidecar 是 Python 独立项目（共享 contracts/src/generated/generated.py），
+# 明确排除出 pnpm workspace —— 由 S0-3 接管（原 S0-4 临时最小 workspace 已扩展）。
+packages:
+  - "packages/*"
+  - "!packages/sidecar"

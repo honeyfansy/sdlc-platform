@@ -1,0 +1,10 @@
+node_modules/
+dist/
+.turbo/
+coverage/
+reports/
+*.log
+.DS_Store
+.venv/
+__pycache__/
+*.pyc

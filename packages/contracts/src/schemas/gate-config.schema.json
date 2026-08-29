@@ -1,0 +1,29 @@
+{
+  "$schema": "http://json-schema.org/draft-07/schema#",
+  "$id": "https://dlc/contracts/gate-config.schema.json",
+  "title": "GateConfig",
+  "description": "契约#3 门禁配置（L1/L2/L3）",
+  "type": "object",
+  "additionalProperties": false,
+  "properties": {
+    "l1": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": { "schema": { "type": "string" } }
+    },
+    "l2": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": { "rules": { "type": "array", "items": { "type": "string" } } }
+    },
+    "l3": {
+      "type": "object",
+      "required": ["evaluatorRef", "mode"],
+      "additionalProperties": false,
+      "properties": {
+        "evaluatorRef": { "type": "string" },
+        "mode": { "type": "string", "enum": ["shadow", "block"] }
+      }
+    }
+  }
+}

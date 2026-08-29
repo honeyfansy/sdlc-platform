@@ -1,0 +1,26 @@
+{
+  "projectId": "proj-p1",
+  "stageId": "test-case",
+  "stageInputs": [
+    {
+      "artifactId": "art-0001",
+      "type": "test-case",
+      "stage": "test-case",
+      "version": "v1",
+      "uri": "file:///artifacts/proj-p1/art-0001.json",
+      "checksum": "9f86d081884c7d659a2feaa0c55ad015a3bf4f1b2b0b822cd15d6c15b0f00a08",
+      "producedBy": "sidecar",
+      "metaHeader": {
+        "type": "test-case",
+        "stage": "test-case",
+        "generated_at": "2026-08-29T10:00:00Z",
+        "contractVersion": "v1",
+        "based_on": {
+          "req": "REQ-001"
+        }
+      }
+    }
+  ],
+  "goalRef": "REQ-001",
+  "traceId": "9f86d081884c7d659a2feaa0c55ad015"
+}

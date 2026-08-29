@@ -1,0 +1,23 @@
+{
+  "valid": [
+    {
+      "enabled": true,
+      "reviewerRoles": ["test-lead", "dev-lead"],
+      "nodes": ["test-case-review"],
+      "timeoutPolicy": { "after": 3600, "action": "escalate" },
+      "blocking": true
+    },
+    {
+      "enabled": false
+    }
+  ],
+  "invalid": [
+    {
+      "nodes": ["deploy-review"]
+    },
+    {
+      "enabled": true,
+      "timeoutPolicy": { "after": -5, "action": "auto-pass" }
+    }
+  ]
+}

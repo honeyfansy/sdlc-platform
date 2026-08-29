@@ -1,0 +1,13 @@
+{
+  "$schema": "http://json-schema.org/draft-07/schema#",
+  "$id": "https://dlc/contracts/failure.schema.json",
+  "title": "Failure",
+  "type": "object",
+  "required": ["code", "reason", "retryable"],
+  "additionalProperties": false,
+  "properties": {
+    "code": { "type": "string" },
+    "reason": { "type": "string" },
+    "retryable": { "type": "boolean" }
+  }
+}

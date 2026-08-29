@@ -1,0 +1,40 @@
+{
+  "contractVersion": "1.0.0",
+  "schema": "stage-result.schema.json",
+  "capturedAt": "2026-08-29T08:21:43.809Z",
+  "signature": {
+    "type": "object",
+    "required": [
+      "artifacts",
+      "metrics",
+      "status"
+    ],
+    "additionalProperties": false,
+    "properties": {
+      "status": {
+        "type": "string",
+        "enum": [
+          "FAILED",
+          "GATE_BLOCKED",
+          "NEEDS_REVIEW",
+          "SUCCESS"
+        ]
+      },
+      "artifacts": {
+        "type": "array",
+        "items": {
+          "ref": "artifact-ref.schema.json"
+        }
+      },
+      "gateReport": {
+        "ref": "gate-report.schema.json"
+      },
+      "failure": {
+        "ref": "failure.schema.json"
+      },
+      "metrics": {
+        "ref": "metrics.schema.json"
+      }
+    }
+  }
+}

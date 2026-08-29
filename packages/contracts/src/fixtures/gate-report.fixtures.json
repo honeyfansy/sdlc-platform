@@ -1,0 +1,33 @@
+{
+  "valid": [
+    {
+      "l1": { "passed": true, "errors": [] },
+      "l2": { "passed": true, "violations": [] },
+      "l3": { "score": 92, "risk": "low", "flagged": false },
+      "decision": "pass",
+      "decidedBy": "l3",
+      "evidenceRef": "gate/run-0001.json"
+    },
+    {
+      "l3": { "score": 100, "risk": "high", "flagged": true },
+      "decision": "block",
+      "decidedBy": "l3"
+    }
+  ],
+  "invalid": [
+    {
+      "l1": { "passed": true, "errors": [] },
+      "decision": "approve",
+      "decidedBy": "l1"
+    },
+    {
+      "l3": { "score": 150, "risk": "high", "flagged": true },
+      "decision": "block",
+      "decidedBy": "l3"
+    },
+    {
+      "decision": "pass",
+      "decidedBy": "robot"
+    }
+  ]
+}

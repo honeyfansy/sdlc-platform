@@ -1,0 +1,10 @@
+{
+  "valid": [
+    { "nodeId": "n2", "artifactTypes": ["req-doc", "arch-doc"], "waitFor": "all" },
+    { "nodeId": "n3", "waitFor": "any", "optional": true }
+  ],
+  "invalid": [
+    { "nodeId": "n4", "waitFor": "sometimes" },
+    { "waitFor": "all" }
+  ]
+}

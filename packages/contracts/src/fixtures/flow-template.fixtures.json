@@ -1,0 +1,49 @@
+{
+  "valid": [
+    {
+      "id": "flow-p1",
+      "version": "v1.0.0",
+      "name": "标准五阶段流程",
+      "scope": "project",
+      "nodes": [],
+      "status": "active",
+      "changelog": "初始版本",
+      "createdAt": "2026-08-29T10:00:00Z",
+      "updatedAt": "2026-08-29T10:00:00Z"
+    },
+    {
+      "id": "flow-global",
+      "version": "v2.1.0",
+      "name": "全局默认模板",
+      "scope": "global",
+      "nodes": [
+        {
+          "stageId": "n1",
+          "libraryRef": "req",
+          "dependsOn": [],
+          "optional": false,
+          "mode": "ai"
+        }
+      ],
+      "status": "draft"
+    }
+  ],
+  "invalid": [
+    {
+      "id": "flow-bad-scope",
+      "version": "v1.0.0",
+      "name": "错误 scope",
+      "scope": "public",
+      "nodes": [],
+      "status": "active"
+    },
+    {
+      "id": "flow-bad-version",
+      "version": "1.0.0",
+      "name": "版本缺少 v 前缀",
+      "scope": "team",
+      "nodes": [],
+      "status": "active"
+    }
+  ]
+}

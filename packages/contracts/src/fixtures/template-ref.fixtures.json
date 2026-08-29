@@ -1,0 +1,10 @@
+{
+  "valid": [
+    { "id": "flow-p1", "version": "v1.0.0" },
+    { "id": "flow-global", "version": "v2.1.0" }
+  ],
+  "invalid": [
+    { "id": "flow-p1", "version": "1.0.0" },
+    { "version": "v1.0.0" }
+  ]
+}

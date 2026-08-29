@@ -1,0 +1,26 @@
+{
+  "valid": [
+    {
+      "templateRef": { "id": "flow-p1", "version": "v1.0.0" },
+      "promptRef": "prompt/req-v1",
+      "gates": [
+        { "l1": { "schema": "stage-result.schema.json" } },
+        { "l3": { "evaluatorRef": "llm-eval-v1", "mode": "shadow" } }
+      ]
+    },
+    {
+      "templateRef": { "id": "flow-global", "version": "v2.1.0" },
+      "gates": [],
+      "humanGate": { "enabled": true, "nodes": ["test-case-review"] }
+    }
+  ],
+  "invalid": [
+    {
+      "templateRef": { "id": "flow-p1", "version": "v1.0.0" }
+    },
+    {
+      "templateRef": { "id": "flow-p1", "version": "v1" },
+      "gates": []
+    }
+  ]
+}

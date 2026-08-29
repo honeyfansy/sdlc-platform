@@ -1,0 +1,241 @@
+/*
+ * DO NOT EDIT — 本文件由 scripts/generate-ts.mjs 自动生成（S0-2 三端生成链）
+ * 单一事实源：src/schemas/*.schema.json（json-schema-to-typescript 15.0.4, draft-07）
+ * 改动请修改 schema 后运行 npm run generate:ts；手改生成物会被 CI 拒绝
+ */
+
+/**
+ * 聚合根：20 个契约 schema 的 definitions 容器（仅用于代码生成，不做校验）
+ */
+/**
+ * 契约#2 产物引用（Claim Check）
+ */
+export interface ArtifactRef {
+  artifactId: string;
+  type: 'req-doc' | 'arch-doc' | 'code' | 'test-case' | 'test-strategy' | 'doc';
+  stage: string;
+  version: string;
+  uri: string;
+  checksum: string;
+  producedBy?: string;
+  metaHeader: MetaHeader;
+}
+/**
+ * 产物元信息头（L1 强制）
+ */
+export interface MetaHeader {
+  type: string;
+  stage: string;
+  generated_at: string;
+  contractVersion: string;
+  based_on: {
+    [k: string]: string;
+  };
+}
+/**
+ * FR-01 审批/重跑命令统一信封（幂等）
+ */
+export interface CommandEnvelope {
+  requestId: string;
+  traceId: string;
+  projectId: string;
+  stageId: string;
+  action: 'approve' | 'reject' | 'request-changes' | 'retry-stage';
+  actor: string;
+  payload?: {};
+  timestamp: string;
+}
+/**
+ * F-1000 依赖边（readiness 门语义）
+ */
+export interface DependsOn {
+  nodeId: string;
+  artifactTypes?: string[];
+  waitFor: 'all' | 'any';
+  optional?: boolean;
+}
+export interface Failure {
+  code: string;
+  reason: string;
+  retryable: boolean;
+}
+/**
+ * F-1000 数据驱动流程引擎：流程编排定义（设计时单真相）
+ */
+export interface FlowTemplate {
+  id: string;
+  version: string;
+  name: string;
+  scope: 'global' | 'team' | 'project';
+  nodes: StageNode[];
+  status: 'draft' | 'in-review' | 'active' | 'superseded';
+  changelog?: string;
+  createdAt?: string;
+  updatedAt?: string;
+}
+/**
+ * F-1000 流程模板中的阶段节点（DAG 节点）
+ */
+export interface StageNode {
+  stageId: string;
+  libraryRef:
+    'prepare' | 'req' | 'arch' | 'test-prep' | 'test-case' | 'dev' | 'test' | 'doc' | 'cicd';
+  dependsOn: DependsOn[];
+  optional?: boolean;
+  mode?: 'ai' | 'manual' | 'skip';
+  config?: StageConfigOverride;
+}
+/**
+ * F-1000 阶段内部配置覆盖
+ */
+export interface StageConfigOverride {
+  artifactTypes?: string[];
+  gates?: GateConfig;
+  promptRef?: string;
+  humanGate?: HumanGateConfig;
+}
+/**
+ * 契约#3 门禁配置（L1/L2/L3）
+ */
+export interface GateConfig {
+  l1?: {
+    schema?: string;
+  };
+  l2?: {
+    rules?: string[];
+  };
+  l3?: {
+    evaluatorRef: string;
+    mode: 'shadow' | 'block';
+  };
+}
+/**
+ * 契约#4 人工把关配置（StageConfig 内嵌）
+ */
+export interface HumanGateConfig {
+  enabled: boolean;
+  reviewerRoles?: string[];
+  nodes?: ('dev-verify' | 'doc-archive' | 'test-case-review')[];
+  timeoutPolicy?: {
+    after: number;
+    action: 'escalate' | 'auto-pass' | 'auto-block';
+  };
+  blocking?: boolean;
+}
+/**
+ * 契约#3 门禁结果
+ */
+export interface GateReport {
+  l1?: {
+    passed?: boolean;
+    errors?: string[];
+  };
+  l2?: {
+    passed?: boolean;
+    violations?: string[];
+  };
+  l3?: {
+    score?: number;
+    risk?: 'low' | 'medium' | 'high';
+    flagged?: boolean;
+  };
+  decision: 'pass' | 'block' | 'flag';
+  decidedBy: 'l1' | 'l2' | 'l3' | 'human';
+  evidenceRef?: string;
+}
+/**
+ * 契约#4 人工把关决策（命令模式）
+ */
+export interface HumanGateDecision {
+  decision: 'approve' | 'reject' | 'request-changes';
+  reviewer: string;
+  comment?: string;
+  timestamp: string;
+}
+export interface Metrics {
+  tokens: number;
+  durationMs: number;
+  retries: number;
+}
+/**
+ * 契约#2 项目执行状态快照（运行时单真相）
+ */
+export interface PipelineJson {
+  projectId: string;
+  templateRef: TemplateRef;
+  stages: {
+    [k: string]: StageState;
+  };
+}
+export interface TemplateRef {
+  id: string;
+  version: string;
+}
+/**
+ * 契约#2 阶段状态（pipeline.json 内，编排层内部）
+ */
+export interface StageState {
+  status: 'pending' | 'in-progress' | 'needs-review' | 'done' | 'blocked' | 'failed' | 'skipped';
+  prevStatus?: 'pending' | 'in-progress';
+  mode: 'ai' | 'manual' | 'skip';
+  artifacts: ArtifactRef[];
+  gateReport?: GateReport;
+  failure?: {
+    code?: string;
+    reason?: string;
+    retryable?: boolean;
+    occurredAt?: string;
+    attempts?: number;
+  };
+  basedOn?: {
+    [k: string]: string;
+  };
+  l3BlockStreak?: number;
+  updatedAt: string;
+}
+/**
+ * 契约#1 执行单元配置
+ */
+export interface StageConfig {
+  templateRef: TemplateRef;
+  promptRef?: string;
+  gates: GateConfig[];
+  humanGate?: HumanGateConfig;
+}
+/**
+ * 契约#1 执行单元输入上下文
+ */
+export interface StageContext {
+  projectId: string;
+  stageId: 'prepare' | 'req' | 'arch' | 'test-prep' | 'test-case' | 'dev' | 'test' | 'doc' | 'cicd';
+  stageInputs: ArtifactRef[];
+  goalRef?: string;
+  traceId: string;
+}
+/**
+ * 契约#1 执行单元输出
+ */
+export interface StageResult {
+  status: 'SUCCESS' | 'FAILED' | 'GATE_BLOCKED' | 'NEEDS_REVIEW';
+  artifacts: ArtifactRef[];
+  gateReport?: GateReport;
+  failure?: Failure;
+  metrics: Metrics;
+}
+/**
+ * 契约#5 观测事件（span 树节点）
+ */
+export interface TraceEvent {
+  traceId: string;
+  spanId: string;
+  parentSpanId?: string;
+  type: 'stage-start' | 'stage-end' | 'gate' | 'human-gate' | 'tool-call';
+  stageId?: string;
+  status?: string;
+  channel?: 'orchestration' | 'sidecar';
+  metrics?: {
+    tokens?: number;
+    durationMs?: number;
+  };
+  timestamp: string;
+}

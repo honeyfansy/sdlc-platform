@@ -1,0 +1,15 @@
+{
+  "$schema": "http://json-schema.org/draft-07/schema#",
+  "$id": "https://dlc/contracts/depends-on.schema.json",
+  "title": "DependsOn",
+  "description": "F-1000 依赖边（readiness 门语义）",
+  "type": "object",
+  "required": ["nodeId", "waitFor"],
+  "additionalProperties": false,
+  "properties": {
+    "nodeId": { "type": "string" },
+    "artifactTypes": { "type": "array", "items": { "type": "string" } },
+    "waitFor": { "type": "string", "enum": ["all", "any"] },
+    "optional": { "type": "boolean" }
+  }
+}

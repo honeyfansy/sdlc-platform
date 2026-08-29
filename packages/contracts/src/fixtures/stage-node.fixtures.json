@@ -1,0 +1,34 @@
+{
+  "valid": [
+    {
+      "stageId": "n1",
+      "libraryRef": "req",
+      "dependsOn": [],
+      "optional": false,
+      "mode": "ai"
+    },
+    {
+      "stageId": "n2",
+      "libraryRef": "test",
+      "dependsOn": [
+        { "nodeId": "n1", "artifactTypes": ["req-doc"], "waitFor": "all" }
+      ],
+      "mode": "manual",
+      "config": { "promptRef": "prompt/test-v1" }
+    }
+  ],
+  "invalid": [
+    {
+      "stageId": "n3",
+      "libraryRef": "deploy",
+      "dependsOn": []
+    },
+    {
+      "stageId": "n4",
+      "libraryRef": "req",
+      "dependsOn": [
+        { "nodeId": "n1", "waitFor": "sometimes" }
+      ]
+    }
+  ]
+}

@@ -1,0 +1,20 @@
+{
+  "valid": [
+    {
+      "l1": { "schema": "stage-result.schema.json" },
+      "l2": { "rules": ["no-console", "no-secrets"] },
+      "l3": { "evaluatorRef": "llm-eval-v1", "mode": "shadow" }
+    },
+    {
+      "l3": { "evaluatorRef": "llm-eval-v2", "mode": "block" }
+    }
+  ],
+  "invalid": [
+    {
+      "l3": { "evaluatorRef": "llm-eval-v1", "mode": "warn" }
+    },
+    {
+      "l3": { "mode": "block" }
+    }
+  ]
+}

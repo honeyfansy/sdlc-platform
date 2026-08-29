@@ -1,0 +1,11 @@
+{
+  "valid": [
+    { "tokens": 1234, "durationMs": 4567, "retries": 0 },
+    { "tokens": 0, "durationMs": 0, "retries": 3 }
+  ],
+  "invalid": [
+    { "tokens": -1, "durationMs": 100, "retries": 0 },
+    { "tokens": 100, "durationMs": 100, "retries": 0, "extra": true },
+    { "tokens": 100, "durationMs": "fast", "retries": 0 }
+  ]
+}

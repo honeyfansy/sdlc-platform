@@ -1,0 +1,22 @@
+{
+  "valid": [
+    {
+      "artifactTypes": ["req-doc", "arch-doc"],
+      "gates": { "l1": { "schema": "stage-result.schema.json" } },
+      "promptRef": "prompt/req-v1"
+    },
+    {
+      "promptRef": "prompt/arch-v2",
+      "humanGate": { "enabled": true, "nodes": ["doc-archive"] }
+    },
+    {}
+  ],
+  "invalid": [
+    {
+      "artifactTypes": ["req-doc", 42]
+    },
+    {
+      "gates": { "l3": { "evaluatorRef": "e1", "mode": "warn" } }
+    }
+  ]
+}

@@ -1,0 +1,44 @@
+{
+  "valid": [
+    {
+      "traceId": "trace-0001",
+      "spanId": "span-0001",
+      "type": "stage-start",
+      "stageId": "req",
+      "channel": "orchestration",
+      "timestamp": "2026-08-29T10:00:00Z"
+    },
+    {
+      "traceId": "trace-0002",
+      "spanId": "span-0002",
+      "parentSpanId": "span-0001",
+      "type": "tool-call",
+      "stageId": "dev",
+      "status": "ok",
+      "channel": "sidecar",
+      "metrics": { "tokens": 500, "durationMs": 1200 },
+      "timestamp": "2026-08-29T10:00:01Z"
+    }
+  ],
+  "invalid": [
+    {
+      "traceId": "trace-0001",
+      "spanId": "span-0001",
+      "type": "custom-event",
+      "timestamp": "2026-08-29T10:00:00Z"
+    },
+    {
+      "traceId": "trace-0001",
+      "spanId": "span-0001",
+      "type": "gate",
+      "timestamp": "not-a-date"
+    },
+    {
+      "traceId": "trace-0001",
+      "spanId": "span-0001",
+      "type": "gate",
+      "channel": "bogus",
+      "timestamp": "2026-08-29T10:00:00Z"
+    }
+  ]
+}

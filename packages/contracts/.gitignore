@@ -1,0 +1,7 @@
+node_modules/
+.venv/
+__pycache__/
+*.pyc
+dist/
+.DS_Store
+npm-debug.log*

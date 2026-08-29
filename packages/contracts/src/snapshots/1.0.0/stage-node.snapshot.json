@@ -1,0 +1,53 @@
+{
+  "contractVersion": "1.0.0",
+  "schema": "stage-node.schema.json",
+  "capturedAt": "2026-08-29T08:21:43.799Z",
+  "signature": {
+    "type": "object",
+    "required": [
+      "dependsOn",
+      "libraryRef",
+      "stageId"
+    ],
+    "additionalProperties": false,
+    "properties": {
+      "stageId": {
+        "type": "string"
+      },
+      "libraryRef": {
+        "type": "string",
+        "enum": [
+          "arch",
+          "cicd",
+          "dev",
+          "doc",
+          "prepare",
+          "req",
+          "test",
+          "test-case",
+          "test-prep"
+        ]
+      },
+      "dependsOn": {
+        "type": "array",
+        "items": {
+          "ref": "depends-on.schema.json"
+        }
+      },
+      "optional": {
+        "type": "boolean"
+      },
+      "mode": {
+        "type": "string",
+        "enum": [
+          "ai",
+          "manual",
+          "skip"
+        ]
+      },
+      "config": {
+        "ref": "stage-config-override.schema.json"
+      }
+    }
+  }
+}

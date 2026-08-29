@@ -1,0 +1,47 @@
+{
+  "valid": [
+    {
+      "status": "SUCCESS",
+      "artifacts": [],
+      "metrics": { "tokens": 1234, "durationMs": 4567, "retries": 0 }
+    },
+    {
+      "status": "NEEDS_REVIEW",
+      "artifacts": [
+        {
+          "artifactId": "art-0001",
+          "type": "test-case",
+          "stage": "test-case",
+          "version": "v1",
+          "uri": "file:///artifacts/art-0001.json",
+          "checksum": "9f86d081884c7d659a2feaa0c55ad015a3bf4f1b2b0b822cd15d6c15b0f00a08",
+          "metaHeader": {
+            "type": "test-case",
+            "stage": "test-case",
+            "generated_at": "2026-08-29T10:00:00Z",
+            "contractVersion": "1.0.0",
+            "based_on": {}
+          }
+        }
+      ],
+      "gateReport": {
+        "l3": { "score": 80, "risk": "medium", "flagged": true },
+        "decision": "flag",
+        "decidedBy": "l3"
+      },
+      "metrics": { "tokens": 100, "durationMs": 200, "retries": 1 }
+    }
+  ],
+  "invalid": [
+    {
+      "status": "PENDING",
+      "artifacts": [],
+      "metrics": { "tokens": 0, "durationMs": 0, "retries": 0 }
+    },
+    {
+      "status": "SUCCESS",
+      "artifacts": [],
+      "metrics": { "tokens": -5, "durationMs": 0, "retries": 0 }
+    }
+  ]
+}

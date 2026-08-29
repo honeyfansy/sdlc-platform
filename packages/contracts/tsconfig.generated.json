@@ -1,0 +1,11 @@
+{
+  "extends": "./tsconfig.json",
+  "compilerOptions": {
+    "noEmit": true
+  },
+  "include": [
+    "src/generated/types.ts",
+    "src/validate.ts",
+    "src/samples/stage-result.typed.ts"
+  ]
+}

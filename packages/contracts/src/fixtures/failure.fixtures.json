@@ -1,0 +1,10 @@
+{
+  "valid": [
+    { "code": "STAGE_CRASH", "reason": "sidecar process exited", "retryable": true },
+    { "code": "GATE_BLOCKED", "reason": "L3 risk high", "retryable": false }
+  ],
+  "invalid": [
+    { "code": "E1", "reason": "x", "retryable": "yes" },
+    { "reason": "missing code", "retryable": true }
+  ]
+}

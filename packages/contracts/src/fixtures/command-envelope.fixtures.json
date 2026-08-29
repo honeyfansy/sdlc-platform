@@ -1,0 +1,43 @@
+{
+  "valid": [
+    {
+      "requestId": "9f86d081884c7d659a2feaa0c55ad015",
+      "traceId": "trace-0001",
+      "projectId": "proj-p1",
+      "stageId": "test-case",
+      "action": "approve",
+      "actor": "alice",
+      "payload": { "decision": "approve", "comment": "ok" },
+      "timestamp": "2026-08-29T10:00:00Z"
+    },
+    {
+      "requestId": "abcdefabcdefabcdefabcdefabcdefab",
+      "traceId": "trace-0002",
+      "projectId": "proj-p2",
+      "stageId": "req",
+      "action": "retry-stage",
+      "actor": "system",
+      "timestamp": "2026-08-29T10:05:00Z"
+    }
+  ],
+  "invalid": [
+    {
+      "requestId": "short-id",
+      "traceId": "trace-0001",
+      "projectId": "proj-p1",
+      "stageId": "test-case",
+      "action": "approve",
+      "actor": "alice",
+      "timestamp": "2026-08-29T10:00:00Z"
+    },
+    {
+      "requestId": "9f86d081884c7d659a2feaa0c55ad015",
+      "traceId": "trace-0001",
+      "projectId": "proj-p1",
+      "stageId": "test-case",
+      "action": "escalate",
+      "actor": "alice",
+      "timestamp": "2026-08-29T10:00:00Z"
+    }
+  ]
+}

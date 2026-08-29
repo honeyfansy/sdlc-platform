@@ -1,0 +1,15 @@
+{
+  "$schema": "http://json-schema.org/draft-07/schema#",
+  "$id": "https://dlc/contracts/human-gate-decision.schema.json",
+  "title": "HumanGateDecision",
+  "description": "契约#4 人工把关决策（命令模式）",
+  "type": "object",
+  "required": ["decision", "reviewer", "timestamp"],
+  "additionalProperties": false,
+  "properties": {
+    "decision": { "type": "string", "enum": ["approve", "reject", "request-changes"] },
+    "reviewer": { "type": "string" },
+    "comment": { "type": "string" },
+    "timestamp": { "type": "string", "format": "date-time" }
+  }
+}

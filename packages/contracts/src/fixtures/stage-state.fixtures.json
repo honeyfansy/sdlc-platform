@@ -1,0 +1,45 @@
+{
+  "valid": [
+    {
+      "status": "pending",
+      "mode": "ai",
+      "artifacts": [],
+      "updatedAt": "2026-08-29T10:00:00Z"
+    },
+    {
+      "status": "blocked",
+      "prevStatus": "in-progress",
+      "mode": "ai",
+      "artifacts": [],
+      "gateReport": {
+        "l3": { "score": 95, "risk": "high", "flagged": true },
+        "decision": "block",
+        "decidedBy": "l3"
+      },
+      "failure": { "code": "GATE_BLOCKED", "reason": "L3 risk high", "retryable": true },
+      "l3BlockStreak": 2,
+      "updatedAt": "2026-08-29T10:00:00Z"
+    }
+  ],
+  "invalid": [
+    {
+      "status": "archived",
+      "mode": "ai",
+      "artifacts": [],
+      "updatedAt": "2026-08-29T10:00:00Z"
+    },
+    {
+      "status": "done",
+      "mode": "ai",
+      "artifacts": [],
+      "updatedAt": "not-a-date"
+    },
+    {
+      "status": "done",
+      "mode": "ai",
+      "artifacts": [],
+      "l3BlockStreak": -1,
+      "updatedAt": "2026-08-29T10:00:00Z"
+    }
+  ]
+}

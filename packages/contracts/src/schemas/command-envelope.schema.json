@@ -1,0 +1,19 @@
+{
+  "$schema": "http://json-schema.org/draft-07/schema#",
+  "$id": "https://dlc/contracts/command-envelope.schema.json",
+  "title": "CommandEnvelope",
+  "description": "FR-01 审批/重跑命令统一信封（幂等）",
+  "type": "object",
+  "required": ["requestId", "traceId", "projectId", "stageId", "action", "actor", "timestamp"],
+  "additionalProperties": false,
+  "properties": {
+    "requestId": { "type": "string", "pattern": "^[a-fA-F0-9]{32}$" },
+    "traceId": { "type": "string" },
+    "projectId": { "type": "string" },
+    "stageId": { "type": "string" },
+    "action": { "type": "string", "enum": ["approve", "reject", "request-changes", "retry-stage"] },
+    "actor": { "type": "string" },
+    "payload": { "type": "object" },
+    "timestamp": { "type": "string", "format": "date-time" }
+  }
+}

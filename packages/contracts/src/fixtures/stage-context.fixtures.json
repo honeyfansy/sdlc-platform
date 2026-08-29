@@ -1,0 +1,53 @@
+{
+  "valid": [
+    {
+      "projectId": "proj-p1",
+      "stageId": "req",
+      "stageInputs": [],
+      "goalRef": "REQ-001",
+      "traceId": "9f86d081884c7d659a2feaa0c55ad015"
+    },
+    {
+      "projectId": "proj-p2",
+      "stageId": "test-case",
+      "stageInputs": [
+        {
+          "artifactId": "art-0001",
+          "type": "req-doc",
+          "stage": "req",
+          "version": "v1",
+          "uri": "file:///artifacts/req-001.json",
+          "checksum": "9f86d081884c7d659a2feaa0c55ad015a3bf4f1b2b0b822cd15d6c15b0f00a08",
+          "metaHeader": {
+            "type": "req-doc",
+            "stage": "req",
+            "generated_at": "2026-08-29T10:00:00Z",
+            "contractVersion": "1.0.0",
+            "based_on": {}
+          }
+        }
+      ],
+      "traceId": "abcdefabcdefabcdefabcdefabcdefab"
+    }
+  ],
+  "invalid": [
+    {
+      "projectId": "proj-p1",
+      "stageId": "deploy",
+      "stageInputs": [],
+      "traceId": "9f86d081884c7d659a2feaa0c55ad015"
+    },
+    {
+      "projectId": "proj p1",
+      "stageId": "req",
+      "stageInputs": [],
+      "traceId": "9f86d081884c7d659a2feaa0c55ad015"
+    },
+    {
+      "projectId": "proj-p1",
+      "stageId": "req",
+      "stageInputs": [],
+      "traceId": "short"
+    }
+  ]
+}

@@ -1,0 +1,17 @@
+{
+  "$schema": "http://json-schema.org/draft-07/schema#",
+  "$id": "https://dlc/contracts/pipeline-json.schema.json",
+  "title": "PipelineJson",
+  "description": "契约#2 项目执行状态快照（运行时单真相）",
+  "type": "object",
+  "required": ["projectId", "templateRef", "stages"],
+  "additionalProperties": false,
+  "properties": {
+    "projectId": { "type": "string" },
+    "templateRef": { "$ref": "template-ref.schema.json" },
+    "stages": {
+      "type": "object",
+      "additionalProperties": { "$ref": "stage-state.schema.json" }
+    }
+  }
+}

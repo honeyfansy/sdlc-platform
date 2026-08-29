@@ -1,0 +1,39 @@
+{
+  "$schema": "http://json-schema.org/draft-07/schema#",
+  "$id": "https://dlc/contracts/gate-report.schema.json",
+  "title": "GateReport",
+  "description": "契约#3 门禁结果",
+  "type": "object",
+  "required": ["decision", "decidedBy"],
+  "additionalProperties": false,
+  "properties": {
+    "l1": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "passed": { "type": "boolean" },
+        "errors": { "type": "array", "items": { "type": "string" } }
+      }
+    },
+    "l2": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "passed": { "type": "boolean" },
+        "violations": { "type": "array", "items": { "type": "string" } }
+      }
+    },
+    "l3": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "score": { "type": "number", "minimum": 0, "maximum": 100 },
+        "risk": { "type": "string", "enum": ["low", "medium", "high"] },
+        "flagged": { "type": "boolean" }
+      }
+    },
+    "decision": { "type": "string", "enum": ["pass", "block", "flag"] },
+    "decidedBy": { "type": "string", "enum": ["l1", "l2", "l3", "human"] },
+    "evidenceRef": { "type": "string" }
+  }
+}

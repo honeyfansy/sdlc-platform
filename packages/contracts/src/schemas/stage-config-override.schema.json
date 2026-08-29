@@ -1,0 +1,14 @@
+{
+  "$schema": "http://json-schema.org/draft-07/schema#",
+  "$id": "https://dlc/contracts/stage-config-override.schema.json",
+  "title": "StageConfigOverride",
+  "description": "F-1000 阶段内部配置覆盖",
+  "type": "object",
+  "additionalProperties": false,
+  "properties": {
+    "artifactTypes": { "type": "array", "items": { "type": "string" } },
+    "gates": { "$ref": "gate-config.schema.json" },
+    "promptRef": { "type": "string" },
+    "humanGate": { "$ref": "human-gate-config.schema.json" }
+  }
+}

@@ -1,0 +1,39 @@
+{
+  "valid": [
+    {
+      "projectId": "proj-p1",
+      "templateRef": { "id": "flow-p1", "version": "v1.0.0" },
+      "stages": {
+        "req": {
+          "status": "done",
+          "mode": "ai",
+          "artifacts": [],
+          "updatedAt": "2026-08-29T10:00:00Z"
+        }
+      }
+    },
+    {
+      "projectId": "proj-p2",
+      "templateRef": { "id": "flow-global", "version": "v2.1.0" },
+      "stages": {}
+    }
+  ],
+  "invalid": [
+    {
+      "projectId": "proj-p1",
+      "templateRef": { "id": "flow-p1", "version": "1.0.0" },
+      "stages": {}
+    },
+    {
+      "projectId": "proj-p1",
+      "templateRef": { "id": "flow-p1", "version": "v1.0.0" }
+    },
+    {
+      "projectId": "proj-p1",
+      "templateRef": { "id": "flow-p1", "version": "v1.0.0" },
+      "stages": {
+        "req": { "status": "bogus", "mode": "ai", "artifacts": [], "updatedAt": "2026-08-29T10:00:00Z" }
+      }
+    }
+  ]
+}

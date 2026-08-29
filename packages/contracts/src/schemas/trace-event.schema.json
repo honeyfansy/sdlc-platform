@@ -1,0 +1,27 @@
+{
+  "$schema": "http://json-schema.org/draft-07/schema#",
+  "$id": "https://dlc/contracts/trace-event.schema.json",
+  "title": "TraceEvent",
+  "description": "契约#5 观测事件（span 树节点）",
+  "type": "object",
+  "required": ["traceId", "spanId", "type", "timestamp"],
+  "additionalProperties": false,
+  "properties": {
+    "traceId": { "type": "string" },
+    "spanId": { "type": "string" },
+    "parentSpanId": { "type": "string" },
+    "type": { "type": "string", "enum": ["stage-start", "stage-end", "gate", "human-gate", "tool-call"] },
+    "stageId": { "type": "string" },
+    "status": { "type": "string" },
+    "channel": { "type": "string", "enum": ["orchestration", "sidecar"] },
+    "metrics": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "tokens": { "type": "integer", "minimum": 0 },
+        "durationMs": { "type": "integer", "minimum": 0 }
+      }
+    },
+    "timestamp": { "type": "string", "format": "date-time" }
+  }
+}

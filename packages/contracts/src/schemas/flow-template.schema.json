@@ -1,0 +1,20 @@
+{
+  "$schema": "http://json-schema.org/draft-07/schema#",
+  "$id": "https://dlc/contracts/flow-template.schema.json",
+  "title": "FlowTemplate",
+  "description": "F-1000 数据驱动流程引擎：流程编排定义（设计时单真相）",
+  "type": "object",
+  "required": ["id", "version", "name", "scope", "nodes", "status"],
+  "additionalProperties": false,
+  "properties": {
+    "id": { "type": "string" },
+    "version": { "type": "string", "pattern": "^v[0-9]+\\.[0-9]+\\.[0-9]+$" },
+    "name": { "type": "string" },
+    "scope": { "type": "string", "enum": ["global", "team", "project"] },
+    "nodes": { "type": "array", "items": { "$ref": "stage-node.schema.json" } },
+    "status": { "type": "string", "enum": ["draft", "in-review", "active", "superseded"] },
+    "changelog": { "type": "string" },
+    "createdAt": { "type": "string", "format": "date-time" },
+    "updatedAt": { "type": "string", "format": "date-time" }
+  }
+}

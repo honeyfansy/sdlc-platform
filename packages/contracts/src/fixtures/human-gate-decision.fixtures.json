@@ -1,0 +1,27 @@
+{
+  "valid": [
+    {
+      "decision": "approve",
+      "reviewer": "alice",
+      "comment": "用例覆盖到位",
+      "timestamp": "2026-08-29T10:00:00Z"
+    },
+    {
+      "decision": "request-changes",
+      "reviewer": "bob",
+      "timestamp": "2026-08-29T11:00:00Z"
+    }
+  ],
+  "invalid": [
+    {
+      "decision": "deny",
+      "reviewer": "alice",
+      "timestamp": "2026-08-29T10:00:00Z"
+    },
+    {
+      "decision": "approve",
+      "reviewer": "alice",
+      "timestamp": "not-a-date"
+    }
+  ]
+}

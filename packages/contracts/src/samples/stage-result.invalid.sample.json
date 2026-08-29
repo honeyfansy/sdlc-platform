@@ -1,0 +1,37 @@
+{
+  "status": "BOGUS_STATUS",
+  "artifacts": [
+    {
+      "artifactId": "art-0002",
+      "type": "not-a-real-type",
+      "stage": "test-case",
+      "version": "1.0",
+      "uri": "not-a-uri",
+      "checksum": "short",
+      "metaHeader": {
+        "type": "test-case",
+        "stage": "test-case",
+        "generated_at": "2026-08-29T10:00:00Z",
+        "contractVersion": "v1",
+        "based_on": {}
+      }
+    }
+  ],
+  "gateReport": {
+    "l1": { "passed": "yes", "errors": [1] },
+    "l2": { "passed": true, "violations": [] },
+    "l3": { "score": 150, "risk": "extreme", "flagged": false },
+    "decision": "block",
+    "decidedBy": "l1"
+  },
+  "failure": {
+    "code": 42,
+    "reason": "",
+    "retryable": "true"
+  },
+  "metrics": {
+    "tokens": -1,
+    "durationMs": 0,
+    "retries": 0
+  }
+}

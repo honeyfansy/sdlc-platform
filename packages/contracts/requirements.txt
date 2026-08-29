@@ -1,0 +1,3 @@
+# S0-2 三端生成链 — Python 侧工具链（精确版本锁定）
+datamodel-code-generator==0.76.0
+pydantic==2.12.5

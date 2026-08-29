@@ -1,0 +1,53 @@
+{
+  "name": "@dlc/contracts",
+  "version": "0.1.0",
+  "private": true,
+  "description": "接缝契约单一事实源（JSON Schema）→ TS 类型 / Python pydantic / L1 ajv 校验（S0-2 生成链）+ S0-4 Architecture Test 骨架",
+  "type": "module",
+  "main": "./dist/index.js",
+  "types": "./dist/index.d.ts",
+  "exports": {
+    ".": {
+      "types": "./dist/index.d.ts",
+      "import": "./dist/index.js"
+    }
+  },
+  "files": [
+    "dist",
+    "src/schemas"
+  ],
+  "engines": {
+    "node": ">=24.0.0"
+  },
+  "scripts": {
+    "generate": "bash scripts/generate.sh",
+    "generate:ts": "node scripts/generate-ts.mjs",
+    "generate:py": "bash scripts/generate-py.sh",
+    "validate": "node scripts/verify.mjs",
+    "validate:py": "python3 scripts/verify-py.py",
+    "typecheck": "tsc --noEmit",
+    "check": "bash scripts/ci-check.sh",
+    "arch:check": "node scripts/architecture-check.ts",
+    "arch:check:selftest": "node scripts/architecture-check.ts --self-test",
+    "test:at": "node --test tests/",
+    "build": "node scripts/generate-ts.mjs && tsc -p tsconfig.build.json && node scripts/copy-schemas.mjs",
+    "lint": "eslint \"src/**/*.ts\" \"scripts/**/*.ts\" \"tests/**/*.ts\"",
+    "test": "node --test \"tests/*.test.ts\"",
+    "clean": "rm -rf dist",
+    "contract:test": "node scripts/contract-regression.ts",
+    "contract:test:json": "node scripts/contract-regression.ts --json",
+    "contract:update-snapshots": "node scripts/contract-regression.ts --update-snapshots",
+    "contract:simulate": "node scripts/contract-regression.ts --simulate",
+    "contract:bump": "node scripts/contract-regression.ts --bump"
+  },
+  "contractVersion": "1.0.0",
+  "dependencies": {
+    "ajv": "8.20.0",
+    "ajv-formats": "3.0.1"
+  },
+  "devDependencies": {
+    "@types/node": "24.13.3",
+    "json-schema-to-typescript": "15.0.4",
+    "typescript": "5.9.3"
+  }
+}

@@ -1,0 +1,27 @@
+{
+  "$schema": "http://json-schema.org/draft-07/schema#",
+  "$id": "https://dlc/contracts/human-gate-config.schema.json",
+  "title": "HumanGateConfig",
+  "description": "契约#4 人工把关配置（StageConfig 内嵌）",
+  "type": "object",
+  "required": ["enabled"],
+  "additionalProperties": false,
+  "properties": {
+    "enabled": { "type": "boolean" },
+    "reviewerRoles": { "type": "array", "items": { "type": "string" } },
+    "nodes": {
+      "type": "array",
+      "items": { "type": "string", "enum": ["dev-verify", "doc-archive", "test-case-review"] }
+    },
+    "timeoutPolicy": {
+      "type": "object",
+      "required": ["after", "action"],
+      "additionalProperties": false,
+      "properties": {
+        "after": { "type": "integer", "minimum": 0 },
+        "action": { "type": "string", "enum": ["escalate", "auto-pass", "auto-block"] }
+      }
+    },
+    "blocking": { "type": "boolean" }
+  }
+}

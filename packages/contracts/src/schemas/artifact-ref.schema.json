@@ -1,0 +1,19 @@
+{
+  "$schema": "http://json-schema.org/draft-07/schema#",
+  "$id": "https://dlc/contracts/artifact-ref.schema.json",
+  "title": "ArtifactRef",
+  "description": "契约#2 产物引用（Claim Check）",
+  "type": "object",
+  "required": ["artifactId", "type", "stage", "version", "uri", "checksum", "metaHeader"],
+  "additionalProperties": false,
+  "properties": {
+    "artifactId": { "type": "string" },
+    "type": { "type": "string", "enum": ["req-doc", "arch-doc", "code", "test-case", "test-strategy", "doc"] },
+    "stage": { "type": "string" },
+    "version": { "type": "string", "pattern": "^v[0-9]+$" },
+    "uri": { "type": "string" },
+    "checksum": { "type": "string", "pattern": "^[a-fA-F0-9]{64}$" },
+    "producedBy": { "type": "string" },
+    "metaHeader": { "$ref": "meta-header.schema.json" }
+  }
+}

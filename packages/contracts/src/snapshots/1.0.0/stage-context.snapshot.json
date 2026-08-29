@@ -1,0 +1,48 @@
+{
+  "contractVersion": "1.0.0",
+  "schema": "stage-context.schema.json",
+  "capturedAt": "2026-08-29T08:21:43.798Z",
+  "signature": {
+    "type": "object",
+    "required": [
+      "projectId",
+      "stageId",
+      "stageInputs",
+      "traceId"
+    ],
+    "additionalProperties": false,
+    "properties": {
+      "projectId": {
+        "type": "string",
+        "pattern": "^[a-zA-Z0-9-_]+$"
+      },
+      "stageId": {
+        "type": "string",
+        "enum": [
+          "arch",
+          "cicd",
+          "dev",
+          "doc",
+          "prepare",
+          "req",
+          "test",
+          "test-case",
+          "test-prep"
+        ]
+      },
+      "stageInputs": {
+        "type": "array",
+        "items": {
+          "ref": "artifact-ref.schema.json"
+        }
+      },
+      "goalRef": {
+        "type": "string"
+      },
+      "traceId": {
+        "type": "string",
+        "pattern": "^[0-9a-fA-F]{32}$"
+      }
+    }
+  }
+}
