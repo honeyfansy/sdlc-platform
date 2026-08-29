@@ -113,6 +113,7 @@ export default tseslint.config(
       '**/coverage/**',
       '**/src/generated/**',
       '**/at-fixtures/**', // S0-4 AT 自检样例：内含故意违规/合规样本，不参与 lint
+      'apps/**', // 前端工程（Umi Max，独立 npm 工程，自带 .eslintrc.js，不被根 eslint 管）
     ],
   },
   ...tseslint.configs.recommended.map((c) => ({ ...c, files: ['**/*.ts'] })),

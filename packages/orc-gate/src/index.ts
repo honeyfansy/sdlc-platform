@@ -1,9 +1,40 @@
 /**
- * @dlc/orc-gate — M-ORC-02 门禁编排（S0-3 空骨架）。
- * 职责：L1 JSON Schema / L2 OPA-grep 规则 / L3 LLM 标志三层质量门禁；
- * 门禁结果（GateReport）一律回写 pipeline.json（契约#2），GATE_BLOCKED 走 200 业务体（AT-6）。
- * 实现见 P 阶段；当前仅占位导出。
+ * @dlc/orc-gate — M-ORC-02 门禁编排（S0-3 骨架 → P3 实现）。
+ *
+ * 职责：L1 JSON Schema 规范 / L2 确定性规则 / L3 AI 评估（shadow 默认）三层质量门禁，
+ * 责任链 L1→L2→L3 短路，GateReport 唯一汇聚点（decision/decidedBy/l1/l2/l3/evidenceRef）。
+ * 只产判定，不写 StageState（AT-3）；GATE_BLOCKED 走 200 业务体由编排层/HTTP 层映射（AT-6）。
+ *
+ * 依赖注入：构造 GateChainImpl 时注入 ArtifactStore（存 evidence）+ Observability（gate 事件）
+ * + 可选 L3Evaluator（缺省 MockEvaluator，确定性，不起真实 LLM）。
  */
 
-export const PACKAGE_NAME = '@dlc/orc-gate';
-export const PACKAGE_VERSION = '0.1.0';
+export { PACKAGE_NAME, PACKAGE_VERSION } from './package-info.js';
+
+// 接缝实现
+export { GateChainImpl } from './gate-chain.js';
+export type { GateChainDeps } from './gate-chain.js';
+
+// L1 / L2
+export { runL1, L1_META_HEADER_SCHEMA } from './l1.js';
+export { driftCheck, runL2 } from './l2.js';
+
+// L3 评估器抽象 + 确定性 Mock + 证据链
+export { MockEvaluator, writeL3Evidence, MOCK_MODEL, MOCK_PROMPT_VERSION } from './l3.js';
+export type { L3Evaluator } from './types.js';
+
+// 配置归并（只严不松 F-1002）
+export { mergeGateConfigs, mergeBasedOn } from './merge-config.js';
+
+// 内部类型
+export type {
+  EffectiveGateConfig,
+  L1Result,
+  L2Result,
+  L2RuleInput,
+  L3Evaluation,
+  L3EvaluationInput,
+  L3EvidenceRecord,
+  L3RuleOverride,
+  EvidenceWriteResult,
+} from './types.js';

@@ -1,0 +1,280 @@
+"""M-TOOL-01 sidecar HTTP 契约测试（I-20/21/22）。
+
+覆盖：
+- POST /v1/stages/run：合法请求 → 确定性 StageResult（conversationId 幂等）
+- POST /v1/stages/run：schema 校验失败 → 422
+- POST /v1/stages/run：四值业务状态（FAILED/GATE_BLOCKED/NEEDS_REVIEW）→ 一律 200（AT-6）
+- GET  /v1/health：DLC_MODEL_TEMPLATE 断言（设置/缺失）
+- POST /v1/stages/{id}/confirm：MVP 桩 → ack
+"""
+
+from __future__ import annotations
+
+import pytest
+from fastapi.testclient import TestClient
+
+from app.main import app
+from app.conversation import generate_conversation_id
+
+client = TestClient(app)
+
+TRACE_ID = "0123456789abcdef0123456789abcdef"
+
+
+def _valid_payload(**overrides):
+    """合法请求体（与 generated.py StageContext/StageConfig 对齐）。"""
+    payload = {
+        "context": {
+            "projectId": "proj-a",
+            "stageId": "req",
+            "stageInputs": [],
+            "goalRef": "GR-001",
+            "traceId": TRACE_ID,
+        },
+        "config": {
+            "templateRef": {"id": "tpl-doc", "version": "v1.0.0"},
+            "gates": [],
+        },
+    }
+    for path, value in overrides.items():
+        node = payload
+        keys = path.split(".")
+        for k in keys[:-1]:
+            node = node[k]
+        node[keys[-1]] = value
+    return payload
+
+
+# --------------------------------------------------------------------------
+# POST /v1/stages/run —— 合法请求 → 确定性 StageResult
+# --------------------------------------------------------------------------
+
+
+def test_run_success_deterministic_conversation_id():
+    payload = _valid_payload()
+    r1 = client.post("/v1/stages/run", json=payload)
+    r2 = client.post("/v1/stages/run", json=payload)
+
+    assert r1.status_code == 200
+    assert r2.status_code == 200
+
+    b1, b2 = r1.json(), r2.json()
+    assert b1["status"] == "SUCCESS"
+    # 同 projectId/stageId（+goalRef）两次调用 → conversation_id 相同（幂等锚点）
+    assert b1["conversationId"] == b2["conversationId"]
+    # MockExecutor 全确定性：两次响应体完全一致
+    assert b1 == b2
+    # uuid5 形态：36 字符、5 段
+    assert len(b1["conversationId"]) == 36
+    assert len(b1["conversationId"].split("-")) == 5
+    # 契约字段完整性
+    assert b1["metrics"]["retries"] == 0
+    assert b1["metrics"]["tokens"] >= 0
+    assert b1["metrics"]["durationMs"] >= 0
+    artifact = b1["artifacts"][0]
+    assert artifact["stage"] == "req"
+    assert len(artifact["checksum"]) == 64  # sha256 hexdigest
+    assert artifact["metaHeader"]["based_on"]["conversationId"] == b1["conversationId"]
+
+
+def test_run_conversation_id_matches_uuid5_derivation():
+    """conversation_id == uuid5(namespace, f"{projectId}/{stageId}/{goalRef or ''}")。"""
+    payload = _valid_payload()
+    body = client.post("/v1/stages/run", json=payload).json()
+    expected = generate_conversation_id("proj-a", "req", "GR-001")
+    assert body["conversationId"] == expected
+
+
+def test_run_conversation_id_differs_when_goal_ref_changes():
+    """goalRef 不同 → conversation_id 不同（同一 stage 不同目标分支）。"""
+    a = client.post(
+        "/v1/stages/run", json=_valid_payload(**{"context.goalRef": "GR-001"})
+    ).json()
+    b = client.post(
+        "/v1/stages/run", json=_valid_payload(**{"context.goalRef": "GR-002"})
+    ).json()
+    assert a["conversationId"] != b["conversationId"]
+
+
+def test_run_goal_ref_none_and_empty_same_conversation_id():
+    """goalRef 缺省与空串等价（幂等锚点稳定性）。"""
+    payload_no_goal = _valid_payload()
+    del payload_no_goal["context"]["goalRef"]
+    payload_empty_goal = _valid_payload(**{"context.goalRef": ""})
+    a = client.post("/v1/stages/run", json=payload_no_goal).json()
+    b = client.post("/v1/stages/run", json=payload_empty_goal).json()
+    assert a["conversationId"] == b["conversationId"]
+
+
+# --------------------------------------------------------------------------
+# POST /v1/stages/run —— schema 校验失败 → 422（AT-6：仅请求体校验失败映射 422）
+# --------------------------------------------------------------------------
+
+
+def test_run_schema_validation_422_missing_field():
+    payload = _valid_payload()
+    del payload["context"]["projectId"]  # 缺必填字段
+    r = client.post("/v1/stages/run", json=payload)
+    assert r.status_code == 422
+
+
+def test_run_schema_validation_422_wrong_type():
+    payload = _valid_payload()
+    payload["config"]["gates"] = "not-a-list"  # 类型错误
+    r = client.post("/v1/stages/run", json=payload)
+    assert r.status_code == 422
+
+
+def test_run_schema_validation_422_extra_field_forbidden():
+    payload = _valid_payload()
+    payload["context"]["bogus"] = "x"  # generated.py extra='forbid'
+    r = client.post("/v1/stages/run", json=payload)
+    assert r.status_code == 422
+
+
+def test_run_schema_validation_422_bad_enum_and_pattern():
+    # stageId 不在 StageId 枚举内
+    r = client.post(
+        "/v1/stages/run", json=_valid_payload(**{"context.stageId": "not-a-stage"})
+    )
+    assert r.status_code == 422
+    # traceId 不满足 ^[0-9a-fA-F]{32}$
+    r = client.post(
+        "/v1/stages/run", json=_valid_payload(**{"context.traceId": "not-hex-trace"})
+    )
+    assert r.status_code == 422
+
+
+# --------------------------------------------------------------------------
+# AT-6：四值业务状态 HTTP 一律 200（GATE_BLOCKED 等非 4xx/5xx）
+# --------------------------------------------------------------------------
+
+
+@pytest.mark.parametrize(
+    "status", ["FAILED", "GATE_BLOCKED", "NEEDS_REVIEW"]
+)
+def test_run_business_statuses_return_200(monkeypatch, status):
+    monkeypatch.setenv("DLC_MOCK_RESULT_STATUS", status)
+    r = client.post("/v1/stages/run", json=_valid_payload())
+    assert r.status_code == 200
+    body = r.json()
+    assert body["status"] == status
+    assert body["conversationId"]
+    assert body["metrics"]["retries"] == 0
+
+
+def test_run_gate_blocked_carries_gate_report_not_failure():
+    """GATE_BLOCKED（门禁拦截）与 FAILED（执行失败）严格分离（QC-05）。"""
+    from app._contracts import Status1
+
+    monkeypatch = pytest.MonkeyPatch()
+    monkeypatch.setenv("DLC_MOCK_RESULT_STATUS", "GATE_BLOCKED")
+    try:
+        body = client.post("/v1/stages/run", json=_valid_payload()).json()
+    finally:
+        monkeypatch.undo()
+
+    assert body["status"] == Status1.GATE_BLOCKED.value
+    assert body["gateReport"]["decision"] == "block"
+    assert body["failure"] is None  # 不携带 failure
+    assert body["artifacts"] == []
+
+
+# --------------------------------------------------------------------------
+# GET /v1/health —— modelTemplate 断言（防模型连接漂移）
+# --------------------------------------------------------------------------
+
+
+def test_health_model_template_set(monkeypatch):
+    monkeypatch.setenv("DLC_MODEL_TEMPLATE", "deepseek-v4-flash")
+    r = client.get("/v1/health")
+    assert r.status_code == 200
+    body = r.json()
+    assert body["ok"] is True
+    assert body["modelTemplate"] == "deepseek-v4-flash"
+    assert body["version"]
+
+
+def test_health_model_template_missing(monkeypatch):
+    monkeypatch.delenv("DLC_MODEL_TEMPLATE", raising=False)
+    r = client.get("/v1/health")
+    assert r.status_code == 200
+    body = r.json()
+    assert body["ok"] is True
+    assert body["modelTemplate"] is None  # 缺失 → null 而非不健康
+    assert body["version"]
+
+
+# --------------------------------------------------------------------------
+# POST /v1/stages/{id}/confirm —— 动作级确认（MVP 桩 → ack）
+# --------------------------------------------------------------------------
+
+
+def test_confirm_ack_with_body():
+    r = client.post(
+        "/v1/stages/req/confirm",
+        json={"action": "approve", "actor": "qa-01"},
+    )
+    assert r.status_code == 200
+    body = r.json()
+    assert body["acknowledged"] is True
+    assert body["stageId"] == "req"
+    assert body["policy"] == "mvp-stub"
+    assert body["timestamp"]
+
+
+def test_confirm_ack_without_body():
+    r = client.post("/v1/stages/dev/confirm")
+    assert r.status_code == 200
+    assert r.json()["acknowledged"] is True
+    assert r.json()["stageId"] == "dev"
+
+
+# --------------------------------------------------------------------------
+# 执行器单元测试
+# --------------------------------------------------------------------------
+
+
+def _models():
+    """把合法 payload 解析为契约模型。"""
+    from app._contracts import StageConfig, StageContext
+
+    payload = _valid_payload()
+    return (
+        StageContext.model_validate(payload["context"]),
+        StageConfig.model_validate(payload["config"]),
+    )
+
+
+def test_executor_factory_default_mock():
+    from app.executor import MockExecutor, get_executor
+
+    assert isinstance(get_executor(), MockExecutor)
+
+
+def test_executor_factory_openhands_stub(monkeypatch):
+    from app.executor import OpenHandsExecutor, get_executor
+
+    monkeypatch.setenv("DLC_EXECUTOR", "openhands")
+    assert isinstance(get_executor(), OpenHandsExecutor)
+
+
+def test_openhands_executor_stub_raises_not_implemented():
+    """OpenHandsExecutor 为接口桩：本阶段不 import openhands，调用即抛 NotImplementedError。"""
+    from app.executor import OpenHandsExecutor
+
+    context, config = _models()
+    with pytest.raises(NotImplementedError):
+        OpenHandsExecutor().execute(context, config, "00000000-0000-0000-0000-000000000000")
+
+
+def test_conversation_id_deterministic_unit():
+    a = generate_conversation_id("p", "req", "GR-1")
+    b = generate_conversation_id("p", "req", "GR-1")
+    assert a == b
+    assert generate_conversation_id("p", "req", "GR-1") != generate_conversation_id(
+        "p", "req", "GR-2"
+    )
+    assert generate_conversation_id("p", "req", None) == generate_conversation_id(
+        "p", "req", ""
+    )

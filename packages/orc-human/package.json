@@ -23,9 +23,11 @@
     "clean": "rm -rf dist"
   },
   "dependencies": {
-    "@dlc/contracts": "workspace:*"
+    "@dlc/contracts": "workspace:*",
+    "@dlc/contracts-internal": "workspace:*"
   },
   "devDependencies": {
+    "@types/node": "^24.13.3",
     "typescript": "^5.9.3"
   }
 }

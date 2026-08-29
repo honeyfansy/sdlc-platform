@@ -1,0 +1,355 @@
+/**
+ * 单测用内存 mock —— 实现 @dlc/contracts-internal 的 6 个服务接口（依赖注入）。
+ * 不 import 任何其他 orc-* 包，不起真实服务（DEVELOPMENT.md §6）。
+ */
+import type {
+  ArtifactHeadResult,
+  ArtifactPutInput,
+  ArtifactStore,
+  ConfigService,
+  DriftCheckInput,
+  DriftCheckResult,
+  GateChain,
+  GateChainInput,
+  HITLOrchestrator,
+  HumanGateRequest,
+  MergeAndLockInput,
+  Observability,
+  ProjectTemplateSnapshot,
+  PublishResult,
+  ResolveStageConfigInput,
+  ToolExecutor,
+  ToolHealth,
+  TraceSummary,
+  ValidationResult,
+} from '@dlc/contracts-internal';
+import type {
+  ArtifactRef,
+  FlowTemplate,
+  GateReport,
+  StageConfig,
+  StageContext,
+  StageResult,
+  TraceEvent,
+} from '@dlc/contracts';
+import { FlowEngineImpl } from '../src/flow-engine.js';
+import { DEFAULT_TEMPLATE } from '../src/default-template.js';
+
+/** 可手动放行/拒绝的 Promise（用于把某阶段「挂起」在 in-progress，测 applyPause）。 */
+class Deferred<T> {
+  promise: Promise<T>;
+  resolve!: (value: T) => void;
+  reject!: (reason: unknown) => void;
+
+  constructor() {
+    this.promise = new Promise<T>((res, rej) => {
+      this.resolve = res;
+      this.reject = rej;
+    });
+  }
+}
+
+/** 工具结果深拷贝（防止引擎/状态机共享同一对象实例）。 */
+function cloneResult(result: StageResult): StageResult {
+  return {
+    status: result.status,
+    artifacts: result.artifacts.map((a) => ({ ...a, metaHeader: { ...a.metaHeader } })),
+    gateReport: result.gateReport === undefined ? undefined : { ...result.gateReport },
+    failure: result.failure === undefined ? undefined : { ...result.failure },
+    metrics: { ...result.metrics },
+  };
+}
+
+const TYPE_BY_LIBRARY: Record<string, ArtifactRef['type']> = {
+  prepare: 'req-doc',
+  req: 'req-doc',
+  arch: 'arch-doc',
+  'test-prep': 'test-strategy',
+  'test-case': 'test-case',
+  dev: 'code',
+  test: 'doc',
+  doc: 'doc',
+  cicd: 'doc',
+};
+
+/** 默认 SUCCESS 结果：单产物，artifactId 稳定（版本独立递增），version=v1。 */
+export function successResult(stageId: string, opts?: { version?: string }): StageResult {
+  const version = opts?.version ?? 'v1';
+  const type = TYPE_BY_LIBRARY[stageId] ?? 'doc';
+  const artifact: ArtifactRef = {
+    artifactId: `${stageId}:primary`,
+    type,
+    stage: stageId,
+    version,
+    uri: `mock://artifacts/${stageId}/${version}`,
+    checksum: `sha256:mock-${stageId}-${version}`,
+    metaHeader: {
+      type,
+      stage: stageId,
+      generated_at: '2026-01-01T00:00:00.000Z',
+      contractVersion: 'v1',
+      based_on: {},
+    },
+  };
+  return {
+    status: 'SUCCESS',
+    artifacts: [artifact],
+    metrics: { tokens: 100, durationMs: 10, retries: 0 },
+  };
+}
+
+export function failedResult(stageId: string, code = 'EXEC_FAILED', reason = '执行异常'): StageResult {
+  return {
+    status: 'FAILED',
+    artifacts: [],
+    failure: { code, reason, retryable: true },
+    metrics: { tokens: 50, durationMs: 5, retries: 0 },
+  };
+}
+
+export function needsReviewResult(stageId: string): StageResult {
+  return { ...successResult(stageId), status: 'NEEDS_REVIEW' };
+}
+
+// ---------------------------------------------------------------------------
+// M-ORC-02 GateChain（内存假实现）
+// ---------------------------------------------------------------------------
+
+export class MemoryGateChain implements GateChain {
+  /** `${projectId}:${stageId}` → decision（缺省 pass）。 */
+  decisions = new Map<string, GateReport['decision']>();
+  runs: GateChainInput[] = [];
+  driftResult: DriftCheckResult = { stale: false, staleKeys: [] };
+
+  async run(input: GateChainInput): Promise<GateReport> {
+    this.runs.push(input);
+    const decision = this.decisions.get(`${input.projectId}:${input.stageId}`) ?? 'pass';
+    return { decision, decidedBy: decision === 'pass' ? 'l1' : 'l2' };
+  }
+
+  async driftCheck(_input: DriftCheckInput): Promise<DriftCheckResult> {
+    return this.driftResult;
+  }
+}
+
+// ---------------------------------------------------------------------------
+// M-ORC-03 HITLOrchestrator（内存假实现）
+// ---------------------------------------------------------------------------
+
+export class MemoryHITL implements HITLOrchestrator {
+  requests: HumanGateRequest[] = [];
+
+  async requestHumanGate(req: HumanGateRequest): Promise<void> {
+    this.requests.push(req);
+  }
+}
+
+// ---------------------------------------------------------------------------
+// M-ORC-04 ArtifactStore（内存假实现）
+// ---------------------------------------------------------------------------
+
+export class MemoryArtifactStore implements ArtifactStore {
+  headCalls: ArtifactRef[] = [];
+  putCalls: ArtifactPutInput[] = [];
+  defaultHead: ArtifactHeadResult = { exists: true, version: 'v1' };
+
+  async put(input: ArtifactPutInput): Promise<ArtifactRef> {
+    this.putCalls.push(input);
+    return input.ref;
+  }
+
+  async resolve(ref: ArtifactRef): Promise<{ content: string; checksum: string }> {
+    return { content: '', checksum: ref.checksum };
+  }
+
+  async head(ref: ArtifactRef): Promise<ArtifactHeadResult> {
+    this.headCalls.push(ref);
+    return this.defaultHead;
+  }
+
+  async delete(_ref: ArtifactRef): Promise<void> {}
+}
+
+// ---------------------------------------------------------------------------
+// M-ORC-05 ConfigService（内存假实现）
+// ---------------------------------------------------------------------------
+
+export class MemoryConfigService implements ConfigService {
+  /** `${id}@${version}` → FlowTemplate。 */
+  templates = new Map<string, FlowTemplate>();
+  /** `${id}@${version}` → 校验结果（缺省 valid）。 */
+  validationResults = new Map<string, ValidationResult>();
+  validateCalls: FlowTemplate[] = [];
+  mergeCalls: MergeAndLockInput[] = [];
+
+  async validate(template: FlowTemplate): Promise<ValidationResult> {
+    this.validateCalls.push(template);
+    return (
+      this.validationResults.get(`${template.id}@${template.version}`) ?? {
+        valid: true,
+        errors: [],
+      }
+    );
+  }
+
+  async mergeAndLock(input: MergeAndLockInput): Promise<ProjectTemplateSnapshot> {
+    this.mergeCalls.push(input);
+    const template =
+      this.templates.get(`${input.templateRef.id}@${input.templateRef.version}`) ??
+      DEFAULT_TEMPLATE;
+    const stageConfigs: Record<string, StageConfig> = {};
+    for (const node of template.nodes) {
+      stageConfigs[node.stageId] = {
+        templateRef: input.templateRef,
+        promptRef: node.config?.promptRef,
+        gates: node.config?.gates !== undefined ? [node.config.gates] : [],
+        humanGate: node.config?.humanGate,
+      };
+    }
+    return {
+      projectId: input.projectId,
+      templateRef: input.templateRef,
+      nodes: template.nodes,
+      stageConfigs,
+    };
+  }
+
+  async publish(template: FlowTemplate): Promise<PublishResult> {
+    return { ok: true, version: template.version };
+  }
+
+  async resolveStageConfig(input: ResolveStageConfigInput): Promise<StageConfig> {
+    return (
+      input.snapshot.stageConfigs[input.stageId] ?? {
+        templateRef: input.snapshot.templateRef,
+        gates: [],
+      }
+    );
+  }
+}
+
+// ---------------------------------------------------------------------------
+// M-TOOL-01 ToolExecutor（内存假实现，支持挂起/队列）
+// ---------------------------------------------------------------------------
+
+export class MemoryToolExecutor implements ToolExecutor {
+  /** stageId → 固定结果（每次返回深拷贝）。 */
+  results = new Map<string, StageResult>();
+  /** stageId → 队列（优先消费，测打回循环时切换结果）。 */
+  queues = new Map<string, StageResult[]>();
+  calls: Array<{ ctx: StageContext; cfg: StageConfig }> = [];
+  healthResult: ToolHealth = { ok: true, version: 'mock' };
+  private readonly parked = new Map<string, Deferred<StageResult>>();
+
+  async executeStage(ctx: StageContext, cfg: StageConfig): Promise<StageResult> {
+    this.calls.push({ ctx, cfg });
+    const gate = this.parked.get(ctx.stageId);
+    if (gate !== undefined) return gate.promise;
+    const queue = this.queues.get(ctx.stageId);
+    if (queue !== undefined && queue.length > 0) {
+      const next = queue.shift();
+      if (next !== undefined) return cloneResult(next);
+    }
+    return cloneResult(this.results.get(ctx.stageId) ?? successResult(ctx.stageId));
+  }
+
+  /** 挂起某阶段：executeStage 返回 pending Promise，直到 release()。 */
+  park(stageId: string): void {
+    this.parked.set(stageId, new Deferred<StageResult>());
+  }
+
+  /** 放行挂起阶段。 */
+  release(stageId: string, result: StageResult): void {
+    const gate = this.parked.get(stageId);
+    if (gate !== undefined) {
+      gate.resolve(cloneResult(result));
+      this.parked.delete(stageId);
+    }
+  }
+
+  async health(): Promise<ToolHealth> {
+    return this.healthResult;
+  }
+}
+
+// ---------------------------------------------------------------------------
+// M-XCUT-01 Observability（内存假实现）
+// ---------------------------------------------------------------------------
+
+export class MemoryObservability implements Observability {
+  events: TraceEvent[] = [];
+
+  async emit(event: TraceEvent): Promise<void> {
+    this.events.push(event);
+  }
+
+  async emitBatch(events: TraceEvent[]): Promise<void> {
+    this.events.push(...events);
+  }
+
+  async summarize(_traceId: string): Promise<TraceSummary> {
+    return { eventCounts: { stage: 0, gate: 0, humanGate: 0, toolCall: 0 } };
+  }
+
+  async flush(): Promise<void> {}
+}
+
+// ---------------------------------------------------------------------------
+// Harness：把 6 个 mock 接进 FlowEngineImpl
+// ---------------------------------------------------------------------------
+
+export interface Harness {
+  engine: FlowEngineImpl;
+  gate: MemoryGateChain;
+  hitl: MemoryHITL;
+  store: MemoryArtifactStore;
+  config: MemoryConfigService;
+  tool: MemoryToolExecutor;
+  obs: MemoryObservability;
+  /** 确定性时钟（每调用 +1 秒，保证 spanId/timestamp 不冲突）。 */
+  clock: () => string;
+}
+
+export function createHarness(opts?: {
+  namespace?: string;
+  resolveTemplate?: (projectId: string) => Promise<FlowTemplate>;
+}): Harness {
+  const gate = new MemoryGateChain();
+  const hitl = new MemoryHITL();
+  const store = new MemoryArtifactStore();
+  const config = new MemoryConfigService();
+  const tool = new MemoryToolExecutor();
+  const obs = new MemoryObservability();
+  let tick = 0;
+  const clock = () => {
+    const s = String(tick++ % 60).padStart(2, '0');
+    return `2026-01-01T00:00:${s}.000Z`;
+  };
+  const engine = new FlowEngineImpl({
+    namespace: opts?.namespace,
+    resolveTemplate: opts?.resolveTemplate,
+    gateChain: gate,
+    hitlOrchestrator: hitl,
+    artifactStore: store,
+    configService: config,
+    toolExecutor: tool,
+    observability: obs,
+    now: clock,
+  });
+  return { engine, gate, hitl, store, config, tool, obs, clock };
+}
+
+/** 轮询等待条件成立（测试用，带超时）。 */
+export async function waitFor(
+  predicate: () => boolean,
+  timeoutMs = 2000,
+  label = 'condition',
+): Promise<void> {
+  const start = Date.now();
+  while (!predicate()) {
+    if (Date.now() - start > timeoutMs) {
+      throw new Error(`waitFor 超时: ${label}`);
+    }
+    await new Promise((r) => setTimeout(r, 5));
+  }
+}

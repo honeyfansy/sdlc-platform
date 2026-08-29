@@ -1,0 +1,260 @@
+/**
+ * M-ORC-05 — F-1000a 阶段库（9 预置阶段）。
+ *
+ * 平台预置阶段库，团队只能从库中挑选组装（F-1000b），**不开放创建全新阶段**。
+ * 每阶段自带：默认产物类型 / 门禁默认（L1/L2/L3）/ 人工把关默认（契约#4）/ 提示词默认 / 默认 mode / 默认 optional / 必做标记。
+ * 各阶段定义对应《接缝设计-编排层与引擎契约-v0.3.md》§5.3 阶段库表。
+ */
+import type { FlowTemplate, GateConfig, HumanGateConfig } from '@dlc/contracts';
+
+/** 阶段库 id（与 @dlc/contracts 的 StageNode.libraryRef 一致，9 预置阶段） */
+export type StageLibraryId =
+  | 'prepare'
+  | 'req'
+  | 'arch'
+  | 'test-prep'
+  | 'test-case'
+  | 'dev'
+  | 'test'
+  | 'doc'
+  | 'cicd';
+
+export const STAGE_LIBRARY_IDS: readonly StageLibraryId[] = [
+  'prepare',
+  'req',
+  'arch',
+  'test-prep',
+  'test-case',
+  'dev',
+  'test',
+  'doc',
+  'cicd',
+];
+
+/** 阶段库条目（平台预置；团队不可新建） */
+export interface StageDefinition {
+  libraryRef: StageLibraryId;
+  name: string;
+  /** 人机阶段 / 纯机器阶段（§2.2） */
+  nature: 'human-machine' | 'ai-driven';
+  /** 默认产物类型（团队不覆盖时生效） */
+  artifactTypes: string[];
+  /** 门禁默认配置（L1/L2/L3）—— 全局底线的最低一层（F-1002） */
+  defaultGates: GateConfig;
+  /** 提示词默认模板引用（F-1003 就近覆盖的底座） */
+  defaultPromptRef?: string;
+  /** 人工把关默认配置（契约#4） */
+  defaultHumanGate?: HumanGateConfig;
+  /** 默认 mode（与接入配置表四态衔接） */
+  defaultMode: 'ai' | 'manual' | 'skip';
+  /** 默认 optional（模板未声明时生效） */
+  defaultOptional: boolean;
+  /** 平台必做阶段（F-1005 阶段齐备：缺失 / optional=true / mode=skip 均校验失败） */
+  mandatory: boolean;
+}
+
+/**
+ * F-1000a 阶段库（9 预置阶段）。
+ *
+ * 门禁/人工默认来源：§5.3 阶段库表（L1 规范 / L2 矛盾检测 / L3 shadow / 人工节点默认开关）。
+ * 注：schema / evaluatorRef / promptRef 均为引用名占位，真实内容存储（schema 库 / 提示词仓库 /
+ * L3 评估器注册表）留集成阶段；F-1005 只做引用可解析性（非空）检查。
+ */
+export const STAGE_LIBRARY: Readonly<Record<StageLibraryId, StageDefinition>> = {
+  prepare: {
+    libraryRef: 'prepare',
+    name: '准备',
+    nature: 'human-machine',
+    artifactTypes: ['charter', 'baseline'],
+    defaultGates: { l1: { schema: 'schema/prepare' } },
+    defaultPromptRef: 'prompt/prepare',
+    defaultHumanGate: { enabled: true },
+    defaultMode: 'manual',
+    defaultOptional: false,
+    mandatory: true,
+  },
+  req: {
+    libraryRef: 'req',
+    name: '需求',
+    nature: 'human-machine',
+    artifactTypes: ['req-doc'],
+    defaultGates: { l1: { schema: 'schema/req' }, l2: { rules: ['req-conflict-detect'] } },
+    defaultPromptRef: 'prompt/req',
+    defaultHumanGate: { enabled: true },
+    defaultMode: 'manual',
+    defaultOptional: false,
+    mandatory: true,
+  },
+  arch: {
+    libraryRef: 'arch',
+    name: '架构/设计',
+    nature: 'human-machine',
+    artifactTypes: ['arch-doc'],
+    defaultGates: { l1: { schema: 'schema/arch' } },
+    defaultPromptRef: 'prompt/arch',
+    defaultHumanGate: { enabled: true },
+    defaultMode: 'manual',
+    defaultOptional: false,
+    mandatory: true,
+  },
+  'test-prep': {
+    libraryRef: 'test-prep',
+    name: '测试准备（可选）',
+    nature: 'ai-driven',
+    artifactTypes: ['test-strategy'],
+    // 策略 review 为人工节点（阻断式）而非 L1/L2/L3 门禁 → defaultGates 留空
+    defaultGates: {},
+    defaultPromptRef: 'prompt/test-prep',
+    // TODO(seams)：HumanGateConfig.nodes 枚举仅含 'dev-verify'|'doc-archive'|'test-case-review'，
+    // 缺少"策略 review"节点；当前 nodes 留空，阻断语义用 blocking=true 表达（见 REPORT.md）。
+    defaultHumanGate: { enabled: true, blocking: true },
+    defaultMode: 'ai',
+    defaultOptional: true,
+    mandatory: false,
+  },
+  'test-case': {
+    libraryRef: 'test-case',
+    name: '用例生成（必做）',
+    nature: 'ai-driven',
+    artifactTypes: ['test-case'],
+    defaultGates: {
+      l1: { schema: 'schema/test-case' },
+      l2: { rules: ['test-case-granularity-commit', 'coverage-gate-block'] },
+    },
+    defaultPromptRef: 'prompt/test-case',
+    defaultHumanGate: { enabled: true, blocking: true, nodes: ['test-case-review'] },
+    defaultMode: 'ai',
+    defaultOptional: false,
+    mandatory: true,
+  },
+  dev: {
+    libraryRef: 'dev',
+    name: '开发',
+    nature: 'ai-driven',
+    artifactTypes: ['code'],
+    defaultGates: {
+      l1: { schema: 'schema/dev' },
+      l2: { rules: ['dev-l2-rule'] },
+      l3: { evaluatorRef: 'evaluator/dev-l3', mode: 'shadow' },
+    },
+    defaultPromptRef: 'prompt/dev',
+    defaultHumanGate: { enabled: false, nodes: ['dev-verify'] },
+    defaultMode: 'ai',
+    defaultOptional: false,
+    mandatory: true,
+  },
+  test: {
+    libraryRef: 'test',
+    name: '测试',
+    nature: 'ai-driven',
+    artifactTypes: ['test-result'],
+    defaultGates: { l1: { schema: 'schema/test' } },
+    defaultPromptRef: 'prompt/test',
+    defaultHumanGate: { enabled: false },
+    defaultMode: 'ai',
+    defaultOptional: false,
+    mandatory: true,
+  },
+  doc: {
+    libraryRef: 'doc',
+    name: '文档',
+    nature: 'ai-driven',
+    artifactTypes: ['doc'],
+    defaultGates: {},
+    defaultPromptRef: 'prompt/doc',
+    defaultHumanGate: { enabled: false, nodes: ['doc-archive'] },
+    defaultMode: 'ai',
+    defaultOptional: false,
+    mandatory: true,
+  },
+  cicd: {
+    libraryRef: 'cicd',
+    name: 'CI/CD（扩展点）',
+    nature: 'ai-driven',
+    artifactTypes: ['cicd-config'],
+    // 门禁/人工默认"待定（扩展期）"：首期不预设，团队按需在模板 config 中覆盖
+    defaultGates: {},
+    defaultPromptRef: 'prompt/cicd',
+    defaultMode: 'ai',
+    defaultOptional: true,
+    mandatory: false,
+  },
+};
+
+/** 全局底线模板 id（F-1001；仓库无该 id 的 global 模板时回退内置默认） */
+export const DEFAULT_GLOBAL_TEMPLATE_ID = 'global/dlc-default';
+export const DEFAULT_GLOBAL_TEMPLATE_VERSION = 'v1.0.0';
+
+/**
+ * 平台内置默认全局模板（§5.8 默认流程 JSON 示例）：六阶段 + 测试准备/用例生成，不含 CI/CD。
+ * 节点不带 config → 各阶段基线回退阶段库默认（F-1001 全局底线 = 阶段库默认）。
+ * 每次返回全新实例（避免调用方误改共享对象）。
+ */
+export function getDefaultGlobalTemplate(): FlowTemplate {
+  return {
+    id: DEFAULT_GLOBAL_TEMPLATE_ID,
+    version: DEFAULT_GLOBAL_TEMPLATE_VERSION,
+    name: 'DLC 默认流程（六阶段 + 测试准备/用例生成）',
+    scope: 'global',
+    status: 'active',
+    nodes: [
+      { stageId: 'prepare', libraryRef: 'prepare', dependsOn: [], optional: false, mode: 'manual' },
+      {
+        stageId: 'req',
+        libraryRef: 'req',
+        dependsOn: [{ nodeId: 'prepare', waitFor: 'all' }],
+        optional: false,
+        mode: 'manual',
+      },
+      {
+        stageId: 'arch',
+        libraryRef: 'arch',
+        dependsOn: [{ nodeId: 'req', waitFor: 'all' }],
+        optional: false,
+        mode: 'manual',
+      },
+      {
+        stageId: 'test-prep',
+        libraryRef: 'test-prep',
+        dependsOn: [{ nodeId: 'req', waitFor: 'any' }],
+        optional: true,
+        mode: 'ai',
+      },
+      {
+        stageId: 'test-case',
+        libraryRef: 'test-case',
+        dependsOn: [
+          { nodeId: 'req', waitFor: 'all' },
+          { nodeId: 'arch', waitFor: 'all' },
+          { nodeId: 'test-prep', waitFor: 'any', optional: true },
+        ],
+        optional: false,
+        mode: 'ai',
+      },
+      {
+        stageId: 'dev',
+        libraryRef: 'dev',
+        dependsOn: [{ nodeId: 'arch', waitFor: 'all' }],
+        optional: false,
+        mode: 'ai',
+      },
+      {
+        stageId: 'test',
+        libraryRef: 'test',
+        dependsOn: [
+          { nodeId: 'dev', waitFor: 'all' },
+          { nodeId: 'test-case', waitFor: 'all' },
+        ],
+        optional: false,
+        mode: 'ai',
+      },
+      {
+        stageId: 'doc',
+        libraryRef: 'doc',
+        dependsOn: [{ nodeId: 'test', waitFor: 'all' }],
+        optional: false,
+        mode: 'ai',
+      },
+    ],
+  };
+}

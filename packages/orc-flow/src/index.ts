@@ -1,9 +1,61 @@
 /**
- * @dlc/orc-flow — M-ORC-01 流程引擎（S0-3 空骨架）。
- * 职责：五阶段编排（Requirements→Architecture→Development→Testing→Documentation）、
- * 状态机唯一写者（StageState 只经本包变更，AT-3）、断点续跑。
- * 实现见 P 阶段；当前仅占位导出，保证 monorepo 管线（build/lint/test）可跑通。
+ * @dlc/orc-flow — M-ORC-01 流程引擎（P1 实现）。
+ *
+ * 职责（DEVELOPMENT.md §4 / 接缝设计 v0.3）：
+ *  - 五阶段编排（Requirements→Architecture→Development→Testing→Documentation）
+ *  - 状态机唯一写者（StageState.status 只经 StageStateMachine 变更，AT-3）
+ *  - 断点续跑（pipeline.json 快照重生成，断点即各阶段状态）
+ *
+ * 组件：
+ *  - FlowTemplateInterpreter —— F-1000 DAG 解释器（Kahn 拓扑排序 + 环检测 + readiness 门）
+ *  - StageStateMachine —— 7 态状态机（唯一写者）
+ *  - PipelineRegenerator —— pipeline.json 重生成（纯函数）
+ *  - FlowEngineImpl —— 引擎核心（start/retryStage/submitDecision/applyPause）
+ *
+ * 架构：只依赖 @dlc/contracts（数据）+ @dlc/contracts-internal（服务接缝，构造器注入）。
  */
-
-export const PACKAGE_NAME = '@dlc/orc-flow';
-export const PACKAGE_VERSION = '0.1.0';
+export { PACKAGE_NAME, PACKAGE_VERSION } from './package-meta.js';
+export {
+  FlowTemplateInterpreter,
+  buildExecutionPlan,
+  isStageReady,
+  type ExecutionPlan,
+  type ReadinessGateInput,
+  type ReadinessVerdict,
+  type TemplateLike,
+} from './template-interpreter.js';
+export {
+  StageStateMachine,
+  STAGE_STATUSES,
+  bumpVersion,
+  type StageStatus,
+} from './state-machine.js';
+export { PipelineRegenerator, regeneratePipeline } from './pipeline-regenerator.js';
+export { DEFAULT_TEMPLATE } from './default-template.js';
+export {
+  FlowEngineImpl,
+  type FlowEngineOptions,
+  type WorkflowRuntime,
+} from './flow-engine.js';
+export {
+  EngineError,
+  StageNotFoundError,
+  StateGuardError,
+  TemplateCycleError,
+  TemplateValidationError,
+  WorkflowNotFoundError,
+} from './errors.js';
+export type {
+  ArtifactStore,
+  ConfigService,
+  FlowEngine,
+  GateChain,
+  HITLOrchestrator,
+  Observability,
+  PauseCommand,
+  RetryStageSignal,
+  StartWorkflowRequest,
+  StartWorkflowResult,
+  SubmitDecisionInput,
+  ToolExecutor,
+} from '@dlc/contracts-internal';

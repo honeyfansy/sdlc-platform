@@ -215,7 +215,19 @@ export function collectFiles(root: string, exts: string[]): string[] {
       return;
     }
     for (const e of entries) {
-      if (e === 'node_modules' || e === 'dist' || e === '.git' || e === '.turbo' || e === 'at-fixtures' || e === 'tests') continue;
+      if (
+        e === 'node_modules' ||
+        e === 'dist' ||
+        e === '.git' ||
+        e === '.turbo' ||
+        e === '.venv' ||
+        e === '__pycache__' ||
+        e === '.pytest_cache' ||
+        e === '.umi' ||
+        e === 'at-fixtures' ||
+        e === 'tests'
+      )
+        continue;
       const full = path.join(dir, e);
       let isDir = false;
       try {

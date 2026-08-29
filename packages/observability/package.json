@@ -27,6 +27,8 @@
     "@dlc/contracts-internal": "workspace:*"
   },
   "devDependencies": {
-    "typescript": "^5.9.3"
+    "@types/node": "^24.13.3",
+    "typescript": "^5.9.3",
+    "vitest": "^4.1.11"
   }
 }

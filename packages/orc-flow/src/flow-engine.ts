@@ -1,0 +1,512 @@
+/**
+ * FlowEngineImpl —— M-ORC-01 流程引擎核心（`class FlowEngineImpl implements FlowEngine`）。
+ *
+ * 职责（接口清单 I-06~I-09）：
+ *  - start         启动/实例化流程工作流；workflowId = `{namespace}:{projectId}`；
+ *                  二次 start 返回 alreadyRunning=true（模拟 Temporal REJECT_DUPLICATE 防双跑）；
+ *  - retryStage    门禁打回 / 失败后的显式重执行（retry-stage 信号，attempts+1）；
+ *  - submitDecision 人工决策（approve / reject / request-changes，经 StageStateMachine 走状态机）；
+ *  - applyPause    观测侧唯一反向控制（pause / resume），经状态守卫。
+ *
+ * 架构约束：
+ *  - AT-1 依赖边界：只 import @dlc/contracts + @dlc/contracts-internal；其余 6 个服务
+ *    全部**构造器注入**（组合根在集成阶段接线）。
+ *  - AT-3 状态机唯一写者：所有 status 变更一律经 StageStateMachine。
+ *  - AT-5 写命令幂等：requestId 去重（processedRequests）。
+ *  - 真实 Temporal 不接（留给集成阶段）：用内存 workflow 注册表模拟 workflow/activity 语义。
+ */
+import type {
+  ArtifactStore,
+  ConfigService,
+  FlowEngine,
+  GateChain,
+  HITLOrchestrator,
+  Observability,
+  PauseCommand,
+  ProjectTemplateSnapshot,
+  RetryStageSignal,
+  StartWorkflowRequest,
+  StartWorkflowResult,
+  SubmitDecisionInput,
+  ToolExecutor,
+} from '@dlc/contracts-internal';
+import type {
+  ArtifactRef,
+  Failure,
+  FlowTemplate,
+  GateReport,
+  PipelineJson,
+  StageConfig,
+  StageContext,
+  StageResult,
+  StageState,
+  TemplateRef,
+  TraceEvent,
+} from '@dlc/contracts';
+import { DEFAULT_TEMPLATE } from './default-template.js';
+import {
+  StageNotFoundError,
+  StateGuardError,
+  TemplateValidationError,
+  WorkflowNotFoundError,
+} from './errors.js';
+import { regeneratePipeline } from './pipeline-regenerator.js';
+import { bumpVersion, compareVersions, StageStateMachine } from './state-machine.js';
+import { buildExecutionPlan, isStageReady, type ExecutionPlan } from './template-interpreter.js';
+
+/** 引擎构造注入项（除 6 个服务接口外，含可覆写的 namespace / 模板解析 / 时钟，便于测试与多租户）。 */
+export interface FlowEngineOptions {
+  /** workflowId 命名空间前缀（默认 'dlc'）：workflowId = `${namespace}:${projectId}`。 */
+  namespace?: string;
+  /** 项目 → 流程模板解析（集成阶段由组合根接线到 orc-config；缺省用内置默认模板）。 */
+  resolveTemplate?: (projectId: string) => Promise<FlowTemplate>;
+  gateChain: GateChain;
+  hitlOrchestrator: HITLOrchestrator;
+  artifactStore: ArtifactStore;
+  configService: ConfigService;
+  toolExecutor: ToolExecutor;
+  observability: Observability;
+  /** 可注入时钟（测试确定性；默认 ISO now）。 */
+  now?: () => string;
+}
+
+/** 运行中的 workflow 内存注册表（P1 模拟 Temporal workflow；集成阶段换真实执行体）。 */
+export interface WorkflowRuntime {
+  workflowId: string;
+  projectId: string;
+  templateRef: TemplateRef;
+  snapshot: ProjectTemplateSnapshot;
+  plan: ExecutionPlan;
+  stages: Record<string, StageState>;
+  /** 暂停中的阶段（观测反向控制；StageState 无 paused 态，见 REPORT.md TODO(seams)）。 */
+  pausedStages: Set<string>;
+  /** 已处理命令 requestId（AT-5 幂等）。 */
+  processedRequests: Set<string>;
+  startedAt: string;
+}
+
+const DEFAULT_NAMESPACE = 'dlc';
+
+export class FlowEngineImpl implements FlowEngine {
+  private readonly machine = new StageStateMachine();
+  private readonly workflows = new Map<string, WorkflowRuntime>();
+  private readonly namespace: string;
+  private readonly resolveTemplate: (projectId: string) => Promise<FlowTemplate>;
+  private readonly gateChain: GateChain;
+  private readonly hitlOrchestrator: HITLOrchestrator;
+  private readonly artifactStore: ArtifactStore;
+  private readonly configService: ConfigService;
+  private readonly toolExecutor: ToolExecutor;
+  private readonly observability: Observability;
+  private readonly now: () => string;
+
+  constructor(options: FlowEngineOptions) {
+    this.namespace = options.namespace ?? DEFAULT_NAMESPACE;
+    this.resolveTemplate = options.resolveTemplate ?? (async () => DEFAULT_TEMPLATE);
+    this.gateChain = options.gateChain;
+    this.hitlOrchestrator = options.hitlOrchestrator;
+    this.artifactStore = options.artifactStore;
+    this.configService = options.configService;
+    this.toolExecutor = options.toolExecutor;
+    this.observability = options.observability;
+    this.now = options.now ?? (() => new Date().toISOString());
+  }
+
+  // =========================================================================
+  // FlowEngine 接口（I-08 启动 / I-07 重跑 / I-06 决策 / I-09 暂停）
+  // =========================================================================
+
+  /** 启动工作流。二次 start → alreadyRunning=true（REJECT_DUPLICATE，不新建执行）。 */
+  async start(req: StartWorkflowRequest): Promise<StartWorkflowResult> {
+    const workflowId = this.workflowId(req.projectId);
+    if (this.workflows.has(workflowId)) {
+      // 防双跑：返回原 handle，不重复实例化（模拟 Temporal REJECT_DUPLICATE）。
+      return { workflowId, alreadyRunning: true };
+    }
+
+    const template = await this.resolveTemplate(req.projectId);
+    const validation = await this.configService.validate(template);
+    if (!validation.valid) {
+      throw new TemplateValidationError(`模板校验失败: ${validation.errors.join('; ')}`);
+    }
+    const snapshot = await this.configService.mergeAndLock({
+      projectId: req.projectId,
+      templateRef: { id: template.id, version: template.version },
+    });
+    // Kahn 拓扑排序 + 环检测（F-1005 #1/#2）。
+    const plan = buildExecutionPlan({
+      id: snapshot.templateRef.id,
+      version: snapshot.templateRef.version,
+      nodes: snapshot.nodes,
+    });
+
+    const now = this.now();
+    const stages: Record<string, StageState> = {};
+    for (const node of snapshot.nodes) {
+      stages[node.stageId] = this.machine.createInitial(node, now);
+    }
+
+    const runtime: WorkflowRuntime = {
+      workflowId,
+      projectId: req.projectId,
+      templateRef: snapshot.templateRef,
+      snapshot,
+      plan,
+      stages,
+      pausedStages: new Set(),
+      processedRequests: new Set(),
+      startedAt: now,
+    };
+    this.workflows.set(workflowId, runtime);
+
+    // 驱动调度：跑所有就绪阶段直至无进展。
+    await this.advance(runtime);
+    return { workflowId, alreadyRunning: false };
+  }
+
+  /** 重跑信号（I-07）：仅 failed/blocked 可显式重执行；attempts+1；requestId 幂等。 */
+  async retryStage(signal: RetryStageSignal): Promise<void> {
+    const runtime = this.requireWorkflow(signal.projectId);
+    const stage = this.requireStage(runtime, signal.stageId);
+    if (runtime.processedRequests.has(signal.requestId)) return; // AT-5 幂等（先于状态守卫）
+    if (runtime.pausedStages.has(signal.stageId)) {
+      throw new StateGuardError(`阶段 ${signal.stageId} 已暂停，需先 resume 才能重试`);
+    }
+    if (stage.status !== 'failed' && stage.status !== 'blocked') {
+      throw new StateGuardError(
+        `retry-stage 仅允许 failed/blocked，当前 ${signal.stageId}=${stage.status}`,
+      );
+    }
+    runtime.processedRequests.add(signal.requestId);
+
+    runtime.stages[signal.stageId] = this.machine.retry(stage, signal.reason, this.now());
+    await this.runStage(runtime, signal.stageId, signal.reason);
+    await this.advance(runtime);
+  }
+
+  /** 提交人工决策（I-06）：approve 放行 / reject / request-changes 打回循环；requestId 幂等。 */
+  async submitDecision(input: SubmitDecisionInput): Promise<void> {
+    const runtime = this.requireWorkflow(input.projectId);
+    const stage = this.requireStage(runtime, input.stageId);
+    if (runtime.processedRequests.has(input.requestId)) return; // AT-5 幂等（先于状态守卫）
+    if (stage.status !== 'needs-review') {
+      throw new StateGuardError(
+        `决策仅对 needs-review 阶段有效，当前 ${input.stageId}=${stage.status}`,
+      );
+    }
+    runtime.processedRequests.add(input.requestId);
+
+    const now = this.now();
+    switch (input.decision.decision) {
+      case 'approve': {
+        runtime.stages[input.stageId] = this.machine.approve(stage, now);
+        await this.emit(runtime, 'human-gate', input.stageId, 'done', {
+          decision: 'approve',
+          reviewer: input.decision.reviewer,
+        });
+        await this.advance(runtime);
+        break;
+      }
+      case 'request-changes':
+      case 'reject': {
+        const returned =
+          input.decision.decision === 'reject'
+            ? this.machine.reject(stage, input.decision.comment, now)
+            : this.machine.requestChanges(stage, input.decision.comment, now);
+        runtime.stages[input.stageId] = returned;
+        await this.emit(runtime, 'human-gate', input.stageId, 'in-progress', {
+          decision: input.decision.decision,
+          reviewer: input.decision.reviewer,
+        });
+        // 打回循环：重执行（attempts+1 已由状态机记录），产物版本递增后重新裁决。
+        await this.runStage(runtime, input.stageId, input.decision.comment);
+        await this.advance(runtime);
+        break;
+      }
+    }
+  }
+
+  /** 应用暂停/恢复命令（I-09，观测侧唯一反向控制），经状态守卫。 */
+  async applyPause(cmd: PauseCommand): Promise<void> {
+    const runtime = this.requireWorkflow(cmd.projectId);
+    const stage = this.requireStage(runtime, cmd.stageId);
+    if (cmd.action === 'pause') {
+      if (stage.status !== 'in-progress') {
+        throw new StateGuardError(
+          `pause 仅允许 in-progress 阶段，当前 ${cmd.stageId}=${stage.status}`,
+        );
+      }
+      runtime.pausedStages.add(cmd.stageId); // Set 天然幂等
+    } else {
+      if (!runtime.pausedStages.has(cmd.stageId)) {
+        throw new StateGuardError(`阶段 ${cmd.stageId} 未处于暂停状态，无法 resume`);
+      }
+      runtime.pausedStages.delete(cmd.stageId);
+    }
+    await this.emit(runtime, 'stage-end', cmd.stageId, cmd.action, { reason: cmd.reason });
+  }
+
+  // =========================================================================
+  // 只读观测辅助（非接缝方法，供组合根/测试读取运行态）
+  // =========================================================================
+
+  /** 重生成当前 pipeline.json 快照（纯函数，stages 为运行时单真相）。 */
+  getPipeline(projectId: string): PipelineJson {
+    const runtime = this.requireWorkflow(projectId);
+    return regeneratePipeline(runtime.projectId, runtime.templateRef, runtime.stages);
+  }
+
+  /** 运行中 workflow 列表（调试/观测）。 */
+  listRunningWorkflows(): string[] {
+    return [...this.workflows.keys()];
+  }
+
+  /** workflow 是否已实例化（防双跑判定）。 */
+  isRunning(projectId: string): boolean {
+    return this.workflows.has(this.workflowId(projectId));
+  }
+
+  // =========================================================================
+  // 内部实现
+  // =========================================================================
+
+  private workflowId(projectId: string): string {
+    return `${this.namespace}:${projectId}`;
+  }
+
+  private requireWorkflow(projectId: string): WorkflowRuntime {
+    const runtime = this.workflows.get(this.workflowId(projectId));
+    if (runtime === undefined) {
+      throw new WorkflowNotFoundError(`workflow 不存在: ${this.workflowId(projectId)}`);
+    }
+    return runtime;
+  }
+
+  private requireStage(runtime: WorkflowRuntime, stageId: string): StageState {
+    const stage = runtime.stages[stageId];
+    if (stage === undefined) {
+      throw new StageNotFoundError(`stage ${stageId} 不在模板中`);
+    }
+    return stage;
+  }
+
+  /** 调度循环：按拓扑序反复扫描，跑所有就绪（readiness 门通过）且未暂停的阶段。 */
+  private async advance(runtime: WorkflowRuntime): Promise<void> {
+    const maxIterations = runtime.plan.orderedStageIds.length + 1;
+    let progressed = true;
+    let iterations = 0;
+    while (progressed && iterations < maxIterations) {
+      progressed = false;
+      iterations += 1;
+      for (const stageId of runtime.plan.orderedStageIds) {
+        const state = runtime.stages[stageId];
+        if (state === undefined || state.status !== 'pending') continue;
+        if (runtime.pausedStages.has(stageId)) continue;
+        if (!isStageReady({ stageId, states: runtime.stages, nodes: runtime.plan.nodes }).ready) {
+          continue;
+        }
+        await this.runStage(runtime, stageId);
+        progressed = true;
+      }
+    }
+  }
+
+  /** 执行单个阶段：状态机置 in-progress → 执行（ToolExecutor）→ 门禁 → 人工/完成落态。 */
+  private async runStage(
+    runtime: WorkflowRuntime,
+    stageId: string,
+    reason?: string,
+  ): Promise<void> {
+    const current = this.requireStage(runtime, stageId);
+    if (current.status === 'pending') {
+      runtime.stages[stageId] = this.machine.start(current, this.now());
+    }
+    // 重执行路径（retry/打回）已由状态机置为 in-progress，直接继续。
+    const running = this.requireStage(runtime, stageId);
+    if (running.status !== 'in-progress') {
+      throw new StateGuardError(
+        `runStage 前置条件失败: ${stageId}=${running.status}（应为 pending 或 in-progress）`,
+      );
+    }
+
+    const cfg = await this.configService.resolveStageConfig({
+      snapshot: runtime.snapshot,
+      stageId,
+    });
+    const ctx = this.buildStageContext(runtime, stageId);
+    await this.emit(runtime, 'stage-start', stageId, 'in-progress', { reason });
+
+    const result = await this.toolExecutor.executeStage(ctx, cfg);
+    await this.applyResult(runtime, stageId, ctx, cfg, result);
+  }
+
+  /** 执行结果落态：FAILED / GATE_BLOCKED / NEEDS_REVIEW(或 humanGate 开启) / SUCCESS。 */
+  private async applyResult(
+    runtime: WorkflowRuntime,
+    stageId: string,
+    ctx: StageContext,
+    cfg: StageConfig,
+    result: StageResult,
+  ): Promise<void> {
+    const now = this.now();
+    const state = this.requireStage(runtime, stageId);
+
+    // 1) 执行失败（与门禁拦截严格分离 QC-05）。
+    if (result.status === 'FAILED') {
+      runtime.stages[stageId] = this.machine.fail(
+        state,
+        toFailure(result.failure, undefined, 'EXEC_FAILED'),
+        now,
+      );
+      await this.emit(runtime, 'stage-end', stageId, 'failed');
+      return;
+    }
+
+    // 2) 产物门禁（L1/L2/L3，GateChain 唯一汇聚点）。
+    const gateReport =
+      result.gateReport ??
+      (await this.gateChain.run({
+        projectId: runtime.projectId,
+        stageId,
+        stageConfig: cfg,
+        stageContext: ctx,
+        artifacts: result.artifacts,
+        traceId: ctx.traceId,
+      }));
+    if (result.status === 'GATE_BLOCKED' || gateReport.decision === 'block') {
+      runtime.stages[stageId] = this.machine.block(
+        state,
+        toFailure(result.failure, gateReport, 'GATE_BLOCKED'),
+        now,
+      );
+      await this.emit(runtime, 'gate', stageId, 'blocked', { decidedBy: gateReport.decidedBy });
+      await this.emit(runtime, 'stage-end', stageId, 'blocked');
+      return;
+    }
+
+    // 3) 人工把关：工具 NEEDS_REVIEW 或 StageConfig.humanGate 开启 → 挂起等待裁决。
+    const needsHuman = result.status === 'NEEDS_REVIEW' || cfg.humanGate?.enabled === true;
+    if (needsHuman) {
+      // 先记录本轮产物（审查对象），再进入 needs-review（prevStatus 记录在状态机内）。
+      const stored = await this.storeArtifacts(runtime, stageId, result.artifacts);
+      runtime.stages[stageId] = this.machine.enterNeedsReview(
+        { ...state, artifacts: stored },
+        now,
+      );
+      const artifactId = result.artifacts[0]?.artifactId ?? `${runtime.projectId}:${stageId}`;
+      await this.hitlOrchestrator.requestHumanGate({
+        projectId: runtime.projectId,
+        stageId,
+        artifactId,
+        reviewerRoles: cfg.humanGate?.reviewerRoles ?? [],
+        reason: '阶段产物待人工确认',
+        timeoutPolicy:
+          cfg.humanGate?.timeoutPolicy ?? { after: 86_400, action: 'escalate' },
+        blocking: cfg.humanGate?.blocking ?? false,
+      });
+      await this.emit(runtime, 'human-gate', stageId, 'needs-review', {
+        blocking: cfg.humanGate?.blocking ?? false,
+      });
+      return;
+    }
+
+    // 4) 成功：记录产物（版本以产物库 head 为准）→ done。
+    const stored = await this.storeArtifacts(runtime, stageId, result.artifacts);
+    const withArtifacts: StageState = { ...state, artifacts: stored };
+    runtime.stages[stageId] = this.machine.complete(withArtifacts, now);
+    await this.emit(runtime, 'stage-end', stageId, 'done', {
+      artifactCount: stored.length,
+    });
+  }
+
+  /** 记录产物引用：以产物库 head + 上轮快照为版本基准，保证版本单调不减（Claim Check；内容写入在集成阶段由边车完成）。 */
+  private async storeArtifacts(
+    runtime: WorkflowRuntime,
+    stageId: string,
+    artifacts: ArtifactRef[],
+  ): Promise<ArtifactRef[]> {
+    const prior = runtime.stages[stageId]?.artifacts ?? [];
+    const stored: ArtifactRef[] = [];
+    for (const ref of artifacts) {
+      let version = ref.version;
+      try {
+        const head = await this.artifactStore.head(ref);
+        if (head.exists && head.version !== undefined && compareVersions(head.version, version) > 0) {
+          version = head.version;
+        }
+      } catch {
+        // 产物库不可用（stub 阶段）：采纳工具返回的引用，不阻断主流程。
+      }
+      // 重执行版本递增：同一 artifactId 已有快照且版本不低于新产物 → 版本 +1（单调不减）。
+      const priorRef = prior.find((p) => p.artifactId === ref.artifactId);
+      if (priorRef !== undefined && compareVersions(priorRef.version, version) >= 0) {
+        version = bumpVersion(priorRef.version);
+      }
+      stored.push({ ...ref, version });
+    }
+    return stored;
+  }
+
+  /** 组装 StageContext（上游 done 阶段的产物作为 stageInputs）。 */
+  private buildStageContext(runtime: WorkflowRuntime, stageId: string): StageContext {
+    const stageInputs: ArtifactRef[] = [];
+    for (const dep of runtime.plan.nodes.get(stageId)?.dependsOn ?? []) {
+      const upstream = runtime.stages[dep.nodeId];
+      if (upstream?.status === 'done') stageInputs.push(...upstream.artifacts);
+    }
+    return {
+      projectId: runtime.projectId,
+      // TODO(seams): 模板 stageId 为自由字符串，而 StageContext.stageId 收窄为阶段库
+      // 联合类型（'prepare'|'req'|...）。P1 用 as 断言；集成阶段需裁决是否放宽 StageContext。
+      stageId: stageId as StageContext['stageId'],
+      stageInputs,
+      traceId: `${runtime.workflowId}:${stageId}`,
+    };
+  }
+
+  /** 观测事件（异步旁路，不阻塞主流程）。 */
+  private async emit(
+    runtime: WorkflowRuntime,
+    type: TraceEvent['type'],
+    stageId: string | undefined,
+    status: string | undefined,
+    extra?: Record<string, unknown>,
+  ): Promise<void> {
+    const event: TraceEvent = {
+      traceId: `${runtime.workflowId}:${stageId ?? ''}`,
+      spanId: `${runtime.workflowId}:${stageId ?? ''}:${this.now()}`,
+      type,
+      stageId,
+      status,
+      channel: 'orchestration',
+      timestamp: this.now(),
+      ...(extra as Partial<TraceEvent>),
+    };
+    await this.observability.emit(event);
+  }
+}
+
+/** 组装 StageState.failure（FAILED/GATE_BLOCKED/执行失败统一入口）。 */
+function toFailure(
+  failure: Failure | undefined,
+  gateReport: GateReport | undefined,
+  fallbackCode: string,
+): NonNullable<StageState['failure']> {
+  if (failure !== undefined) {
+    return {
+      code: failure.code,
+      reason: failure.reason,
+      retryable: failure.retryable,
+      attempts: 1,
+    };
+  }
+  if (gateReport !== undefined && gateReport.decision === 'block') {
+    return {
+      code: 'GATE_BLOCKED',
+      reason: `门禁拦截（${gateReport.decidedBy}）`,
+      retryable: true,
+      attempts: 1,
+    };
+  }
+  return { code: fallbackCode, reason: fallbackCode, retryable: false, attempts: 1 };
+}
