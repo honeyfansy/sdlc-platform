@@ -95,6 +95,8 @@ export function runL2(input: L2RuleInput): L2Result {
   const { artifacts, stageInputs, rules } = input;
   /** ac-mapping-coverage 规则判定结果（用于聚合 decision + coverage 到 L2Result） */
   let coverageGate: CoverageGateResult | undefined;
+  /** 声明了覆盖率规则但输入缺失（report-only flag，不阻断——V1 语义） */
+  let coverageMissing = false;
 
   for (const rule of rules) {
     const [id, param] = splitRule(rule);
@@ -149,7 +151,8 @@ export function runL2(input: L2RuleInput): L2Result {
         // B1 用例计划完整度（AC 映射率）门禁：确定性 L2 检查，report-only（V1）不阻断。
         // 需要 L2RuleInput.coverage（AC 基线 + 用例映射）；声明了规则但输入缺失 → 违规（只严不松）。
         if (!input.coverage) {
-          violations.push(`规则 '${rule}': 缺少覆盖率输入（AC 基线 + 用例映射）—— 无法验证即违规（只严不松）`);
+          violations.push(`规则 '${rule}': 缺少覆盖率输入（AC 基线 + 用例映射）—— 无法验证，report-only 标红不阻断`);
+          coverageMissing = true;
           break;
         }
         const p = parseCoverageParams(param);
@@ -192,7 +195,11 @@ export function runL2(input: L2RuleInput): L2Result {
   // decision 仅当覆盖率规则未达标时存在（flag=report-only / block=V2），
   // 由 GateChainImpl 用于 L2 非通过时的决策；普通规则违规一律 block（只严不松）。
   const coverageDecision =
-    coverageGate && coverageGate.decision !== 'pass' ? coverageGate.decision : undefined;
+    coverageGate && coverageGate.decision !== 'pass'
+      ? coverageGate.decision
+      : coverageMissing
+        ? 'flag' // 缺少覆盖率输入 = report-only（V1 不阻断），非普通违规 block
+        : undefined;
 
   return {
     passed: violations.length === 0,

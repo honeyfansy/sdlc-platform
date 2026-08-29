@@ -33,8 +33,7 @@ describe('resolveStageConfig（I-19）', () => {
     const reqConfig = await service.resolveStageConfig({ snapshot, stageId: 'req' });
     expect(reqConfig.templateRef).toEqual({ id: 'team/x', version: 'v1.0.0' });
     expect(reqConfig.promptRef).toBe('prompt/proj-req');
-    expect(reqConfig.gates[0]!.l1?.schema).toBe('schema/req'); // 阶段库底线
-    expect(reqConfig.gates[0]!.l2).toBeUndefined(); // req 阶段 L2 矛盾检测待实现（I1 收敛为仅 L1 + 人工 Gate）
+    expect(reqConfig.gates).toHaveLength(0); // 产物 schema/L2 未定义（I1 收敛为默认 metaHeader 检查 + 人工 Gate）
 
     const devConfig = await service.resolveStageConfig({ snapshot, stageId: 'dev' });
     expect(devConfig.gates[0]!.l3).toEqual({ evaluatorRef: 'evaluator/dev-l3', mode: 'shadow' });

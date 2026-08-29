@@ -211,12 +211,12 @@ describe('GateChainImpl.run — 声明 ac-mapping-coverage 的端到端门禁', 
     expect((report.l2 as { coverage?: { covFront: number } }).coverage?.covFront).toBe(1);
   });
 
-  it('声明规则但 ArtifactStore 无基线/映射内容 → block（缺少输入，只严不松）', async () => {
+  it('声明规则但 ArtifactStore 无基线/映射内容 → flag（report-only，V1 不阻断）', async () => {
     const { chain } = makeChain(); // 空 store
     const report = await chain.run(makeChainInput({
       stageConfig: makeStageConfig([{ l2: { rules: ['ac-mapping-coverage'] } }]),
     }));
-    expect(report.decision).toBe('block');
+    expect(report.decision).toBe('flag'); // 覆盖率门禁 V1 report-only：缺少输入标红不阻断
     expect(report.decidedBy).toBe('l2');
     expect(report.l2?.violations?.join(';')).toContain('缺少覆盖率输入');
   });

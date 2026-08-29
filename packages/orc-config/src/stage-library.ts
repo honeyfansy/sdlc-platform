@@ -66,7 +66,8 @@ export const STAGE_LIBRARY: Readonly<Record<StageLibraryId, StageDefinition>> = 
     name: '准备',
     nature: 'human-machine',
     artifactTypes: ['charter', 'baseline'],
-    defaultGates: { l1: { schema: 'schema/prepare' } },
+    // TODO(I1): 各阶段产物 schema（charter/req-doc 等）未定义，L1 收敛为默认 metaHeader 检查兜底。
+    defaultGates: {},
     defaultPromptRef: 'prompt/prepare',
     defaultHumanGate: { enabled: true },
     defaultMode: 'manual',
@@ -80,7 +81,7 @@ export const STAGE_LIBRARY: Readonly<Record<StageLibraryId, StageDefinition>> = 
     artifactTypes: ['req-doc'],
     // TODO(I1): 需求矛盾检测（req-conflict-detect）L2 规则待实现（需需求级语义分析）；
     //   当前收敛为仅 L1 schema 检查 + 人工 Gate，避免"未知规则=违规"误打回。
-    defaultGates: { l1: { schema: 'schema/req' } },
+    defaultGates: {},
     defaultPromptRef: 'prompt/req',
     defaultHumanGate: { enabled: true },
     defaultMode: 'manual',
@@ -92,7 +93,7 @@ export const STAGE_LIBRARY: Readonly<Record<StageLibraryId, StageDefinition>> = 
     name: '架构/设计',
     nature: 'human-machine',
     artifactTypes: ['arch-doc'],
-    defaultGates: { l1: { schema: 'schema/arch' } },
+    defaultGates: {},
     defaultPromptRef: 'prompt/arch',
     defaultHumanGate: { enabled: true },
     defaultMode: 'manual',
@@ -120,7 +121,6 @@ export const STAGE_LIBRARY: Readonly<Record<StageLibraryId, StageDefinition>> = 
     nature: 'ai-driven',
     artifactTypes: ['test-case'],
     defaultGates: {
-      l1: { schema: 'schema/test-case' },
       // TODO(I1): 用例粒度-承诺对照（test-case-granularity-commit）由 B2 SK-04 的 L1 承诺登记检查承接；
       //   L2 收敛为 ac-mapping-coverage（B1 用例计划完整度，report-only）。
       l2: { rules: ['ac-mapping-coverage'] },
@@ -137,7 +137,6 @@ export const STAGE_LIBRARY: Readonly<Record<StageLibraryId, StageDefinition>> = 
     nature: 'ai-driven',
     artifactTypes: ['code'],
     defaultGates: {
-      l1: { schema: 'schema/dev' },
       l2: { rules: ['required-artifact-types:code'] },
       l3: { evaluatorRef: 'evaluator/dev-l3', mode: 'shadow' },
     },
@@ -152,7 +151,7 @@ export const STAGE_LIBRARY: Readonly<Record<StageLibraryId, StageDefinition>> = 
     name: '测试',
     nature: 'ai-driven',
     artifactTypes: ['test-result'],
-    defaultGates: { l1: { schema: 'schema/test' } },
+    defaultGates: {},
     defaultPromptRef: 'prompt/test',
     defaultHumanGate: { enabled: false },
     defaultMode: 'ai',

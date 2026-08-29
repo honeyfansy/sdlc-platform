@@ -260,17 +260,19 @@ describe('AT-6：业务状态一律 HTTP 200', () => {
     expect(res.json().stages['prepare']?.status).toBe('needs-review');
   });
 
-  it('真实 GateChain L2 拦截（占位规则未实现，只严不松）→ req=blocked 仍 200', async () => {
+  it('真实 GateChain L2 拦截（dev 空 code 触发 required-artifact-types:code）→ dev=blocked 仍 200', async () => {
     const { app } = await harness();
     await startProject(app, 'demo-1');
-    await submitDecision(app, 'prepare', decisionBody('demo-1', 'prepare', 'approve'));
+    for (const stageId of ['prepare', 'req', 'arch']) {
+      await submitDecision(app, stageId, decisionBody('demo-1', stageId, 'approve', { requestId: rid(`approve-${stageId}`) }));
+    }
 
     const res = await getPipeline(app, 'demo-1');
     expect(res.statusCode).toBe(200); // GATE_BLOCKED 业务体 200，不映射 4xx（AT-6 / QC-05）
     const pipeline = res.json();
     expect(pipeline.stages['prepare']?.status).toBe('done');
-    // 阶段库默认 L2 规则名（req-conflict-detect）尚未在 orc-gate 实现 → 未知规则即违规打回
-    expect(pipeline.stages['req']?.status).toBe('blocked');
+    // dev 阶段默认 L2 规则 required-artifact-types:code：空 code 产物 → 确定性打回
+    expect(pipeline.stages['dev']?.status).toBe('blocked');
   });
 });
 
