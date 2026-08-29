@@ -78,7 +78,9 @@ export const STAGE_LIBRARY: Readonly<Record<StageLibraryId, StageDefinition>> = 
     name: '需求',
     nature: 'human-machine',
     artifactTypes: ['req-doc'],
-    defaultGates: { l1: { schema: 'schema/req' }, l2: { rules: ['req-conflict-detect'] } },
+    // TODO(I1): 需求矛盾检测（req-conflict-detect）L2 规则待实现（需需求级语义分析）；
+    //   当前收敛为仅 L1 schema 检查 + 人工 Gate，避免"未知规则=违规"误打回。
+    defaultGates: { l1: { schema: 'schema/req' } },
     defaultPromptRef: 'prompt/req',
     defaultHumanGate: { enabled: true },
     defaultMode: 'manual',
@@ -119,7 +121,9 @@ export const STAGE_LIBRARY: Readonly<Record<StageLibraryId, StageDefinition>> = 
     artifactTypes: ['test-case'],
     defaultGates: {
       l1: { schema: 'schema/test-case' },
-      l2: { rules: ['test-case-granularity-commit', 'coverage-gate-block'] },
+      // TODO(I1): 用例粒度-承诺对照（test-case-granularity-commit）由 B2 SK-04 的 L1 承诺登记检查承接；
+      //   L2 收敛为 ac-mapping-coverage（B1 用例计划完整度，report-only）。
+      l2: { rules: ['ac-mapping-coverage'] },
     },
     defaultPromptRef: 'prompt/test-case',
     defaultHumanGate: { enabled: true, blocking: true, nodes: ['test-case-review'] },
@@ -134,7 +138,7 @@ export const STAGE_LIBRARY: Readonly<Record<StageLibraryId, StageDefinition>> = 
     artifactTypes: ['code'],
     defaultGates: {
       l1: { schema: 'schema/dev' },
-      l2: { rules: ['dev-l2-rule'] },
+      l2: { rules: ['required-artifact-types:code'] },
       l3: { evaluatorRef: 'evaluator/dev-l3', mode: 'shadow' },
     },
     defaultPromptRef: 'prompt/dev',

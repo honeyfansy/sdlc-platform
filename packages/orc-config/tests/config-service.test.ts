@@ -34,7 +34,7 @@ describe('resolveStageConfig（I-19）', () => {
     expect(reqConfig.templateRef).toEqual({ id: 'team/x', version: 'v1.0.0' });
     expect(reqConfig.promptRef).toBe('prompt/proj-req');
     expect(reqConfig.gates[0]!.l1?.schema).toBe('schema/req'); // 阶段库底线
-    expect(reqConfig.gates[0]!.l2?.rules).toEqual(['req-conflict-detect']);
+    expect(reqConfig.gates[0]!.l2).toBeUndefined(); // req 阶段 L2 矛盾检测待实现（I1 收敛为仅 L1 + 人工 Gate）
 
     const devConfig = await service.resolveStageConfig({ snapshot, stageId: 'dev' });
     expect(devConfig.gates[0]!.l3).toEqual({ evaluatorRef: 'evaluator/dev-l3', mode: 'shadow' });

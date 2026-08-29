@@ -36,8 +36,8 @@ describe('F-1000a 阶段库（9 预置阶段）', () => {
     }
   });
 
-  it('门禁默认符合 §5.3 表：req 带 L2 矛盾检测、dev 带 L3 shadow、test-case 人工把关阻断', () => {
-    expect(STAGE_LIBRARY.req.defaultGates.l2?.rules).toContain('req-conflict-detect');
+  it('门禁默认符合 §5.3 表：test-case 带覆盖率门禁、dev 带 L3 shadow、test-case 人工把关阻断', () => {
+    expect(STAGE_LIBRARY['test-case'].defaultGates.l2?.rules).toContain('ac-mapping-coverage');
     expect(STAGE_LIBRARY.dev.defaultGates.l3?.mode).toBe('shadow');
     expect(STAGE_LIBRARY['test-case'].defaultHumanGate?.blocking).toBe(true);
     expect(STAGE_LIBRARY['test-case'].defaultHumanGate?.nodes).toContain('test-case-review');

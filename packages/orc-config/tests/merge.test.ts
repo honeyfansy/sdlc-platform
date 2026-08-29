@@ -133,7 +133,7 @@ describe('F-1002 门禁只严不松', () => {
     );
     const gates = snapshot.stageConfigs['dev']!.gates;
     expect(gates).toHaveLength(1);
-    expect(gates[0]!.l2?.rules).toEqual(['dev-l2-rule', 'base-rule', 'team-rule', 'proj-rule']);
+    expect(gates[0]!.l2?.rules).toEqual(['required-artifact-types:code', 'base-rule', 'team-rule', 'proj-rule']);
   });
 
   it('L3 shadow→block 升级允许（evaluatorRef 就近覆盖）', async () => {
@@ -179,7 +179,7 @@ describe('F-1002 门禁只严不松', () => {
       mergeInput({ nodes: [projNode(canonicalTemplate(TEAM_ID, TEAM_VERSION, 'active'), 'dev', { config: cfg({ gates: { l2: { rules: [] } } }) })] }),
     );
     const rules = snapshot.stageConfigs['dev']!.gates[0]!.l2?.rules ?? [];
-    expect(rules).toContain('dev-l2-rule');
+    expect(rules).toContain('required-artifact-types:code');
     expect(rules).toContain('base-rule');
   });
 });
@@ -252,7 +252,7 @@ describe('mergeAndLock 前置条件与快照锁定', () => {
     });
     expect(snapshot.nodes.map((n) => n.stageId)).toHaveLength(8);
     const reqGates = snapshot.stageConfigs['req']!.gates[0]!;
-    expect(reqGates.l2?.rules).toEqual(['req-conflict-detect', 'global-l2']);
+    expect(reqGates.l2?.rules).toEqual(['global-l2']); // req 阶段库无 L2（矛盾检测待实现），只剩 global-l2
   });
 
   it('库外 libraryRef 被拒绝（F-1000a：团队只组装不新建）', async () => {
