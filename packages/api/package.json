@@ -34,6 +34,7 @@
     "@dlc/orc-flow": "workspace:^",
     "@dlc/orc-gate": "workspace:^",
     "@dlc/orc-human": "workspace:^",
+    "@dlc/org": "workspace:^",
     "@dlc/tool-client": "workspace:^",
     "fastify": "^5.12.1",
     "pg": "^8.23.0"

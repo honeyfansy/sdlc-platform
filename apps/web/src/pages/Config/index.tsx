@@ -1,5 +1,4 @@
-import { Alert, Card, Empty, List, Typography } from 'antd';
-import { DLC_API_BASE } from '@/utils/request';
+import { Alert, Card, Empty, List } from 'antd';
 
 /**
  * 配置台：流程模板（FlowTemplate，F-1000 数据驱动流程编排）。
@@ -25,9 +24,6 @@ export default function Config() {
         }
         style={{ marginBottom: 16 }}
       />
-      <Typography.Paragraph type="secondary">
-        后端控制面地址：{DLC_API_BASE}（构建期环境变量 DLC_API_BASE 注入）
-      </Typography.Paragraph>
       <Empty
         image={Empty.PRESENTED_IMAGE_SIMPLE}
         description="流程模板配置能力待接入"

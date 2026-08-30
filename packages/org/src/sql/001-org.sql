@@ -1,0 +1,80 @@
+-- 001-org.sql — 组织与需求管理域 5 张表（应用层业务域，DDL 真源）
+--
+-- 用法：
+--   1) 运行时：`ensureOrgSchema(pool)`（src/postgres-org-repository.ts）幂等执行本文件。
+--   2) 运维/迁移：psql "$DATABASE_URL" -f packages/org/src/sql/001-org.sql
+--
+-- 设计语义（Grill Me 收敛）：
+--   - id 一律 text（应用层生成 UUID 字符串，与 flow_template 保持一致，不依赖 pgcrypto）。
+--   - sys_user.dingtalk_union_id 唯一但可空：NULL 之间不冲突（多个本地账号均可为空）。
+--   - team_member 多对多（UNIQUE(team_id,user_id)），借调 = 插入一条记录。
+--   - requirement.project_id 唯一：需求即项目，一个需求跑一条流程。
+--   - requirement.lifecycle = draft/active/done/archived/cancelled；current_stage 表示进行到哪个阶段。
+--   - requirement_stage_assignment：owner_ids/approver_ids 存 jsonb（多人），approver_ids 空数组 = 不审批。
+CREATE TABLE IF NOT EXISTS sys_user (
+  id                text        NOT NULL,
+  dingtalk_union_id text,
+  dingtalk_user_id  text,
+  name              text        NOT NULL,
+  avatar            text,
+  auth_source       text        NOT NULL,
+  status            text        NOT NULL,
+  created_at        timestamptz,
+  updated_at        timestamptz,
+  PRIMARY KEY (id),
+  UNIQUE (dingtalk_union_id)
+);
+
+CREATE TABLE IF NOT EXISTS team (
+  id          text        NOT NULL,
+  code        text        NOT NULL,
+  name        text        NOT NULL,
+  description text,
+  created_at  timestamptz,
+  updated_at  timestamptz,
+  PRIMARY KEY (id),
+  UNIQUE (code)
+);
+
+CREATE TABLE IF NOT EXISTS team_member (
+  id         text        NOT NULL,
+  team_id    text        NOT NULL,
+  user_id    text        NOT NULL,
+  role       text        NOT NULL,
+  created_at timestamptz,
+  PRIMARY KEY (id),
+  UNIQUE (team_id, user_id)
+);
+
+CREATE TABLE IF NOT EXISTS requirement (
+  id                   text        NOT NULL,
+  project_id           text        NOT NULL,
+  title                text        NOT NULL,
+  description          text,
+  team_id              text        NOT NULL,
+  owner_id             text        NOT NULL,
+  priority             text,
+  due_date             text,
+  lifecycle            text        NOT NULL,
+  current_stage        text,
+  template_ref_id      text        NOT NULL,
+  template_ref_version text        NOT NULL,
+  created_by           text,
+  created_at           timestamptz,
+  updated_at           timestamptz,
+  PRIMARY KEY (id),
+  UNIQUE (project_id)
+);
+
+CREATE TABLE IF NOT EXISTS requirement_stage_assignment (
+  id              text        NOT NULL,
+  requirement_id  text        NOT NULL,
+  stage_id        text        NOT NULL,
+  owner_ids       jsonb       NOT NULL,
+  approver_ids    jsonb       NOT NULL,
+  review_required boolean     NOT NULL,
+  created_at      timestamptz,
+  updated_at      timestamptz,
+  PRIMARY KEY (id),
+  UNIQUE (requirement_id, stage_id)
+);

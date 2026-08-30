@@ -40,6 +40,8 @@ import {
   retryStageBodySchema,
   submitDecisionBodySchema,
 } from './schemas.js';
+import type { OrgRepository } from '@dlc/org';
+import { registerOrgRoutes } from './org-routes.js';
 
 /** 路由注入的装配结果（来自 compose.assemble()）。 */
 export interface AppDeps {
@@ -47,6 +49,7 @@ export interface AppDeps {
   artifactStore: ArtifactStore;
   configService: ConfigService;
   observability: Observability;
+  org: OrgRepository;
 }
 
 export interface BuildAppOptions {
@@ -150,6 +153,12 @@ export function buildApp(deps: AppDeps, options: BuildAppOptions = {}): FastifyI
       return deps.artifactStore.resolve(ref);
     },
   );
+
+  // =========================================================================
+  // 组织与需求管理域（认证 / 团队 / 成员 / 需求 / 阶段分配 / 用户）
+  // =========================================================================
+
+  registerOrgRoutes(app, { org: deps.org, flowEngine: deps.flowEngine });
 
   // =========================================================================
   // 统一错误映射（AT-6：业务状态不进这里；这里只处理协议/校验/领域冲突）

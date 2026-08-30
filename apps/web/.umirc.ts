@@ -1,5 +1,9 @@
 import { defineConfig } from '@umijs/max';
 
+// dev server 反向代理目标（@dlc/api）。默认本机 3000；远程部署时可覆盖为
+// 同机 api 地址（api 绑定 0.0.0.0，故同机 localhost 即可，无需公网 IP）。
+const apiTarget = process.env.DLC_API_TARGET || 'http://localhost:3000';
+
 export default defineConfig({
   antd: {},
   access: {},
@@ -9,16 +13,28 @@ export default defineConfig({
   layout: {
     title: 'ai-dlc-l2',
   },
-  // 构建期注入后端控制面地址：process.env.DLC_API_BASE || http://localhost:3000
-  define: {
-    'process.env.DLC_API_BASE': JSON.stringify(
-      process.env.DLC_API_BASE || 'http://localhost:3000',
-    ),
+  // 前端同源相对路径 /api/... → 转发到 @dlc/api（生产由 nginx 承担同一职责）。
+  // 前端代码不再烘焙主机 IP/域名，部署地址变化无需重建前端。
+  proxy: {
+    '/api': {
+      target: apiTarget,
+      changeOrigin: true,
+    },
   },
   routes: [
     {
       path: '/',
-      redirect: '/dashboard',
+      redirect: '/requirements',
+    },
+    {
+      name: '需求列表',
+      path: '/requirements',
+      component: './Requirements',
+    },
+    {
+      name: '团队管理',
+      path: '/teams',
+      component: './Teams',
     },
     {
       name: '看板',
@@ -39,6 +55,11 @@ export default defineConfig({
       name: '配置台',
       path: '/config',
       component: './Config',
+    },
+    {
+      path: '/login',
+      component: './Login',
+      layout: false,
     },
   ],
   npmClient: 'npm',

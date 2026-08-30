@@ -1,0 +1,312 @@
+import { useCallback, useEffect, useMemo, useState } from 'react';
+import {
+  App,
+  Button,
+  Card,
+  Form,
+  Input,
+  Modal,
+  Select,
+  Space,
+  Switch,
+  Table,
+  Tag,
+  Typography,
+} from 'antd';
+import { history } from '@umijs/max';
+import type { ColumnsType } from 'antd/es/table';
+import {
+  createRequirement,
+  getRequirements,
+  getTeamMembers,
+  getTeams,
+  startRequirement,
+  type Requirement,
+  type StageAssignmentInput,
+  type Team,
+  type TeamMember,
+} from '@/services/org';
+import { loadCurrentUser } from '@/utils/auth';
+import { STAGE_IDS, stageLabel } from '@/utils/stages';
+
+const LIFECYCLE_META: Record<string, { label: string; color: string }> = {
+  draft: { label: '新建', color: 'default' },
+  active: { label: '进行中', color: 'processing' },
+  done: { label: '已完成', color: 'success' },
+  archived: { label: '已归档', color: 'default' },
+  cancelled: { label: '已取消', color: 'error' },
+};
+
+function emptyStages(): StageAssignmentInput[] {
+  return STAGE_IDS.map((stageId) => ({ stageId, ownerIds: [], approverIds: [], reviewRequired: false }));
+}
+
+/** 需求列表：创建需求（选模板带出阶段、给每阶段选多人负责人/审批人）、启动、看进度。 */
+export default function Requirements() {
+  const { message } = App.useApp();
+  const currentUser = useMemo(() => loadCurrentUser(), []);
+  const [teams, setTeams] = useState<Team[]>([]);
+  const [teamId, setTeamId] = useState<string>();
+  const [requirements, setRequirements] = useState<Requirement[]>([]);
+  const [members, setMembers] = useState<TeamMember[]>([]);
+  const [loading, setLoading] = useState(false);
+  const [createOpen, setCreateOpen] = useState(false);
+  const [saving, setSaving] = useState(false);
+  const [form] = Form.useForm();
+  const [stageAssignments, setStageAssignments] = useState<StageAssignmentInput[]>(emptyStages());
+
+  useEffect(() => {
+    getTeams()
+      .then((t) => {
+        setTeams(t);
+        if (t.length && !teamId) setTeamId(t[0].id);
+      })
+      .catch(() => message.error('加载团队失败'));
+  }, []);
+
+  const loadRequirements = useCallback(
+    async (tid?: string) => {
+      setLoading(true);
+      try {
+        setRequirements(await getRequirements(tid));
+      } catch {
+        setRequirements([]);
+      } finally {
+        setLoading(false);
+      }
+    },
+    [],
+  );
+
+  const loadMembers = useCallback(async (tid: string) => {
+    try {
+      setMembers(await getTeamMembers(tid));
+    } catch {
+      setMembers([]);
+    }
+  }, []);
+
+  useEffect(() => {
+    if (teamId) {
+      void loadRequirements(teamId);
+      void loadMembers(teamId);
+    }
+  }, [teamId, loadRequirements, loadMembers]);
+
+  const memberOptions = useMemo(
+    () => members.map((m) => ({ label: m.user?.name ?? m.userId, value: m.userId })),
+    [members],
+  );
+
+  const handleOpenCreate = () => {
+    form.resetFields();
+    form.setFieldValue('teamId', teamId);
+    form.setFieldValue('ownerId', currentUser?.id);
+    setStageAssignments(emptyStages());
+    setCreateOpen(true);
+  };
+
+  const handleCreate = async () => {
+    const values = await form.validateFields();
+    const validAssignments = stageAssignments.filter((s) => s.ownerIds.length > 0);
+    if (validAssignments.length === 0) {
+      message.warning('至少给一个阶段设置负责人');
+      return;
+    }
+    setSaving(true);
+    try {
+      await createRequirement({ ...values, stageAssignments: validAssignments });
+      message.success('需求已创建');
+      setCreateOpen(false);
+      void loadRequirements(teamId);
+    } catch (err) {
+      message.error(err instanceof Error ? err.message : String(err));
+    } finally {
+      setSaving(false);
+    }
+  };
+
+  const handleStart = async (req: Requirement) => {
+    try {
+      const result = await startRequirement(req.id);
+      message.success(
+        result.alreadyRunning ? `已在运行（${result.workflowId}）` : `已启动（${result.workflowId}）`,
+      );
+      history.push(`/dashboard?projectId=${encodeURIComponent(req.projectId)}`);
+    } catch (err) {
+      message.error(err instanceof Error ? err.message : String(err));
+    }
+  };
+
+  const columns: ColumnsType<Requirement> = [
+    { title: '标题', dataIndex: 'title', ellipsis: true },
+    {
+      title: '团队',
+      dataIndex: 'teamId',
+      width: 120,
+      render: (id: string) => teams.find((t) => t.id === id)?.name ?? id,
+    },
+    {
+      title: '当前阶段',
+      dataIndex: 'currentStage',
+      width: 110,
+      render: (v?: string) => (v ? stageLabel(v) : '未启动'),
+    },
+    {
+      title: '状态',
+      dataIndex: 'lifecycle',
+      width: 90,
+      render: (v: Requirement['lifecycle']) => {
+        const meta = LIFECYCLE_META[v] ?? { label: v, color: 'default' };
+        return <Tag color={meta.color}>{meta.label}</Tag>;
+      },
+    },
+    { title: '优先级', dataIndex: 'priority', width: 80, render: (v?: string) => v ?? '-' },
+    {
+      title: '操作',
+      key: 'action',
+      width: 150,
+      render: (_, req) => (
+        <Space size={4}>
+          <Button size="small" type="primary" onClick={() => void handleStart(req)}>
+            启动
+          </Button>
+          <Button
+            size="small"
+            onClick={() => history.push(`/dashboard?projectId=${encodeURIComponent(req.projectId)}`)}
+          >
+            看板
+          </Button>
+        </Space>
+      ),
+    },
+  ];
+
+  const stageColumns: ColumnsType<StageAssignmentInput> = [
+    { title: '阶段', dataIndex: 'stageId', width: 110, render: (v: string) => stageLabel(v) },
+    {
+      title: '负责人（必须）',
+      dataIndex: 'ownerIds',
+      render: (_, row, index) => (
+        <Select
+          mode="multiple"
+          style={{ width: '100%' }}
+          placeholder="选负责人"
+          options={memberOptions}
+          value={row.ownerIds}
+          onChange={(v) =>
+            setStageAssignments((prev) => prev.map((s, i) => (i === index ? { ...s, ownerIds: v } : s)))
+          }
+        />
+      ),
+    },
+    {
+      title: '审批人（填了才审批）',
+      dataIndex: 'approverIds',
+      render: (_, row, index) => (
+        <Select
+          mode="multiple"
+          style={{ width: '100%' }}
+          placeholder="选审批人（可空）"
+          allowClear
+          options={memberOptions}
+          value={row.approverIds}
+          onChange={(v) =>
+            setStageAssignments((prev) => prev.map((s, i) => (i === index ? { ...s, approverIds: v } : s)))
+          }
+        />
+      ),
+    },
+    {
+      title: '机器阶段要 review',
+      dataIndex: 'reviewRequired',
+      width: 130,
+      render: (_, row, index) => (
+        <Switch
+          checked={row.reviewRequired}
+          onChange={(v) =>
+            setStageAssignments((prev) => prev.map((s, i) => (i === index ? { ...s, reviewRequired: v } : s)))
+          }
+        />
+      ),
+    },
+  ];
+
+  return (
+    <Card
+      title="需求列表"
+      extra={
+        <Space>
+          <Select
+            style={{ width: 160 }}
+            placeholder="团队"
+            options={teams.map((t) => ({ label: t.name, value: t.id }))}
+            value={teamId}
+            onChange={(v) => setTeamId(v)}
+          />
+          <Button type="primary" onClick={handleOpenCreate}>
+            创建需求
+          </Button>
+        </Space>
+      }
+    >
+      <Typography.Paragraph type="secondary" style={{ marginTop: 0 }}>
+        当前用户：{currentUser?.name ?? '未登录'}（{currentUser ? '本地账号' : '请先登录'}）
+      </Typography.Paragraph>
+      <Table
+        rowKey="id"
+        columns={columns}
+        dataSource={requirements}
+        loading={loading}
+        pagination={false}
+      />
+
+      <Modal
+        title="创建需求"
+        open={createOpen}
+        onOk={() => void handleCreate()}
+        onCancel={() => setCreateOpen(false)}
+        confirmLoading={saving}
+        width={860}
+      >
+        <Form form={form} layout="vertical">
+          <Form.Item name="title" label="标题" rules={[{ required: true, message: '标题必填' }]}>
+            <Input placeholder="需求标题" />
+          </Form.Item>
+          <Form.Item name="description" label="描述">
+            <Input.TextArea rows={2} placeholder="这个需求要做什么" />
+          </Form.Item>
+          <Space size="large" style={{ display: 'flex' }} wrap>
+            <Form.Item name="teamId" label="所属团队" rules={[{ required: true }]}>
+              <Select
+                style={{ width: 200 }}
+                options={teams.map((t) => ({ label: t.name, value: t.id }))}
+                onChange={(v) => void loadMembers(v)}
+              />
+            </Form.Item>
+            <Form.Item name="ownerId" label="需求负责人" rules={[{ required: true }]}>
+              <Select style={{ width: 200 }} options={memberOptions} placeholder="选负责人" />
+            </Form.Item>
+            <Form.Item name="priority" label="优先级">
+              <Select
+                style={{ width: 120 }}
+                allowClear
+                options={['高', '中', '低'].map((p) => ({ label: p, value: p }))}
+              />
+            </Form.Item>
+          </Space>
+        </Form>
+        <Typography.Title level={5} style={{ marginTop: 8 }}>
+          各阶段负责人 / 审批人
+        </Typography.Title>
+        <Table
+          rowKey="stageId"
+          size="small"
+          columns={stageColumns}
+          dataSource={stageAssignments}
+          pagination={false}
+        />
+      </Modal>
+    </Card>
+  );
+}

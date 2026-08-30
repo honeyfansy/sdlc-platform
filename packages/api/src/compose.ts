@@ -58,6 +58,12 @@ import {
 import type { FlowEngineOptions } from '@dlc/orc-flow';
 import { MemoryJsonlSink, ObservabilityImpl } from '@dlc/observability';
 import { SidecarHttpClient } from '@dlc/tool-client';
+import {
+  createInMemoryOrgRepository,
+  ensureOrgSchema,
+  PostgresOrgRepository,
+  type OrgRepository,
+} from '@dlc/org';
 
 /** 确定性成功结果（所有阶段缺省输出；真实边车返回前仅作占位）。 */
 export const MOCK_SUCCESS_RESULT: StageResult = {
@@ -117,6 +123,8 @@ export interface ComposedRuntime {
   configService: ConfigService;
   observability: Observability;
   toolExecutor: ToolExecutor;
+  /** 组织与需求管理域仓储（用户/团队/成员/需求/阶段分配）。 */
+  org: OrgRepository;
 }
 
 /**
@@ -134,7 +142,11 @@ export async function assemble(options: AssembleOptions = {}): Promise<ComposedR
     await ensureArtifactMetaSchema(pool);
     await ensureProjectSnapshotSchema(pool);
     await ensureAuditLogSchema(pool);
+    await ensureOrgSchema(pool);
   }
+
+  // ---- 组织与需求管理域（用户/团队/成员/需求/阶段分配）----
+  const org: OrgRepository = pool ? new PostgresOrgRepository(pool) : createInMemoryOrgRepository();
 
   // ---- 叶子：M-ORC-04 / M-ORC-05 / M-XCUT-01 ----
   const artifactStore = pool
@@ -171,5 +183,5 @@ export async function assemble(options: AssembleOptions = {}): Promise<ComposedR
   };
   const flowEngine = new FlowEngineImpl(flowEngineOptions);
 
-  return { flowEngine, artifactStore, configService, observability, toolExecutor };
+  return { flowEngine, artifactStore, configService, observability, toolExecutor, org };
 }

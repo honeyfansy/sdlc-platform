@@ -3,11 +3,11 @@ import { DEFAULT_API_BASE } from '@/constants';
 
 /**
  * 后端控制面（@dlc/api，Fastify）地址。
- * 优先读环境变量 DLC_API_BASE（构建期注入，见 .umirc.ts define），默认 localhost:3000。
- * 前端直连后端，无 BFF 中间聚合层。
+ * 采用同源相对路径：前端请求走 /api/...，由 dev server proxy（.umirc.ts）或
+ * 生产反向代理（nginx）转发到 @dlc/api，前端不携带任何主机 IP/域名 ——
+ * 这样部署 IP/域名变化时前端无需重建。
  */
-export const DLC_API_BASE: string =
-  process.env.DLC_API_BASE || DEFAULT_API_BASE;
+export const DLC_API_BASE: string = DEFAULT_API_BASE;
 
 /**
  * 直连 @dlc/api 控制面的请求封装。

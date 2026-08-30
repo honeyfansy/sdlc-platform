@@ -2,7 +2,6 @@
 
 import type { RunTimeLayoutConfig } from '@umijs/max';
 import { App as AntdApp } from 'antd';
-import TagSwitcher from '@/components/TagSwitcher';
 
 /**
  * 用 antd <App> 包裹整棵应用树，使 message/modal/notification 走 context
@@ -24,7 +23,5 @@ export const layout: RunTimeLayoutConfig = () => {
     menu: {
       locale: false,
     },
-    // 多环境路由：header 右侧 tag 切换入口
-    rightContentRender: () => <TagSwitcher />,
   };
 };

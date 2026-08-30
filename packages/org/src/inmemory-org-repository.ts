@@ -1,0 +1,144 @@
+/**
+ * @dlc/org — InMemory 仓储（测试/默认实现，重启不持久）。
+ * 与 PostgresOrgRepository 实现同一 OrgRepository 接口（签名零改动）。
+ */
+import type {
+  Requirement,
+  RequirementListFilter,
+  RequirementRepository,
+  OrgRepository,
+  StageAssignment,
+  StageAssignmentRepository,
+  Team,
+  TeamMember,
+  TeamMemberRepository,
+  TeamRepository,
+  User,
+  UserRepository,
+} from './org-repository.js';
+
+class InMemoryUserRepository implements UserRepository {
+  private readonly store = new Map<string, User>();
+
+  async save(user: User): Promise<void> {
+    this.store.set(user.id, { ...user });
+  }
+
+  async get(id: string): Promise<User | undefined> {
+    const u = this.store.get(id);
+    return u === undefined ? undefined : { ...u };
+  }
+
+  async getByUnionId(unionId: string): Promise<User | undefined> {
+    for (const u of this.store.values()) {
+      if (u.dingtalkUnionId === unionId) return { ...u };
+    }
+    return undefined;
+  }
+
+  async list(): Promise<User[]> {
+    return [...this.store.values()].map((u) => ({ ...u }));
+  }
+}
+
+class InMemoryTeamRepository implements TeamRepository {
+  private readonly store = new Map<string, Team>();
+
+  async save(team: Team): Promise<void> {
+    this.store.set(team.id, { ...team });
+  }
+
+  async get(id: string): Promise<Team | undefined> {
+    const t = this.store.get(id);
+    return t === undefined ? undefined : { ...t };
+  }
+
+  async getByCode(code: string): Promise<Team | undefined> {
+    for (const t of this.store.values()) {
+      if (t.code === code) return { ...t };
+    }
+    return undefined;
+  }
+
+  async list(): Promise<Team[]> {
+    return [...this.store.values()].map((t) => ({ ...t }));
+  }
+}
+
+class InMemoryTeamMemberRepository implements TeamMemberRepository {
+  private readonly store = new Map<string, TeamMember>();
+
+  async save(member: TeamMember): Promise<void> {
+    this.store.set(member.id, { ...member });
+  }
+
+  async remove(teamId: string, userId: string): Promise<void> {
+    for (const [id, m] of this.store) {
+      if (m.teamId === teamId && m.userId === userId) this.store.delete(id);
+    }
+  }
+
+  async listByTeam(teamId: string): Promise<TeamMember[]> {
+    return [...this.store.values()].filter((m) => m.teamId === teamId).map((m) => ({ ...m }));
+  }
+
+  async listByUser(userId: string): Promise<TeamMember[]> {
+    return [...this.store.values()].filter((m) => m.userId === userId).map((m) => ({ ...m }));
+  }
+}
+
+class InMemoryRequirementRepository implements RequirementRepository {
+  private readonly store = new Map<string, Requirement>();
+
+  async save(req: Requirement): Promise<void> {
+    this.store.set(req.id, { ...req });
+  }
+
+  async get(id: string): Promise<Requirement | undefined> {
+    const r = this.store.get(id);
+    return r === undefined ? undefined : { ...r };
+  }
+
+  async getByProjectId(projectId: string): Promise<Requirement | undefined> {
+    for (const r of this.store.values()) {
+      if (r.projectId === projectId) return { ...r };
+    }
+    return undefined;
+  }
+
+  async list(filter: RequirementListFilter = {}): Promise<Requirement[]> {
+    let rows = [...this.store.values()];
+    if (filter.teamId !== undefined) rows = rows.filter((r) => r.teamId === filter.teamId);
+    if (filter.lifecycle !== undefined) rows = rows.filter((r) => r.lifecycle === filter.lifecycle);
+    return rows.map((r) => ({ ...r }));
+  }
+}
+
+class InMemoryStageAssignmentRepository implements StageAssignmentRepository {
+  private readonly store = new Map<string, StageAssignment>();
+
+  async save(assignment: StageAssignment): Promise<void> {
+    this.store.set(assignment.id, {
+      ...assignment,
+      ownerIds: [...assignment.ownerIds],
+      approverIds: [...assignment.approverIds],
+    });
+  }
+
+  async listByRequirement(requirementId: string): Promise<StageAssignment[]> {
+    return [...this.store.values()]
+      .filter((a) => a.requirementId === requirementId)
+      .map((a) => ({ ...a, ownerIds: [...a.ownerIds], approverIds: [...a.approverIds] }));
+  }
+}
+
+/** 组装一个全内存 OrgRepository（默认 / 测试用）。 */
+export function createInMemoryOrgRepository(): OrgRepository {
+  return {
+    users: new InMemoryUserRepository(),
+    teams: new InMemoryTeamRepository(),
+    members: new InMemoryTeamMemberRepository(),
+    requirements: new InMemoryRequirementRepository(),
+    stageAssignments: new InMemoryStageAssignmentRepository(),
+  };
+}

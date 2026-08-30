@@ -29,7 +29,6 @@ import {
 } from '@/utils/statusMeta';
 import { getErrorMessage, getHttpStatus } from '@/utils/error';
 import { loadSavedProjectId, saveProjectId } from '@/utils/storage';
-import { DLC_API_BASE } from '@/utils/request';
 
 /**
  * 看板：项目执行总览（契约#6 Dashboard 数据协议）。
@@ -38,7 +37,11 @@ import { DLC_API_BASE } from '@/utils/request';
  */
 export default function Dashboard() {
   const { message } = App.useApp();
-  const [projectId, setProjectId] = useState<string>(() => loadSavedProjectId());
+  const [projectId, setProjectId] = useState<string>(() => {
+    // 从需求列表跳转时带 ?projectId=；否则回退到上次保存的 projectId
+    const q = new URLSearchParams(window.location.search);
+    return q.get('projectId') ?? loadSavedProjectId();
+  });
   const [pipeline, setPipeline] = useState<PipelineJson | null>(null);
   const [running, setRunning] = useState<boolean | null>(null);
   const [loadedFor, setLoadedFor] = useState<string>('');
@@ -147,7 +150,6 @@ export default function Dashboard() {
             </Button>
           </Space>
           <Space wrap size={[8, 8]}>
-            <Typography.Text type="secondary">API 地址：{DLC_API_BASE}</Typography.Text>
             {backendOk === true && <Tag color="success">后端可达</Tag>}
             {backendOk === false && (
               <Tag color="error">后端不可达（请确认 @dlc/api 已启动）</Tag>

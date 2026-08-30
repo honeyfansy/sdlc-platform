@@ -20,7 +20,8 @@
  *   - 2xx 但响应体非法（非 JSON / L1 校验不过）→ 抛 SidecarProtocolError（契约对齐防线）。
  *
  * 可测性：fetchImpl 可注入（单测 mock，不起真实边车）；timeoutMs 走 AbortController
- * 超时（默认 30000ms，timer unref 不阻塞进程退出）。
+ * 超时（默认 600000ms = 10min，可被 env DLC_SIDECAR_TIMEOUT_MS 覆盖；timer unref
+ * 不阻塞进程退出）。OpenHands 单阶段 run 通常远超 30s，故默认值取 10min 而非秒级。
  */
 import { validateStageResult } from '@dlc/contracts';
 import type {
@@ -62,18 +63,29 @@ export class SidecarProtocolError extends Error {
 export interface SidecarClientOptions {
   /** fetch 实现注入（默认 Node 24 全局 fetch；单测 mock 用）。 */
   fetchImpl?: typeof fetch;
-  /** 单次请求超时 ms（默认 30000；0/负值 = 立即超时，由调用方自担）。 */
+  /** 单次请求超时 ms（默认 600000；0/负值 = 立即超时，由调用方自担）。 */
   timeoutMs?: number;
 }
 
 const DEFAULT_BASE_URL = 'http://localhost:8000';
-const DEFAULT_TIMEOUT_MS = 30_000;
+/** 单次边车请求超时（10min）：OpenHands 完整阶段 run 远超 30s，短超时会误杀长任务。 */
+const DEFAULT_TIMEOUT_MS = 600_000;
+const TIMEOUT_ENV = 'DLC_SIDECAR_TIMEOUT_MS';
 const BODY_SUMMARY_MAX = 500;
 const STAGE_RESULT_STATUSES = ['SUCCESS', 'FAILED', 'GATE_BLOCKED', 'NEEDS_REVIEW'] as const;
 
 /** baseUrl 尾部斜杠归一（'http://h:8000/' → 'http://h:8000'，避免双斜杠路径）。 */
 function normalizeBaseUrl(baseUrl: string): string {
   return baseUrl.replace(/\/+$/, '');
+}
+
+/** 从 env DLC_SIDECAR_TIMEOUT_MS 读超时（ms）；非法/缺省回退 DEFAULT_TIMEOUT_MS。 */
+function readTimeoutEnv(): number {
+  const raw = process.env[TIMEOUT_ENV];
+  if (raw === undefined || raw.trim() === '') return DEFAULT_TIMEOUT_MS;
+  const parsed = Number(raw);
+  if (!Number.isFinite(parsed) || parsed <= 0) return DEFAULT_TIMEOUT_MS;
+  return parsed;
 }
 
 /** 非 2xx 时读取响应体摘要（截断；空体给占位说明）。 */
@@ -142,7 +154,8 @@ function parseStageResult(data: unknown): StageResult {
  * 真实边车执行体（M-TOOL-01 接缝实现）。
  *
  * 构造：baseUrl 缺省从 env DLC_SIDECAR_BASE 读，再缺省 http://localhost:8000；
- *       opts.fetchImpl 缺省 Node 全局 fetch；opts.timeoutMs 缺省 30000。
+ *       opts.fetchImpl 缺省 Node 全局 fetch；opts.timeoutMs 缺省 600000（可被
+ *       env DLC_SIDECAR_TIMEOUT_MS 覆盖，显式 opts.timeoutMs 优先）。
  */
 export class SidecarHttpClient implements ToolExecutor {
   private readonly baseUrl: string;
@@ -152,7 +165,7 @@ export class SidecarHttpClient implements ToolExecutor {
   constructor(baseUrl?: string, opts: SidecarClientOptions = {}) {
     this.baseUrl = normalizeBaseUrl(baseUrl ?? process.env.DLC_SIDECAR_BASE ?? DEFAULT_BASE_URL);
     this.fetchImpl = opts.fetchImpl ?? fetch;
-    this.timeoutMs = opts.timeoutMs ?? DEFAULT_TIMEOUT_MS;
+    this.timeoutMs = opts.timeoutMs ?? readTimeoutEnv();
   }
 
   /** 执行一个阶段 = 一次边车 Conversation run（POST /v1/stages/run）。 */
