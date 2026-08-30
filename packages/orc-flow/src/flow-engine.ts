@@ -72,6 +72,12 @@ export interface FlowEngineOptions {
   /** 可注入时钟（测试确定性；默认 ISO now）。 */
   now?: () => string;
   /**
+   * 单阶段回退次数上限（防死循环，对应 LangGraph recursion_limit / ChatDev max_iterations /
+   * Temporal maximumAttempts）。同一阶段因 rejectToStepKey 回退重跑超过该次数即挂起
+   * 提请人工（抛 StateGuardError），不再自动回退。默认 3。
+   */
+  maxRollbacks?: number;
+  /**
    * 可选：pipeline 状态快照持久化（读模型外置第三步，project_snapshot）。
    * 缺省 undefined = 不持久化（向后兼容，现有用例零改动）。注入后每次状态变更
    * 都外置最新 PipelineJson 快照（投影，非执行源；断点续跑仍归 Temporal）。
@@ -98,6 +104,8 @@ export interface WorkflowRuntime {
   pausedStages: Set<string>;
   /** 已处理命令 requestId（AT-5 幂等）。 */
   processedRequests: Set<string>;
+  /** 回退目标阶段 → 已回退次数（rejectToStepKey 防死循环阈值）。 */
+  rollbackCounts: Map<string, number>;
   startedAt: string;
 }
 
@@ -117,6 +125,7 @@ export class FlowEngineImpl implements FlowEngine {
   private readonly now: () => string;
   private readonly pipelineStateStore: PipelineStateStore | undefined;
   private readonly auditRepository: AuditRepository | undefined;
+  private readonly maxRollbacks: number;
 
   constructor(options: FlowEngineOptions) {
     this.namespace = options.namespace ?? DEFAULT_NAMESPACE;
@@ -130,6 +139,7 @@ export class FlowEngineImpl implements FlowEngine {
     this.now = options.now ?? (() => new Date().toISOString());
     this.pipelineStateStore = options.pipelineStateStore;
     this.auditRepository = options.auditRepository;
+    this.maxRollbacks = options.maxRollbacks ?? 3;
   }
 
   // =========================================================================
@@ -175,6 +185,7 @@ export class FlowEngineImpl implements FlowEngine {
       stages,
       pausedStages: new Set(),
       processedRequests: new Set(),
+      rollbackCounts: new Map(),
       startedAt: now,
     };
     this.workflows.set(workflowId, runtime);
@@ -381,6 +392,16 @@ export class FlowEngineImpl implements FlowEngine {
         `非法回退目标: ${targetStageId}（必须在 ${fromStageId} 之前或相同）`,
       );
     }
+
+    // 回退次数阈值（防死循环）：同一目标阶段回退重跑超过 maxRollbacks 即挂起提请人工。
+    const count = (runtime.rollbackCounts.get(targetStageId) ?? 0) + 1;
+    runtime.rollbackCounts.set(targetStageId, count);
+    if (count > this.maxRollbacks) {
+      throw new StateGuardError(
+        `阶段 ${targetStageId} 回退次数已达上限 ${this.maxRollbacks}，请人工介入（疑似死循环）`,
+      );
+    }
+
     const now = this.now();
     for (let i = targetIdx; i <= fromIdx; i += 1) {
       const stageId = ordered[i];
@@ -394,7 +415,7 @@ export class FlowEngineImpl implements FlowEngine {
       action: 'rollback',
       actor: 'system',
       stageId: fromStageId,
-      reason: `回退到 ${targetStageId}${reason ? `: ${reason}` : ''}`,
+      reason: `回退到 ${targetStageId}（第 ${count} 次）${reason ? `: ${reason}` : ''}`,
     });
   }
 

@@ -315,6 +315,8 @@ export interface Harness {
 export function createHarness(opts?: {
   namespace?: string;
   resolveTemplate?: (projectId: string) => Promise<FlowTemplate>;
+  /** 单阶段回退次数上限（默认 3，测防死循环阈值用）。 */
+  maxRollbacks?: number;
   /** 可选：注入状态快照存储（读模型外置验证用）。 */
   pipelineStateStore?: PipelineStateStore;
   /** 可选：注入审计日志仓储（审计链落库验证用）。 */
@@ -334,6 +336,7 @@ export function createHarness(opts?: {
   const engine = new FlowEngineImpl({
     namespace: opts?.namespace,
     resolveTemplate: opts?.resolveTemplate,
+    maxRollbacks: opts?.maxRollbacks,
     pipelineStateStore: opts?.pipelineStateStore,
     auditRepository: opts?.auditRepository,
     gateChain: gate,

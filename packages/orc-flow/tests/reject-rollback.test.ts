@@ -58,4 +58,34 @@ describe('rejectToStepKey 回退阶段点', () => {
     expect(pipeline.stages['dev']?.status).toBe('failed');
     expect(pipeline.stages['dev']?.failure?.code).toBe('DEV_RERUN_FAILED');
   });
+
+  it('回退次数超阈值（maxRollbacks）→ 抛 StateGuardError 提请人工，防死循环', async () => {
+    const h = createHarness({ resolveTemplate: async () => ROLLBACK_TEMPLATE, maxRollbacks: 1 });
+    h.config.templates.set('dlc/rollback@v1.0.0', ROLLBACK_TEMPLATE);
+    h.tool.results.set('prepare', successResult('prepare'));
+    h.tool.results.set('dev', successResult('dev'));
+    h.tool.results.set('test', needsReviewResult('test'));
+
+    await h.engine.start({ projectId: PROJECT });
+    expect(h.engine.getPipeline(PROJECT).stages['test']?.status).toBe('needs-review');
+
+    // 第 1 次回退：成功（回退 dev，dev 重跑 done，test 再 needs-review）
+    await h.engine.submitDecision({
+      requestId: 'a'.repeat(32),
+      projectId: PROJECT,
+      stageId: 'test',
+      decision: { decision: 'request-changes', reviewer: 'qa', comment: '回开发', timestamp: '2026-01-01T00:00:00.000Z' },
+    });
+    expect(h.engine.getPipeline(PROJECT).stages['test']?.status).toBe('needs-review');
+
+    // 第 2 次回退：超 maxRollbacks=1 → 抛 StateGuardError
+    await expect(
+      h.engine.submitDecision({
+        requestId: 'b'.repeat(32),
+        projectId: PROJECT,
+        stageId: 'test',
+        decision: { decision: 'request-changes', reviewer: 'qa', comment: '又回开发', timestamp: '2026-01-01T00:00:00.000Z' },
+      }),
+    ).rejects.toThrow(/回退次数已达上限/);
+  });
 });
