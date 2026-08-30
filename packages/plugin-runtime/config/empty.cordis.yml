@@ -1,0 +1,6 @@
+# plugin-runtime 空 profile 根 —— 一个空条目列表。
+#
+# 组合树由 patch 层叠而成：boot/dump 时在空根之上按序应用
+# config/demo.cordis.patch.yml 及任意 --patch overlay。
+# 需要编辑组合，请改 patch 文件，不要改这个根文件（对应 DSH profile 的 cordis.yml）。
+[]

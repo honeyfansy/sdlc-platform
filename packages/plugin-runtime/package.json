@@ -1,0 +1,46 @@
+{
+  "name": "@dlc/plugin-runtime",
+  "version": "0.1.0",
+  "private": true,
+  "description": "Cordis 式插件化运行时地基：boot / dump-config / seam 三件套示例 + vendor 依赖（不依赖 registry 的本地 vendor 方式）",
+  "type": "module",
+  "main": "./dist/index.js",
+  "types": "./dist/index.d.ts",
+  "exports": {
+    ".": {
+      "types": "./dist/index.d.ts",
+      "import": "./dist/index.js"
+    },
+    "./package.json": "./package.json"
+  },
+  "files": [
+    "dist"
+  ],
+  "engines": {
+    "node": ">=24.0.0"
+  },
+  "scripts": {
+    "build": "tsc -p tsconfig.json",
+    "lint": "eslint \"src/**/*.ts\"",
+    "test": "vitest run --passWithNoTests",
+    "clean": "rm -rf dist",
+    "demo:dump": "tsx src/cli.ts --dump-config",
+    "demo:boot": "tsx src/cli.ts --boot"
+  },
+  "dependencies": {
+    "@deepseek-ai/cordis": "file:./vendor/@deepseek-ai/cordis",
+    "@deepseek-ai/cordis-plugin-group": "file:./vendor/@deepseek-ai/cordis-plugin-group",
+    "@deepseek-ai/cordis-plugin-include": "file:./vendor/@deepseek-ai/cordis-plugin-include",
+    "@deepseek-ai/cordis-plugin-loader": "file:./vendor/@deepseek-ai/cordis-plugin-loader",
+    "@deepseek-ai/cosmokit": "file:./vendor/@deepseek-ai/cosmokit",
+    "@standard-schema/spec": "file:./vendor/@standard-schema/spec",
+    "js-yaml": "^4.1.0"
+  },
+  "devDependencies": {
+    "@types/js-yaml": "^4.0.9",
+    "@types/node": "^24.13.3",
+    "tsx": "^4.19.0",
+    "typescript": "^5.9.3",
+    "vitest": "^4.1.11"
+  }
+}
