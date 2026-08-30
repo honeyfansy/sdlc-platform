@@ -22,16 +22,14 @@ conversationId 以 `StageRunResponse(StageResult)` 超集字段返回（编排�
 ### 执行器抽象（app/executor.py）
 
 - `StageExecutor(ABC).execute(context, config, conversation_id) -> StageResult` —— 构造器注入点。
-- `MockExecutor` —— **确定性产出**：sha256(规范序列化输入) 推导 artifacts/metrics/generated_at，
-  同请求两次响应体完全一致；默认 SUCCESS。测试接缝 `DLC_MOCK_RESULT_STATUS`
-  （SUCCESS/FAILED/GATE_BLOCKED/NEEDS_REVIEW）供集成验证四值业务状态。
-- `OpenHandsExecutor` —— **主执行体**（`app/openhands_executor.py`）：经 Agent Server REST API 驱动
-  OpenHands agent（沙箱 + FileEditorTool/TerminalTool 多步工具 + 事件流 + hooks 门禁），
-  真实读写文件。`DLC_EXECUTOR=openhands` 启用（详见第 7 节）。
-- `LlmExecutor` —— **fallback 执行体**（`app/llm_executor.py`）：轻量文本生成（不起沙箱，快且省），
-  调 LLM 生成阶段产物并落盘。`DLC_EXECUTOR=llm` 启用（详见第 6 节）。
-- `get_executor()` 工厂：`DLC_EXECUTOR=mock|llm|openhands`（默认 mock，每次调用读环境变量；
-  `get_executor(name)` 可显式覆盖）。
+- `MockExecutor` —— **确定性产出**（无外部依赖），测试/CI 用：sha256(规范序列化输入) 推导
+  artifacts/metrics/generated_at，同请求两次响应完全一致；默认 SUCCESS。
+  测试接缝 `DLC_MOCK_RESULT_STATUS`（SUCCESS/FAILED/GATE_BLOCKED/NEEDS_REVIEW）供集成验证四值业务状态。
+- `OpenHandsExecutor` —— **主执行体**（`app/openhands_executor.py`）：经 Agent Server REST 驱动
+  OpenHands agent（沙箱 + 多步工具 + 事件流 + hooks 门禁 + 动作级确认），真实读写文件。
+  `DLC_EXECUTOR=openhands` 启用（详见第 6 节）。
+- `get_executor()` 工厂：`DLC_EXECUTOR=mock|openhands`（默认 mock，每次调用读环境变量；
+  `get_executor(name)` 可显式覆盖；`openhands` 分支延迟 import 避免循环引用）。
 
 ## 2. 架构红线遵守
 
@@ -46,7 +44,7 @@ conversationId 以 `StageRunResponse(StageResult)` 超集字段返回（编排�
   HTTP 侧包装模型为本包自有（conversationId 是任务明确允许的自定义字段）。
 - **字段以 generated.py 为准**：未凭空造契约字段；请求/响应的业务字段全部来自生成的 pydantic 模型。
 
-## 3. 测试（`python -m pytest -q`，49 passed）
+## 3. 测试（`python -m pytest -q`，25 passed）
 
 `tests/test_api.py` 覆盖：
 1. `/v1/stages/run` 合法请求 → 200 + `status=SUCCESS` + **同 projectId/stageId 两次调用 conversationId 相同**、
@@ -56,34 +54,20 @@ conversationId 以 `StageRunResponse(StageResult)` 超集字段返回（编排�
 4. AT-6：`FAILED/GATE_BLOCKED/NEEDS_REVIEW` 三态（+SUCCESS）→ 一律 HTTP 200；GATE_BLOCKED 携带 gateReport 且无 failure。
 5. `/v1/health`：DLC_MODEL_TEMPLATE 设置 → 断言值；缺失 → ok=true 且 modelTemplate=null。
 6. `/v1/stages/{id}/confirm`：带/不带请求体 → ack JSON（acknowledged/stageId/policy/timestamp）。
-7. 执行器单测：工厂默认 Mock；DLC_EXECUTOR=openhands → OpenHandsExecutor 桩；桩调用抛 NotImplementedError；
-   conversation_id 确定性单测。
+7. 执行器单测：工厂默认 Mock；DLC_EXECUTOR=openhands → OpenHandsExecutor；conversation_id 确定性单测。
 
-`tests/test_llm_executor.py`（29 个，注入 mock httpx 客户端，不起真实 LLM、不读真实 token）覆盖：
-1. 提示词构造：各 stageId 阶段任务 / 上游产物列表（stage@version）/ goalRef / 项目 / 无上游与无 goal 兜底。
-2. LLM 成功 → 产物落盘 + ArtifactRef 字段（artifactId=llm-{stage}-{sha256[:12]}、uri、checksum=sha256(content)、
-   type 映射 dev/test/cicd→code 其余→doc、tokens、metaHeader.based_on）。
-3. 错误折叠 → FAILED（LLM_CALL_FAILED/retryable）：非 2xx（502）、网络错误（ConnectError）、超时
-   （TimeoutException）、响应不可解析、空 content（不落盘）、api_key 缺失（不发请求）。
-4. 工厂选择 `get_executor("llm")` / `DLC_EXECUTOR=llm`；env 配置兜底（DLC_LLM_* / DLC_ARTIFACT_DIR）与缺省值。
-
-真实 pytest 输出（节选）：
-
-```
-$ ./.venv/bin/python -m pytest -q
-....................                                                     [100%]
-=============================== warnings summary ===============================
-... StarletteDeprecationWarning: Using `httpx` with `starlette.testclient` is deprecated ...
-```
-
-（唯一 warning 来自 starlette 对 httpx 的弃用提示，不影响功能。）
+`tests/test_openhands_executor.py`（6 个，注入 mock httpx 客户端，不起真实 Agent Server/LLM）覆盖：
+1. 工厂选择 `get_executor("openhands")` 返回真实实现。
+2. 成功路径：创建 conversation + run + 轮询 finished → 收产物（ArtifactRef 字段：checksum/type 映射/producedBy）。
+3. 产物过滤：跳过 `.git`、`__pycache__`、`.pyc`、隐藏文件。
+4. 失败折叠 → FAILED：llm_api_key 缺失（不发请求）、agent error、创建 conversation 非 2xx。
 
 ## 4. 冒烟验证（uvicorn）
 
 `python -m uvicorn app.main:app --host 127.0.0.1 --port 8000` 可启动；curl 验证：
 
-- `GET /v1/health` → `{"ok":true,"modelTemplate":"deepseek-v4-flash"|null,"version":"0.1.0"}` HTTP 200
-- `POST /v1/stages/run`（合法体）→ `{"status":"SUCCESS",...,"conversationId":"44be4701-..."}` HTTP 200
+- `GET /v1/health` → `{"ok":true,"modelTemplate":"..."|null,"version":"0.1.0"}` HTTP 200
+- `POST /v1/stages/run`（合法体）→ `{"status":"SUCCESS",...,"conversationId":"..."}` HTTP 200
 - `DLC_MOCK_RESULT_STATUS=GATE_BLOCKED` 启动 → 同请求 `{"status":"GATE_BLOCKED","gateReport":{...,"decision":"block"},...}` HTTP 200
 - 缺 projectId → HTTP 422 `{"detail":[{"type":"missing","loc":["body","context","projectId"],...}]}`
 - `POST /v1/stages/req/confirm` → `{"acknowledged":true,"stageId":"req","policy":"mvp-stub",...}` HTTP 200
@@ -96,107 +80,76 @@ packages/sidecar/
 │   ├── __init__.py        # 包说明 + __version__=0.1.0
 │   ├── _contracts.py      # 冻结契约只读接入（sys.path 引用 generated.py）
 │   ├── conversation.py    # uuid5 确定性 conversation_id
-│   ├── executor.py        # StageExecutor + MockExecutor + LlmExecutor 工厂分支 + OpenHandsExecutor 桩
-│   ├── llm_executor.py    # LlmExecutor：真实 AI 执行体（LLM 生成产物 + 落盘 + 错误折叠）
+│   ├── executor.py        # StageExecutor + MockExecutor + OpenHandsExecutor 工厂分支
+│   ├── openhands_executor.py  # OpenHandsExecutor：Agent Server REST 驱动（沙箱 + 多步工具 + 产物收集）
 │   └── main.py            # FastAPI 3 路由 + 请求/响应模型
 ├── tests/
-│   ├── test_api.py        # 20 个 HTTP 契约测试
-│   └── test_llm_executor.py  # 29 个 LlmExecutor 单元测试（mock client）
+│   ├── test_api.py        # HTTP 契约 + 执行器工厂测试
+│   └── test_openhands_executor.py  # OpenHandsExecutor 单元测试（mock client）
 ├── pytest.ini             # pythonpath=. testpaths=tests
 ├── requirements.txt       # fastapi/uvicorn/pydantic/httpx/pytest 精确锁定
 ├── .gitignore
 └── REPORT.md
 ```
 
-## 6. LlmExecutor —— 真实 AI 执行体（LLM 生成阶段产物）
+## 6. OpenHandsExecutor —— 主执行体（Agent Server REST 驱动）
 
-`app/llm_executor.py`：替换 MockExecutor 的确定性假产物，用真实 LLM 生成阶段产物并落盘。
+`app/openhands_executor.py`：经 Agent Server REST API 驱动 OpenHands agent 真实完成阶段任务。
+**完全基于 OpenHands 体系**（2026-08-30 定案），无平行"轻量文本生成"执行体——沙箱隔离、
+多步工具调用、事件流、hooks 门禁、动作级确认是 Level 2 的骨架，不做功能残缺的降级副本。
 
-### 设计
+### 架构（方案 B：Agent Server REST）
 
-- 构造 `(base_url=None, api_key=None, model=None, artifact_dir=None, timeout=60.0, client=None)`，
-  env 兜底：`DLC_LLM_BASE_URL`（默认 http://127.0.0.1:8787）/ `DLC_LLM_API_KEY`（真实部署必填）/
-  `DLC_LLM_MODEL`（默认 deepseek-v4-flash#oai）/ `DLC_ARTIFACT_DIR`（默认 artifacts）。
-- **同步** `httpx.Client` POST `{base_url}/v1/chat/completions`（OpenAI 兼容；路由同步 def 放线程池，阻塞安全）。
-  每请求自建 client 用毕即关（不持有跨请求连接状态，AT-4）；`client` 参数为测试注入点
-  （mock 客户端，不起真实 LLM、不读真实 token）。
-- `get_executor()` 新增 `DLC_EXECUTOR=llm` 分支（对 `llm_executor` 延迟 import 避免循环引用），
-  并支持 `get_executor("llm")` 显式覆盖（测试接缝）。StageExecutor 接口签名零改动。
+- Agent Server 独立容器（Docker `agent-canvas --backend-only`，自带 Python 3.12 + 沙箱）。
+- 边车（本进程）用同步 `httpx.Client` 调其 REST API，**不 import openhands.sdk**（边车保持 Python 3.10）。
+- LLM 走 LiteLLM 抽象：`openai/deepseek-v4-pro#oai` + `base_url` 指向 8787 网关 OpenAI 兼容端点。
+- REST 流程：`POST /api/conversations`（workspace + agent{llm,tools} + initial_message + conversation_id）
+  → `POST /api/conversations/{id}/run` → 轮询 `execution_status` → 收产物文件。
 
-### 提示词模板（MVP 简单模板，`_build_prompt`）
+### 配置（构造参数优先，其次 env）
 
-按 stageId 映射一句中文阶段任务（prepare→准备/charter、req→需求文档+验收标准、arch→架构设计/ADR、
-test-prep→测试策略、test-case→测试用例、dev→代码、test→测试结果、cicd→CI/CD、doc→文档），
-附 projectId / goalRef / 上游产物列表（`stage@version`，如 `req@v1、arch@v1`）：
+| env | 默认 | 说明 |
+|---|---|---|
+| `DLC_OPENHANDS_BASE` | http://localhost:8080 | Agent Server REST 地址 |
+| `DLC_OPENHANDS_API_KEY` | dlc-dev-key | 会话密钥（`X-Session-API-Key` 头；Agent Server 侧 `OH_SESSION_API_KEYS_0`） |
+| `DLC_OPENHANDS_WORKSPACE` | openhands-workspace | 宿主 workspace 根（挂载到 Agent Server 容器 /workspace） |
+| `DLC_OPENHANDS_LLM_BASE_URL` | http://host.docker.internal:8787/v1 | 容器内访问宿主 LLM 网关 |
+| `DLC_LLM_MODEL` | deepseek-v4-pro#oai | pro tool calling 正常；flash 会幻觉不调工具 |
+| `DLC_LLM_API_KEY` | 必填 | LLM token（仅 env/构造参数读取，绝不落代码/日志） |
 
-```
-【阶段任务】{阶段任务}
-【项目】{projectId}
-【目标引用（goalRef）】{goalRef}
-【上游产物】{stage@version 列表}
-【输出要求】只输出 Markdown 产物正文；不要 ``` 围栏包裹整篇；不要输出思考/推理过程；
-            简明扼要，正文控制在 300 字以内。
-```
+### 工具（Agent Server 注册名）
 
-> 实测约束：网关对 completion 有 2048 token 硬顶（max_tokens 再大也被截断），推理型模型易把预算
-> 全部耗尽在思维链上导致 content 为空。"正文控制在 300 字以内"让模型在预算内完成推理并产出正文
-> （见真实联调）。
+`file_editor` + `terminal`（**注册名小写**，不是类名 FileEditorTool/TerminalTool——后者报
+"ToolDefinition is not registered"）。agent 在 workspace 里真实创建/编辑文件、跑 bash 验证。
 
-### 产物落盘
+### 产物收集
 
-- `content` → `{artifact_dir}/{projectId}/{stageId}/{artifactId}.md`（utf-8，幂等 mkdir，无锁 AT-4）。
-- ArtifactRef：`artifactId=llm-{stageId}-{sha256[:12]}`；`type` 映射 dev/test/cicd→code 其余→doc；
-  `uri=artifacts/{projectId}/{stageId}/{artifactId}.md`（相对路径）；`checksum=sha256(content)`；
-  `producedBy=sidecar:llm-executor`；metaHeader（type/stage/generated_at=now UTC/contractVersion=0.1.0/
-  based_on={projectId, goalRef, conversationId}）。
-- `metrics`：tokens=usage.total_tokens、durationMs=真实耗时、retries=0。
+收 workspace 里 agent 产出的文件，过滤 `.git`/`__pycache__`/`.pyc`/隐藏文件，每个文件 →
+ArtifactRef（artifactId=openhands-{stage}-{sha256[:12]}、checksum=sha256(content)、
+type 映射 dev/test/cicd→code 其余→doc、producedBy=sidecar:openhands-executor）。
 
-### 错误语义（不抛异常穿透路由，AT-6：业务状态一律由路由映射 200）
+### 错误语义（不抛异常穿透路由）
 
-一律 `StageResult(status=FAILED, artifacts=[], failure=Failure(code='LLM_CALL_FAILED', reason=<摘要>, retryable=True))`：
+一律 `StageResult(status=FAILED, artifacts=[], failure=Failure(code='OPENHANDS_FAILED', retryable=True))`：
+Agent Server 非 2xx / agent 未完成（error/超时）/ llm_api_key 缺失。
 
-| 场景 | reason 摘要 |
-|---|---|
-| LLM 非 2xx | `LLM 网关返回 HTTP {code}: {截断响应体}`（不带 Authorization 头） |
-| 网络错误 | `LLM 网络错误：{异常类名}` |
-| 超时 | `LLM 调用超时（timeout=60.0s）` |
-| 响应不可解析 | `LLM 调用失败：{异常类名}: ...`（防御折叠） |
-| 空 content | `LLM 返回空产物（推理可能超出 max_tokens 预算）`（不落盘） |
-| api_key 未配置 | `DLC_LLM_API_KEY 未配置，无法调用 LLM...`（不发请求） |
+### 真实联调结果（2026-08-30）
 
-### 真实联调结果（smoke，2025-08-29）
-
-`DLC_EXECUTOR=llm DLC_LLM_API_KEY=<settings.json env.ANTHROPIC_AUTH_TOKEN，本报告省略为 <REDACTED>>`
-启动 uvicorn，`POST /v1/stages/run`（dev 阶段，上游 req@v1、arch@v1）：
-
-- 响应 `status=SUCCESS`，`metrics={tokens: 875, durationMs: 6754, retries: 0}`；
-- 产物 `llm-dev-abe40b9d0923`（type=code, uri=artifacts/smoke-proj/dev/...）落盘，
-  `sha256(content) == checksum` 成立；
-- 正文为真实 Java 实现（SmokeController/SmokeService 分层 + 健康检查），质量达 MVP 预期。
-
-联调中发现并修复：初始 max_tokens=2048 下模型把预算耗尽在推理（reasoning_tokens=2048，content 空串，
-checksum 为 sha256("")）；提示词加入"简明扼要 300 字内"约束后产出正文；并新增**空 content → FAILED 守卫**
-（不落盘空产物）。
-
-### 遗留 TODO
-
-1. **内容注入/质量优化**：当前仅把 LLM 正文当产物，不做契约字段注入、不校验产物质量；MVP 按任务约定不追求质量。
-2. **提示词版本化（F-1003）**：`_STAGE_TASKS`/模板硬编码在代码里，应引入提示词版本化（对齐 templateRef/promptRef）。
-3. ~~OpenHands 完整接入~~：**已完成（2026-08-30）**——经 Agent Server REST 驱动（方案 B），见第 7 节。
-4. **max_tokens 自适应**：网关 2048 completion 硬顶下长任务仍可能空产物（已折叠 FAILED）；后续可按模型
-   路由/任务类型自适应提示词长度或请求参数；若网关放开上限可移除"300 字内"约束换取更完整产物。
-5. **token 治理**：`DLC_LLM_API_KEY` 为明文 env；生产建议接密钥管理（编排层注入），本包只从 env/构造参数读取。
+`DLC_EXECUTOR=openhands` 启动 uvicorn，`POST /v1/stages/run`（dev 阶段）：
+- `status=SUCCESS`，metrics durationMs≈198s（agent 真实执行约 3.3 分钟）；
+- 产物 = 完整 Python 项目（`app/main.py`/`models.py`/`store.py` + `tests/test_api.py` + `requirements.txt`/`README`），
+  全部落盘且 sha256 校验成立。
+- PoC 验证：flash 模型（`deepseek-v4-flash#oai`）会"声称完成但未调工具"（幻觉），pro 模型真实调
+  file_editor 写文件——故默认 pro。
 
 ## 7. Issues / 遗留
 
-- **无阻塞 issue**。以下为集成阶段注意事项：
-  1. `OpenHandsExecutor` 已接 Agent Server REST（2026-08-30，方案 B）：真实沙箱 + 多步工具调用；
-     默认模型 `deepseek-v4-pro#oai`（flash 会幻觉不调工具）；会话续跑锚点 = conversation_id。
-  2. `/v1/stages/{id}/confirm` 为 MVP 桩：ConfirmationPolicy 的二次确认规则、幂等记录（AT-5 requestId）
-     由编排层/集成阶段补全；当前仅 ack。
-  3. `DLC_MOCK_RESULT_STATUS` / `DLC_EXECUTOR` 为测试接缝环境变量，生产部署默认 mock 执行器；
-     集成阶段切 OpenHands 后建议移除或收窄。
-  4. 依赖版本按本地 `.venv` 锁定（pydantic 2.13.5 等）；若 contracts 生成链更新 generated.py，
-     本包无需改动（只读引用），仅需 `pip install -r requirements.txt` 对齐 pydantic 版本。
-  5. 合同命名建议：`conversationId` 若需与 TS `ToolExecutor` 客户端（contracts-internal seams）严格对齐，
-     可在集成阶段确认客户端侧解析字段（当前为 StageResult 超集，多余字段被 TS 忽略，兼容）。
+1. `/v1/stages/{id}/confirm` 为 MVP 桩：ConfirmationPolicy 的二次确认规则、幂等记录（AT-5 requestId）
+   由编排层/集成阶段补全；当前仅 ack（OpenHands 侧有 `/events/respond_to_confirmation` 端点可接）。
+2. `DLC_MOCK_RESULT_STATUS` 为测试接缝环境变量；生产部署默认 `DLC_EXECUTOR=openhands`。
+3. 依赖版本按本地 `.venv` 锁定（pydantic 2.13.5 等）；若 contracts 生成链更新 generated.py，
+   本包无需改动（只读引用），仅需 `pip install -r requirements.txt` 对齐 pydantic 版本。
+4. 合同命名建议：`conversationId` 若需与 TS `ToolExecutor` 客户端（contracts-internal seams）严格对齐，
+   可在集成阶段确认客户端侧解析字段（当前为 StageResult 超集，多余字段被 TS 忽略，兼容）。
+5. OpenHands 可靠性：Agent Server 锁定镜像版本（不用 latest）+ 阶段 FAILED 重试 + 人工介入 + 健康检查
+   （详见部署文档 §OpenHands 可靠性）。

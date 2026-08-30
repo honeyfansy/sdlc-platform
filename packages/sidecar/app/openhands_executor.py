@@ -59,7 +59,7 @@ _DEFAULT_WORKSPACE = "openhands-workspace"
 _POLL_INTERVAL_S = 3
 _MAX_WAIT_S = 600
 
-# stageId → 一句中文阶段任务（给 agent 的指令，与 LlmExecutor 的 _STAGE_TASKS 一致）。
+# stageId → 一句中文阶段任务（给 agent 的指令）。
 _STAGE_TASKS = {
     "prepare": "准备/范围界定：起草项目 Backlog、假设清单与风险登记。",
     "req": "需求分析：将业务简报转化为结构化需求文档，并给出可验证的验收标准。",
