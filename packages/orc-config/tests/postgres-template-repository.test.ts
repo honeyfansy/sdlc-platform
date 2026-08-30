@@ -15,7 +15,7 @@ import {
 } from '../src/postgres-template-repository.js';
 
 const TEST_DATABASE_URL =
-  process.env.TEST_DATABASE_URL ?? 'postgresql://dlc:dlc-dev-password@127.0.0.1:5432/dlc';
+  process.env.TEST_DATABASE_URL ?? 'postgresql://dlc:dlc-dev-password@127.0.0.1:5432/dlc_test';
 
 let pool: pg.Pool;
 
