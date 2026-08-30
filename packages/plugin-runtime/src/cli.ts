@@ -78,13 +78,20 @@ async function main(): Promise<void> {
       const state = entry.fiber?.state
       console.log(`[cli]   - id=${entry.id} name=${entry.options.name} fiber=${state !== undefined ? FiberStateName[state] : 'none'} disabled=${entry.disabled}`)
     }
-    // Consumer 的 apply 已在激活时打印 ctx.execution 可用性与 runStage 结果；
-    // 这里再以 root ctx 直接读一次服务，作为闭环的最终断言。
+    // Consumer 的 apply 已在激活时打印 seam 可用性；这里再以 root ctx 直接读一次
+    // 已挂载的服务，作为闭环的最终断言。断言按 patch 实际提供的 seam 执行——
+    // 默认 demo patch 走 execution，--patch 换成 telemetry 等其它 seam 时不强制
+    // execution 存在（这是 --patch 加非 execution seam 的最小支持）。
     const execution = ctx.get('execution')
-    if (execution === undefined) throw new Error('ctx.execution missing after boot — seam loop broken')
-    console.log('[cli] seam closed: ctx.execution resolved on root context')
-    const result = await execution.runStage({ stage: 'audit', input: { from: 'cli' } })
-    console.log(`[cli] root-context runStage -> ${JSON.stringify(result)}`)
+    if (execution !== undefined) {
+      console.log('[cli] seam closed: ctx.execution resolved on root context')
+      const result = await execution.runStage({ stageId: 'audit' })
+      console.log(`[cli] root-context runStage -> ${JSON.stringify(result)}`)
+    }
+    const telemetry = ctx.get('telemetry')
+    if (telemetry !== undefined) {
+      console.log(`[cli] seam closed: ctx.telemetry resolved on root context (provider=${telemetry.provider()})`)
+    }
   } finally {
     await ctx.fiber.dispose()
   }

@@ -1,0 +1,12 @@
+# telemetry patch：在空 profile 根上 insert 观测上报（telemetry）seam 的 Provider + Consumer，
+# 验证 seam 闭环（Provider 注册 ctx.telemetry → Consumer inject → emit/flush/provider 标识）。
+#
+# 换 Provider：把 telemetry-provider 的 name 从 '../src/seams/telemetry/provider-file-jsonl.ts'
+# 换成 '../src/seams/telemetry/provider-otlp-stub.ts' 即可（真实 Langfuse OTLP 上报在阶段 2
+# 落地后，指向真实实现）；Definition 与 Consumer 无需改动。
+- insert:
+    - id: telemetry-provider
+      name: '../src/seams/telemetry/provider-file-jsonl.ts'
+
+    - id: telemetry-consumer
+      name: '../src/seams/telemetry/consumer.ts'

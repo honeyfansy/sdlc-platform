@@ -7,13 +7,13 @@
 #
 # name 用相对路径（相对根配置文件 config/ 目录解析）：loader 经 file URL 直接
 # import .ts 源码，由 tsx 加载（见 src/boot.ts）。产物形态可换成 dist 下的 .js。
+# 其余 6 个 seam 各有独立 patch 文件（config/<seam>.cordis.patch.yml），按需用
+# `--patch` 切换验证。
 - insert:
     - id: execution-provider
-      name: '../src/seam-example/provider-mock.ts'
+      name: '../src/seams/execution/provider-mock.ts'
 
     - id: execution-consumer
-      name: '../src/seam-example/consumer.ts'
+      name: '../src/seams/execution/consumer.ts'
       config:
-        greeting: hello from demo patch
-        label: !!js process.env.SDLC_DEMO_LABEL ?? 'default-label'
-        stage: requirements
+        stage: prepare

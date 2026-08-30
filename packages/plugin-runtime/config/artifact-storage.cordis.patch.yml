@@ -1,0 +1,21 @@
+# artifact-storage patch：在空 profile 根上 insert 产物存储 seam 的 Provider + Consumer，
+# 验证 seam 闭环（Provider 注册 → Consumer inject → put/resolve 调用成功）。
+#
+# 换 Provider：把 artifact-storage-provider 行的 name 从 provider-memory.ts 换成
+#     name: '../src/seams/artifact-storage/provider-file.ts'
+# 即可 —— file provider 写到系统临时目录 <tmpdir>/dlc-artifact-storage/artifacts/<artifactId>
+# （不污染 git 工作区）；Definition 与 Consumer 零改动，组合即数据。
+#
+# patch 行语法（cordis-plugin-include 方言）：
+#   - 顶层数组 = patch 列表；insert 插根（无 id）或进 group（id 指向 group 行）；
+#   - 按 id 寻址整值替换 config（不合并）；disabled: true 停用；!!js expr 惰性求值
+#     （dump-config 原样打印不求值）。
+#
+# name 用相对路径（相对根配置文件 config/ 目录解析）：loader 经 file URL 直接
+# import .ts 源码，由 tsx 加载（见 src/boot.ts）。产物形态可换成 dist 下的 .js。
+- insert:
+    - id: artifact-storage-provider
+      name: '../src/seams/artifact-storage/provider-memory.ts'
+
+    - id: artifact-storage-consumer
+      name: '../src/seams/artifact-storage/consumer.ts'
