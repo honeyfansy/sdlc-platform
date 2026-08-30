@@ -1,13 +1,17 @@
 # gate-l3 patch：在空 profile 根上 insert「门禁 L3 评估」seam 的 Provider + Consumer，
 # 验证 L3 评估 seam 闭环（对应 demo.cordis.patch.yml 的 execution seam 形态）。
 #
-# 默认 Provider = provider-l3.ts（真实切换：包装 @dlc/orc-gate 的 MockEvaluator，
-# providerName='mock-l3'，确定性评估，真实 LLM 待后续接）。
+# 默认 Provider = provider-llm.ts（真实 LLM 评估：OpenAI 兼容 /chat/completions 调
+# LLM 网关，providerName='llm'；配置读 env DLC_LLM_BASE_URL / DLC_LLM_API_KEY /
+# DLC_LLM_MODEL，缺省不写死 secret）。未配置 LLM env（如 DLC_LLM_API_KEY 缺失）时
+# 优雅降级：不发起网络请求，返回确定性保守结果 {score:0, risk:'high', flagged:true,
+# reasoning:'llm not configured — conservative gate'}，boot 不崩、不 hang。
+# 换回 provider-l3.ts（MockEvaluator，providerName='mock-l3'，确定性）用于确定性测试。
 # 换 Provider = 改本行 name 指向另一个 GateL3Evaluator 实现，Definition 与
 # Consumer 无需改动。
 - insert:
     - id: gate-l3-provider
-      name: '../src/seams/gate-l3/provider-l3.ts'
+      name: '../src/seams/gate-l3/provider-llm.ts'
 
     - id: gate-l3-consumer
       name: '../src/seams/gate-l3/consumer.ts'
