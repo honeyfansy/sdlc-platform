@@ -37,6 +37,9 @@
     "@dlc/contracts": "workspace:^",
     "@dlc/contracts-internal": "workspace:^",
     "@dlc/tool-client": "workspace:^",
+    "@dlc/observability": "workspace:^",
+    "@dlc/orc-artifact": "workspace:^",
+    "@dlc/orc-gate": "workspace:^",
     "js-yaml": "^4.1.0"
   },
   "devDependencies": {

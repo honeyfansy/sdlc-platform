@@ -264,6 +264,15 @@ importers:
       '@dlc/contracts-internal':
         specifier: workspace:^
         version: link:../contracts-internal
+      '@dlc/observability':
+        specifier: workspace:^
+        version: link:../observability
+      '@dlc/orc-artifact':
+        specifier: workspace:^
+        version: link:../orc-artifact
+      '@dlc/orc-gate':
+        specifier: workspace:^
+        version: link:../orc-gate
       '@dlc/tool-client':
         specifier: workspace:^
         version: link:../tool-client
