@@ -252,20 +252,12 @@ def test_executor_factory_default_mock():
     assert isinstance(get_executor(), MockExecutor)
 
 
-def test_executor_factory_openhands_stub(monkeypatch):
-    from app.executor import OpenHandsExecutor, get_executor
+def test_executor_factory_openhands(monkeypatch):
+    from app.executor import get_executor
+    from app.openhands_executor import OpenHandsExecutor
 
     monkeypatch.setenv("DLC_EXECUTOR", "openhands")
     assert isinstance(get_executor(), OpenHandsExecutor)
-
-
-def test_openhands_executor_stub_raises_not_implemented():
-    """OpenHandsExecutor 为接口桩：本阶段不 import openhands，调用即抛 NotImplementedError。"""
-    from app.executor import OpenHandsExecutor
-
-    context, config = _models()
-    with pytest.raises(NotImplementedError):
-        OpenHandsExecutor().execute(context, config, "00000000-0000-0000-0000-000000000000")
 
 
 def test_conversation_id_deterministic_unit():

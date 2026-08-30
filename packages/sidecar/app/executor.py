@@ -199,26 +199,6 @@ class MockExecutor(StageExecutor):
         )
 
 
-class OpenHandsExecutor(StageExecutor):
-    """OpenHands SDK v1.43.1 接口桩。
-
-    真实 SDK 接入留到集成阶段（M-TOOL-01 integration / OpenHands 会话续跑），
-    本阶段不 import openhands，避免引入外部依赖与网络副作用。
-    调用即抛 :class:`NotImplementedError`，明确提示未实现。
-    """
-
-    def execute(
-        self,
-        context: StageContext,
-        config: StageConfig,
-        conversation_id: str,
-    ) -> StageResult:
-        raise NotImplementedError(
-            "OpenHandsExecutor 为接口桩：真实 OpenHands SDK v1.43.1 接入留到集成阶段"
-            "（M-TOOL-01 integration）。当前请使用 MockExecutor（DLC_EXECUTOR=mock）。"
-        )
-
-
 def get_executor(name: str | None = None) -> StageExecutor:
     """执行器工厂：``DLC_EXECUTOR`` 选择 mock|llm|openhands（默认 mock，每次调用读取环境变量）。
 
@@ -232,6 +212,8 @@ def get_executor(name: str | None = None) -> StageExecutor:
 
         return LlmExecutor()
     if selected == "openhands":
+        from .openhands_executor import OpenHandsExecutor
+
         return OpenHandsExecutor()
     if selected != "mock":
         logger.warning("未知执行器 %r，回退 MockExecutor", selected)

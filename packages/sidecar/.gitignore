@@ -10,3 +10,6 @@ build/
 # LlmExecutor 运行时产物落盘目录（DLC_ARTIFACT_DIR 默认 artifacts）
 artifacts/
 
+# OpenHandsExecutor 宿主 workspace 根（DLC_OPENHANDS_WORKSPACE 默认 openhands-workspace）
+openhands-workspace/
+
