@@ -32,11 +32,29 @@ import type {
   ToolHealth,
 } from '@dlc/contracts-internal';
 import type { FlowTemplate, StageConfig, StageContext, StageResult } from '@dlc/contracts';
-import { ArtifactStoreImpl, InMemoryStorage } from '@dlc/orc-artifact';
-import { ConfigServiceImpl, InMemoryTemplateRepository } from '@dlc/orc-config';
+import { Pool } from 'pg';
+import {
+  ArtifactStoreImpl,
+  InMemoryStorage,
+  PostgresArtifactMetadataStore,
+  ensureArtifactMetaSchema,
+} from '@dlc/orc-artifact';
+import {
+  ConfigServiceImpl,
+  InMemoryTemplateRepository,
+  PostgresTemplateRepository,
+  ensureFlowTemplateSchema,
+} from '@dlc/orc-config';
 import { GateChainImpl } from '@dlc/orc-gate';
 import { HITLOrchestratorImpl } from '@dlc/orc-human';
-import { DEFAULT_TEMPLATE, FlowEngineImpl } from '@dlc/orc-flow';
+import {
+  DEFAULT_TEMPLATE,
+  FlowEngineImpl,
+  PostgresAuditRepository,
+  PostgresPipelineStateStore,
+  ensureAuditLogSchema,
+  ensureProjectSnapshotSchema,
+} from '@dlc/orc-flow';
 import type { FlowEngineOptions } from '@dlc/orc-flow';
 import { MemoryJsonlSink, ObservabilityImpl } from '@dlc/observability';
 import { SidecarHttpClient } from '@dlc/tool-client';
@@ -85,6 +103,8 @@ export interface AssembleOptions {
   toolExecutor?: ToolExecutor;
   /** 边车 baseUrl：传入时用 SidecarHttpClient 替代 MockToolExecutor（真实 HTTP 执行体，P6 I3-1）。 */
   sidecarBaseUrl?: string;
+  /** Postgres 连接串：传入时四个数据域（配置/产物元数据/读模型/审计）接真实 Postgres（数据外置）。 */
+  databaseUrl?: string;
   /** 项目 → 流程模板解析（默认 DEFAULT_TEMPLATE，FlowEngineOptions.resolveTemplate）。 */
   resolveTemplate?: (projectId: string) => Promise<FlowTemplate>;
 }
@@ -106,10 +126,22 @@ export interface ComposedRuntime {
  * validate 再 mergeAndLock 锁定 templateRef，空仓库会导致 TEMPLATE_NOT_FOUND（F-1004）。
  */
 export async function assemble(options: AssembleOptions = {}): Promise<ComposedRuntime> {
+  // ---- Postgres 接线（数据外置）：传入 databaseUrl 时四个数据域接真实 Postgres ----
+  let pool: Pool | undefined;
+  if (options.databaseUrl) {
+    pool = new Pool({ connectionString: options.databaseUrl });
+    await ensureFlowTemplateSchema(pool);
+    await ensureArtifactMetaSchema(pool);
+    await ensureProjectSnapshotSchema(pool);
+    await ensureAuditLogSchema(pool);
+  }
+
   // ---- 叶子：M-ORC-04 / M-ORC-05 / M-XCUT-01 ----
-  const artifactStore = new ArtifactStoreImpl(new InMemoryStorage());
-  const repository = new InMemoryTemplateRepository();
-  await repository.save(DEFAULT_TEMPLATE); // bootstrap：active 模板入仓
+  const artifactStore = pool
+    ? new ArtifactStoreImpl(new InMemoryStorage(), new PostgresArtifactMetadataStore(pool))
+    : new ArtifactStoreImpl(new InMemoryStorage());
+  const repository = pool ? new PostgresTemplateRepository(pool) : new InMemoryTemplateRepository();
+  await repository.save(DEFAULT_TEMPLATE); // bootstrap：active 模板入仓（Postgres UPSERT / 内存均幂等）
   const configService = new ConfigServiceImpl({ repository });
   const observability = new ObservabilityImpl({ sink: new MemoryJsonlSink() });
 
@@ -127,6 +159,12 @@ export async function assemble(options: AssembleOptions = {}): Promise<ComposedR
     configService,
     toolExecutor,
     observability,
+    ...(pool
+      ? {
+          pipelineStateStore: new PostgresPipelineStateStore(pool),
+          auditRepository: new PostgresAuditRepository(pool),
+        }
+      : {}),
     ...(options.namespace !== undefined ? { namespace: options.namespace } : {}),
     ...(options.now !== undefined ? { now: options.now } : {}),
     ...(options.resolveTemplate !== undefined ? { resolveTemplate: options.resolveTemplate } : {}),
