@@ -1,0 +1,26 @@
+# stage-orchestration patch：在空 profile 根上 insert「阶段编排配置」seam 的 Provider + Consumer。
+#
+# 这是 contracts 契约变更（stage-node 加 rejectToStepKey / basedOn、stage-config 加
+# hooks / agent / promptRef）之前的 Cordis 骨架示范：真实落地时这些字段迁入
+# contracts schema，本 seam 作为运行时装配层消费它们（Definition / Provider /
+# Consumer 三件套结构不变）。
+#
+# 4 个设计点（见 src/seams/stage-orchestration/ 各文件头注释）：
+#   1) 回退阶段点 rejectToStepKey：test 声明 rejectToStepKey='dev'，测试失败回退开发；
+#   2) 产物血缘 based_on 链：dev → code-review → test，链尾测试报告=最终反馈，中间产物可单独查；
+#   3) prev/post hook：prevHooks / postHooks 声明在阶段配置，由运行时注册表统一执行
+#      （runPostHooks），系统级门禁，不塞进 agent；
+#   4) agent + prompt 可配置：每阶段声明 agent（执行体 provider id）+ promptRef（提示词引用）。
+#
+# patch 行语法（cordis-plugin-include 方言）：
+#   - 顶层数组 = patch 列表；insert 插根（无 id）或进 group（id 指向 group 行）；
+#   - 按 id 寻址整值替换 config（不合并）；disabled: true 停用；!!js expr 惰性求值。
+#
+# name 用相对路径（相对根配置文件 config/ 目录解析）：loader 经 file URL 直接
+# import .ts 源码，由 tsx 加载（见 src/boot.ts）。产物形态可换成 dist 下的 .js。
+- insert:
+    - id: stage-orchestration-provider
+      name: '../src/seams/stage-orchestration/provider.ts'
+
+    - id: stage-orchestration-consumer
+      name: '../src/seams/stage-orchestration/consumer.ts'

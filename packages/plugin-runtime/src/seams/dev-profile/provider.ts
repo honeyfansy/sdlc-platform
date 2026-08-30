@@ -10,10 +10,18 @@
  * （patch 里 loader entry 的 name 指向本文件），fiber 卸载时自动撤销注册。
  *
  * `checkLint` 是「确定性规范门禁」的示范实现：按 profile.lintRules 逐条对源码做
- * 确定性检查（同一源码 → 同一违规列表），不依赖任何 LLM。真实落地把规则求值换成
- * 外部 lint 工具即可（见文件末尾「真实落地路径」注释）。
+ * 确定性检查（同一源码 → 同一违规列表），不依赖任何 LLM。
+ *
+ * ── 真实 lint 工具适配器（本文件 + eslint-adapter.ts）──────────────────────
+ * typescript 走「真实 eslint 适配器」：spawn 项目根 `node_modules/.bin/eslint`
+ * （`--format json`，源码写 os.tmpdir() 临时文件，见 eslint-adapter.ts），把 JSON
+ * 输出解析成 violations；eslint 不存在 / 无 TS 插件 / 执行失败 / 超时 → **优雅回退**
+ * 到本文件的正则启发式（保留确定性能力，不崩不 hang）。java / python 仍走正则
+ * 启发式（同法接 golangci-lint / pylint，见文件末尾「真实落地路径」）。
+ * 可选 env：DLC_ESLINT_BIN 覆盖 eslint 可执行文件路径（缺省自动向上查找仓库根）。
  */
 import { Context } from '@deepseek-ai/cordis'
+import { lintWithEslint, TS_ESLINT_RULE_MAP } from './eslint-adapter.js'
 import {
   DevProfileRegistry,
   type DevProfile,
@@ -90,9 +98,27 @@ export class DefaultDevProfileRegistry extends DevProfileRegistry {
         `dev profile not found for language '${language}' (registered: ${[...this.profiles.keys()].join(', ') || 'none'})`,
       )
     }
+    const normLang = normalizeLanguage(profile.language)
+    // 真实 lint 工具路径（typescript → eslint）：成功则以 eslint 结果为准（真实工具
+    // 优先于启发式，包括 eslint 独有的发现如语法错误）；失败（eslint 不存在 / 无 TS
+    // 插件 / 执行出错 / 超时）→ 返回 null，优雅回退到下方正则启发式，不崩不 hang。
+    if (normLang === 'typescript') {
+      const eslintViolations = lintWithEslint(source, profile.lintRules)
+      if (eslintViolations !== null) {
+        // L2「只严不松」：profile.lintRules 里无 eslint 映射的规则 id 记为违规，拒绝静默降严。
+        const unmapped = profile.lintRules
+          .filter((rule) => !(rule in TS_ESLINT_RULE_MAP))
+          .map((rule) => `未知 lint 规则 '${rule}' 无 eslint 映射（门禁只严不松，拒绝静默降严）`)
+        const violations = [...unmapped, ...eslintViolations]
+        return { ok: violations.length === 0, violations }
+      }
+      // eslint 不可用/失败：fallthrough 到正则启发式。
+    }
+    // 正则启发式回退路径（java / python 常驻；typescript 在 eslint 不可用时兜底）：
+    // 确定性、零外部依赖，保证 checkLint 永远有结果。
     const violations: string[] = []
     for (const rule of profile.lintRules) {
-      violations.push(...evaluateRule(rule, normalizeLanguage(profile.language), source))
+      violations.push(...evaluateRule(rule, normLang, source))
     }
     return { ok: violations.length === 0, violations }
   }
@@ -223,19 +249,24 @@ function checkNamingConvention(language: string, source: string): string[] {
 /**
  * ── 真实落地路径：从「确定性示范」到「外部工具门禁」────────────────────────
  *
- * 当前 DefaultDevProfileRegistry 用正则启发式做确定性 lint（示范「规范门禁」可以
- * 不依赖 LLM）。落地时按以下三步把 profile 的四个字段逐一接上真实工具，Definition /
- * Consumer / patch 组合全部零改动：
+ * 当前 DefaultDevProfileRegistry 已把 typescript 的 lint 求值从正则启发式升级为
+ * **真实 eslint 适配器**（eslint-adapter.ts：spawn 仓库根 eslint + `--format json`
+ * 解析，os.tmpdir() 临时文件，失败优雅回退正则）。Definition / Consumer / patch
+ * 组合零改动。剩余字段与语言的落地按以下三步推进：
  *
- * 1) lintRules → 外部 lint 工具
+ * 1) lintRules → 外部 lint 工具（typescript 已接 eslint，其余同法）
  *    lintRules 是确定性规则 id，与具体工具的规则一一映射，checkLint 内部改为
  *    调用外部工具并解析其输出（同一源码 → 同一违规列表，保持确定性）：
- *      - typescript : 'no-console'  → eslint rule `no-console`（npx eslint --format json）
+ *      - typescript : 'no-console'  → eslint rule `no-console`            ✅ 已落地
+ *                    'no-todo'    → eslint rule `no-warning-comments`     ✅ 已落地
+ *                    'no-unused'  → eslint rule `@typescript-eslint/no-unused-vars` ✅ 已落地
  *      - java       : 'no-system-out' → checkstyle `RegexpSinglelineJava` 或 spotless
  *      - python     : 'no-print'    → pylint `print-statement` / ruff `T201`
  *      - go         : 'no-fmt-println' → golangci-lint `forbidigo`
  *    规则求值器从「内置 switch」换成「工具适配器表」：{ ruleId → tool + 参数 }，
- *    输出统一收敛为 LintResult（ok/violations），消费方无感。
+ *    输出统一收敛为 LintResult（ok/violations），消费方无感。每接一种语言：
+ *    仿 eslint-adapter.ts 写一个 lintWith<tool>()，在 checkLint 里按语言分派，
+ *    失败一律返回 null 回退正则（不崩、不 hang，与 gate-l3 的 LLM 降级同范式）。
  *
  * 2) testFramework → 驱动单测执行
  *    profile.testFramework 不再只是标签，Provider 增加 `runTests(language)`：

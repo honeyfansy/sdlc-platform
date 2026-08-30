@@ -4,8 +4,14 @@
 # 语言 + 代码规范 + 单测框架 + 覆盖率下限收敛为可声明、可查询、可门禁的 DevProfile，
 # 由 Provider 注册进 `ctx.devProfiles`（语言即寻址键），Consumer 经 inject 依赖就绪后
 # 用 resolve() 取配置、用 checkLint() 做确定性规范门禁（no-console / no-todo 等规则
-# 命中即违规，不依赖 LLM）。真实落地把规则求值换成 eslint / golangci-lint / pylint、
-# 把 coverageFloor 接 orc-gate 覆盖率门禁即可（见 provider.ts 末尾「真实落地路径」）。
+# 命中即违规，不依赖 LLM）。
+#
+# checkLint 的 typescript 已接「真实 lint 工具」：spawn 项目根 node_modules/.bin/eslint
+# （--format json，源码写 os.tmpdir() 临时文件，见 src/seams/dev-profile/eslint-adapter.ts），
+# eslint 不存在/执行失败/超时 → 优雅回退到 provider.ts 的正则启发式（不崩不 hang）。
+# 可选 env DLC_ESLINT_BIN 覆盖 eslint 可执行文件路径。java/python 仍走正则启发式
+# （同法接 golangci-lint / pylint，见 provider.ts 末尾「真实落地路径」）。
+# coverageFloor 接 orc-gate 覆盖率门禁（见 provider.ts「真实落地路径」）。
 #
 # patch 行语法（cordis-plugin-include 方言）：
 #   - 顶层数组 = patch 列表；insert 插根（无 id）或进 group（id 指向 group 行）；
