@@ -55,6 +55,8 @@ const RULE_CONFIG = {
       'contracts-internal': [CONTRACTS_EXTERNAL],
       // 工具层共享包（M-TOOL-01）：SidecarHttpClient 实现 ToolExecutor 接缝，叶子包
       'tool-client': [CONTRACTS_EXTERNAL, CONTRACTS_INTERNAL],
+      // 组织与需求管理域（应用层业务域，叶子包：纯 TS + pg，不依赖任何 @dlc/*）
+      org: [],
       // 组合根：api/worker 装配全部编排模块（依赖注入接线，AT-1 唯一放开的出口）
       api: [
         CONTRACTS_EXTERNAL,
@@ -66,6 +68,7 @@ const RULE_CONFIG = {
         '@dlc/orc-config',
         '@dlc/observability',
         '@dlc/tool-client',
+        '@dlc/org',
       ],
       worker: [
         CONTRACTS_EXTERNAL,
@@ -77,6 +80,7 @@ const RULE_CONFIG = {
         '@dlc/orc-config',
         '@dlc/observability',
         '@dlc/tool-client',
+        '@dlc/org',
       ],
     },
   },
