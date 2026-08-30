@@ -16,3 +16,4 @@ export * from './template-repository.js';
 export * from './merger.js';
 export * from './validator.js';
 export * from './config-service.js';
+export * from './postgres-template-repository.js';

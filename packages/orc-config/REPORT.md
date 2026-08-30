@@ -65,3 +65,96 @@ pnpm --dir packages/orc-config build  → tsc -p tsconfig.json（exit 0）
 - `src/errors.ts`、`src/stage-library.ts`、`src/template-repository.ts`、`src/merger.ts`、`src/validator.ts`、`src/config-service.ts`、`src/index.ts`
 - `tests/helpers.ts`、`tests/stage-library.test.ts`、`tests/merge.test.ts`、`tests/validate.test.ts`、`tests/publish.test.ts`、`tests/config-service.test.ts`
 - `package.json`（依赖/脚本增量）、`REPORT.md`
+
+---
+
+# 附录 A — 真实 DB 接线第一步：ConfigService 模板仓储接 Postgres
+
+> 本节为「配置即数据」外置的第一步（F-1004 版本化模板落库，重启不丢），也是后续
+> 读模型 / 审计 / ArtifactStore 接 DB 的**模式样板**。代码：`src/postgres-template-repository.ts`、
+> `src/sql/001-flow-template.sql`、`tests/postgres-template-repository.test.ts`。
+
+## A.1 表结构（`flow_template` 版本行表）
+
+```sql
+CREATE TABLE IF NOT EXISTS flow_template (
+  id         text        NOT NULL,
+  version    text        NOT NULL,
+  name       text        NOT NULL,
+  scope      text        NOT NULL,
+  status     text        NOT NULL,
+  nodes      jsonb       NOT NULL,
+  changelog  text,
+  created_at timestamptz,
+  updated_at timestamptz,
+  PRIMARY KEY (id, version)
+);
+```
+
+- 字段与 `FlowTemplate` 逐一对齐；`nodes`（`StageNode[]`，含 dependsOn/config.gates 嵌套）存 **jsonb**；
+  `changelog/created_at/updated_at` 可空 ↔ `FlowTemplate.changelog?/createdAt?/updatedAt?`（ISO 字符串，读取时 `Date → toISOString()`）。
+- 主键 `(id, version)` 承载 F-1004 版本化：一个模板 id 的多版本行，旧 active 转 superseded 后仍可回滚参照。
+- `list(id)` 走主键左前缀 `id`，无需额外索引。
+- DDL 真源为 `src/sql/001-flow-template.sql`（单一来源，无第二份拷贝），
+  `ensureFlowTemplateSchema(pool)` 幂等执行（`CREATE TABLE IF NOT EXISTS`），运行时读取该文件；
+  `pnpm build` 通过 `cpSync('src/sql','dist/sql')` 把迁移产物带进 `dist/`，src（vitest）与 dist 均可直接建表。
+
+## A.2 UPSERT 语义（`save`）
+
+```sql
+INSERT INTO flow_template (id, version, name, scope, status, nodes, changelog, created_at, updated_at)
+VALUES ($1, $2, $3, $4, $5, $6::jsonb, $7, $8, $9)
+ON CONFLICT (id, version) DO UPDATE SET
+  name = EXCLUDED.name, scope = EXCLUDED.scope, status = EXCLUDED.status,
+  nodes = EXCLUDED.nodes, changelog = EXCLUDED.changelog,
+  created_at = EXCLUDED.created_at, updated_at = EXCLUDED.updated_at
+```
+
+- 同 `id@version` 保存 = 幂等覆盖（不新增行，全字段以新值为准）；`nodes` 以 `JSON.stringify` 绑定为 jsonb。
+- 与 `InMemoryTemplateRepository.save`（Map 覆盖）语义一致，TemplateRepository 接口签名零改动，
+  `ConfigServiceImpl` 无需任何变更即可切换实现（组合根注入 `PostgresTemplateRepository` 或内存实现）。
+
+## A.3 连接管理（依赖倒置）
+
+- 构造 `(poolOrConfig)`：注入 `pg.Pool`（鸭子类型判定 query+end，避免 dual-package instanceof 失效）→ 不负责 close，
+  生命周期归组合根；传连接串 / `PoolConfig` / 无参 → 自建 Pool 并提供 `close()`（仅自建时生效）。
+- 连接串解析优先级：显式值 > env `DATABASE_URL` > 本地默认
+  `postgresql://dlc:dlc-dev-password@127.0.0.1:5432/dlc`（密码为本地测试值，仅 dev 兜底；生产必须 env 注入，不写进 .env.example 之外）。
+- `list` 排序在 JS 用 `compareVersions`（v10.0.0 > v9.0.0 数值语义），SQL 字符串序无法对齐；模板量级小，全量查询可接受。
+
+## A.4 单测（真实 Postgres，62 = 既有 54 + 新增 8）
+
+连接：env `TEST_DATABASE_URL` 优先，缺省本地开发库；`beforeAll` 建表、`beforeEach` 清空（`DELETE FROM flow_template`）。
+
+| 用例 | 验证点 |
+|---|---|
+| save→get 往返 | nodes JSONB 深层相等；changelog/createdAt/updatedAt 保留（含毫秒时间戳） |
+| 同 id@version 覆盖 | UPSERT 全字段覆盖且不新增行（count=1） |
+| list 过滤 + 排序 | 按 id 过滤；版本新→旧（v10 > v9 > v2 > v1）；list() 返回全部 |
+| get 不存在 | 返回 undefined |
+| 复杂 nodes JSONB | dependsOn/optional/mode/config 嵌套结构往返一致 |
+| **持久化验证** | save 后以**全新 Pool** 构造新实例仍可 get 到（真落库非内存），并直接查库 count 佐证 |
+| 构造注入 | 连接串 / 配置对象 / 注入 Pool 均可；close() 只释放自建 Pool（注入的 Pool 不被误关） |
+| env 兜底 | 无参构造走 DATABASE_URL env → 默认连接串 |
+
+## A.5 遗留 TODO（后续接 DB 复用此模式）
+
+1. **读模型（读侧查询）**：当前 `list` 全量查 + JS 排序；模板量大后可加只读副本/物化视图、分页，或按 `status/scope` 索引（复刻本表的 `pool.query` + 行映射样板）。
+2. **审计（audit log）**：`save`/`publish` 的变更历史（谁在何时改了什么版本）可新建 `flow_template_audit` 表，复用 `ensureXxxSchema(pool)` 幂等建表 + UPSERT/INSERT 样板，写入时机建议在 ConfigService 层（接口不变）。
+3. **ArtifactStore（P5）**：产物契约库接 DB 时复用本模式：版本行表 + jsonb 内容列 + 构造注入 Pool + 幂等建表 + 跨实例持久化测试。
+4. **schema 版本管理**：当前仅 `CREATE TABLE IF NOT EXISTS` 幂等；后续多表/列演进需引入迁移版本表（如 `schema_migrations`），本表 DDL 保持向后兼容。
+5. **事务边界**：`publish` 的「旧 active → superseded + 新版 active」目前是逐条 save（无事务）；接 DB 后建议改为单事务（本仓储方法粒度未变，事务可放在组合根/服务层）。
+6. **测试隔离**：集成测试直连本地开发库并清空 `flow_template`；多包并行接 DB 后建议每包独立 schema/库或用事务回滚隔离。
+
+## A.6 验证命令（真实执行输出）
+
+```
+pnpm --dir packages/orc-config test  → Test Files 6 passed | Tests 62 passed（54 既有 + 8 新增，真实 Postgres）
+pnpm --dir packages/orc-config lint  → 0 error
+pnpm --dir packages/orc-config build → tsc 通过，dist/sql/001-flow-template.sql 随包输出
+根 pnpm build / lint / test         → 全绿（见集成门禁输出）
+pnpm arch:check                     → 6/6 PASS（AT-1 依赖边界：新增实现仅 import contracts + pg + node:*）
+```
+
+依赖变更：`dependencies` + `pg ^8.23.0`；`devDependencies` + `@types/pg ^8.23.1`；`build` 脚本追加 sql → dist 拷贝。
+未改动 contracts / contracts-internal / eslint.config.js / turbo.json / 根 package.json / pnpm-workspace.yaml / TemplateRepository 接口签名。
