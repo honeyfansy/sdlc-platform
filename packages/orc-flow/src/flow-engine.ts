@@ -54,6 +54,7 @@ import {
 import { regeneratePipeline } from './pipeline-regenerator.js';
 import { bumpVersion, compareVersions, StageStateMachine } from './state-machine.js';
 import { buildExecutionPlan, isStageReady, type ExecutionPlan } from './template-interpreter.js';
+import type { PipelineStateStore } from './pipeline-state-store.js';
 
 /** 引擎构造注入项（除 6 个服务接口外，含可覆写的 namespace / 模板解析 / 时钟，便于测试与多租户）。 */
 export interface FlowEngineOptions {
@@ -69,6 +70,12 @@ export interface FlowEngineOptions {
   observability: Observability;
   /** 可注入时钟（测试确定性；默认 ISO now）。 */
   now?: () => string;
+  /**
+   * 可选：pipeline 状态快照持久化（读模型外置第三步，project_snapshot）。
+   * 缺省 undefined = 不持久化（向后兼容，现有用例零改动）。注入后每次状态变更
+   * 都外置最新 PipelineJson 快照（投影，非执行源；断点续跑仍归 Temporal）。
+   */
+  pipelineStateStore?: PipelineStateStore;
 }
 
 /** 运行中的 workflow 内存注册表（P1 模拟 Temporal workflow；集成阶段换真实执行体）。 */
@@ -100,6 +107,7 @@ export class FlowEngineImpl implements FlowEngine {
   private readonly toolExecutor: ToolExecutor;
   private readonly observability: Observability;
   private readonly now: () => string;
+  private readonly pipelineStateStore: PipelineStateStore | undefined;
 
   constructor(options: FlowEngineOptions) {
     this.namespace = options.namespace ?? DEFAULT_NAMESPACE;
@@ -111,6 +119,7 @@ export class FlowEngineImpl implements FlowEngine {
     this.toolExecutor = options.toolExecutor;
     this.observability = options.observability;
     this.now = options.now ?? (() => new Date().toISOString());
+    this.pipelineStateStore = options.pipelineStateStore;
   }
 
   // =========================================================================
@@ -159,6 +168,8 @@ export class FlowEngineImpl implements FlowEngine {
       startedAt: now,
     };
     this.workflows.set(workflowId, runtime);
+    // 初始快照（全部 pending/skipped）落库：start 即外置，控制面可立即看到项目已启动。
+    await this.persist(runtime);
 
     // 驱动调度：跑所有就绪阶段直至无进展。
     await this.advance(runtime);
@@ -183,6 +194,7 @@ export class FlowEngineImpl implements FlowEngine {
     runtime.stages[signal.stageId] = this.machine.retry(stage, signal.reason, this.now());
     await this.runStage(runtime, signal.stageId, signal.reason);
     await this.advance(runtime);
+    await this.persist(runtime); // 重试落态后快照外置
   }
 
   /** 提交人工决策（I-06）：approve 放行 / reject / request-changes 打回循环；requestId 幂等。 */
@@ -225,6 +237,7 @@ export class FlowEngineImpl implements FlowEngine {
         break;
       }
     }
+    await this.persist(runtime); // 决策落态后快照外置（approve 放行 / 打回重执行均已推进）
   }
 
   /** 应用暂停/恢复命令（I-09，观测侧唯一反向控制），经状态守卫。 */
@@ -245,6 +258,7 @@ export class FlowEngineImpl implements FlowEngine {
       runtime.pausedStages.delete(cmd.stageId);
     }
     await this.emit(runtime, 'stage-end', cmd.stageId, cmd.action, { reason: cmd.reason });
+    await this.persist(runtime); // 暂停/恢复后刷新快照（paused 为引擎内存态，StageState 无该列，快照内容不变）
   }
 
   // =========================================================================
@@ -360,6 +374,7 @@ export class FlowEngineImpl implements FlowEngine {
         now,
       );
       await this.emit(runtime, 'stage-end', stageId, 'failed');
+      await this.persist(runtime); // failed 落态快照外置
       return;
     }
 
@@ -382,6 +397,7 @@ export class FlowEngineImpl implements FlowEngine {
       );
       await this.emit(runtime, 'gate', stageId, 'blocked', { decidedBy: gateReport.decidedBy });
       await this.emit(runtime, 'stage-end', stageId, 'blocked');
+      await this.persist(runtime); // blocked 落态快照外置
       return;
     }
 
@@ -408,6 +424,7 @@ export class FlowEngineImpl implements FlowEngine {
       await this.emit(runtime, 'human-gate', stageId, 'needs-review', {
         blocking: cfg.humanGate?.blocking ?? false,
       });
+      await this.persist(runtime); // needs-review 落态快照外置（含本轮产物引用）
       return;
     }
 
@@ -418,6 +435,7 @@ export class FlowEngineImpl implements FlowEngine {
     await this.emit(runtime, 'stage-end', stageId, 'done', {
       artifactCount: stored.length,
     });
+    await this.persist(runtime); // done 落态快照外置
   }
 
   /** 记录产物引用：以产物库 head + 上轮快照为版本基准，保证版本单调不减（Claim Check；内容写入在集成阶段由边车完成）。 */
@@ -484,6 +502,21 @@ export class FlowEngineImpl implements FlowEngine {
       ...(extra as Partial<TraceEvent>),
     };
     await this.observability.emit(event);
+  }
+
+  /**
+   * 状态快照外置投影：每次状态变更后调用，把最新 PipelineJson（regeneratePipeline 纯函数
+   * 由 stages 单真相生成）写入注入的 PipelineStateStore。
+   * - 缺省无 store = no-op（向后兼容，现有行为零变化）；
+   * - **await 语义**：方法返回前快照已落库，控制面读到的一定是方法返回后的状态；
+   *   与 emit() 同风格（旁路但同步等待），store 故障向上传播（接线错误应响亮暴露，
+   *   而非静默丢快照）。若需完全脱离关键路径可改 fire-and-forget（见 REPORT.md）。
+   * - 是**读模型投影**，不是执行源：断点续跑仍由 Temporal durable execution 兜底。
+   */
+  private async persist(runtime: WorkflowRuntime): Promise<void> {
+    if (this.pipelineStateStore === undefined) return;
+    const snapshot = regeneratePipeline(runtime.projectId, runtime.templateRef, runtime.stages);
+    await this.pipelineStateStore.save(runtime.projectId, snapshot);
   }
 }
 

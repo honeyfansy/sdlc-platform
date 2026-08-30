@@ -1,0 +1,123 @@
+/**
+ * FlowEngineImpl + PostgresPipelineStateStore 集成测试（真实 Postgres）——
+ * 证明编排层 pipeline 状态快照已**外置落库**（读模型外置第三步，api 重启后可读）。
+ *
+ * 连接：env TEST_DATABASE_URL 优先，缺省本地开发库。
+ * 隔离：beforeEach 只清本文件前缀（engine-%，避免与 postgres-pipeline-state-store.test.ts
+ * 并行 worker 互删数据）。
+ * 关键断言：start 后 load 读到与 getPipeline 一致的快照；needs-review 中间态落库；
+ * approve 后 done 终态落库；**全新引擎 + 全新 Pool 实例仍能读到**（模拟 api 重启）。
+ */
+import { afterAll, beforeAll, beforeEach, describe, expect, it } from 'vitest';
+import pg from 'pg';
+import { createHarness, needsReviewResult, successResult } from './mocks.js';
+import {
+  ensureProjectSnapshotSchema,
+  PostgresPipelineStateStore,
+} from '../src/postgres-pipeline-state-store.js';
+
+const TEST_DATABASE_URL =
+  process.env.TEST_DATABASE_URL ?? 'postgresql://dlc:dlc-dev-password@127.0.0.1:5432/dlc';
+const PROJECT = 'engine-persist-001';
+
+let pool: pg.Pool;
+
+function approveDecision(requestId: string) {
+  return {
+    requestId,
+    projectId: PROJECT,
+    stageId: 'dev',
+    decision: {
+      decision: 'approve' as const,
+      reviewer: 'u1',
+      timestamp: '2026-01-01T00:00:00.000Z',
+    },
+  };
+}
+
+beforeAll(async () => {
+  pool = new pg.Pool({ connectionString: TEST_DATABASE_URL });
+  await ensureProjectSnapshotSchema(pool);
+});
+
+beforeEach(async () => {
+  await pool.query(`DELETE FROM project_snapshot WHERE project_id LIKE 'engine-%'`);
+});
+
+afterAll(async () => {
+  await pool.end();
+});
+
+describe('FlowEngineImpl 注入 PostgresPipelineStateStore（状态外置落库）', () => {
+  it('start 后快照已外置：load 读到与 getPipeline 一致的快照（默认模板全 SUCCESS → 全 done）', async () => {
+    const store = new PostgresPipelineStateStore(pool);
+    const h = createHarness({ pipelineStateStore: store });
+    await h.engine.start({ projectId: PROJECT });
+
+    const loaded = await store.load(PROJECT);
+    expect(loaded).toBeDefined();
+    expect(loaded!.projectId).toBe(PROJECT);
+    expect(loaded!.templateRef).toEqual({ id: 'dlc/default-flow', version: 'v1.0.0' });
+    // await 语义：start 返回前最后一次落态已写库，与引擎内存快照一致
+    expect(loaded).toEqual(h.engine.getPipeline(PROJECT));
+    for (const [stageId, state] of Object.entries(loaded!.stages)) {
+      expect(state.status, `${stageId} 应 done`).toBe('done');
+    }
+  });
+
+  it('start→approve→load：needs-review 中间态落库，approve 后 done 终态落库（状态已外置）', async () => {
+    const store = new PostgresPipelineStateStore(pool);
+    const h = createHarness({ pipelineStateStore: store });
+    h.tool.queues.set('dev', [needsReviewResult('dev'), successResult('dev')]);
+    await h.engine.start({ projectId: PROJECT });
+
+    // 中间态：dev 挂起 needs-review，下游 test/doc 未推进 —— 快照应如实反映
+    const mid = await store.load(PROJECT);
+    expect(mid!.stages.dev?.status).toBe('needs-review');
+    expect(mid!.stages.dev?.prevStatus).toBe('in-progress');
+    expect(mid!.stages.test?.status).toBe('pending');
+    expect(h.hitl.requests.length).toBe(1);
+
+    // 人工放行 dev
+    await h.engine.submitDecision(approveDecision('eng-ap-1'));
+
+    // 终态：approve → dev done → 下游推进全 done —— 快照外置完成
+    const final = await store.load(PROJECT);
+    expect(final!.stages.dev?.status).toBe('done');
+    expect(final!.stages.test?.status).toBe('done');
+    expect(final!.stages.doc?.status).toBe('done');
+    expect(final).toEqual(h.engine.getPipeline(PROJECT));
+  });
+
+  it('api 重启模拟：全新引擎 + 全新 Pool 实例仍能从 DB 读到已落库 done 快照（读模型外置）', async () => {
+    const store1 = new PostgresPipelineStateStore(pool);
+    const h = createHarness({ pipelineStateStore: store1 });
+    h.tool.queues.set('dev', [needsReviewResult('dev'), successResult('dev')]);
+    await h.engine.start({ projectId: PROJECT });
+    await h.engine.submitDecision(approveDecision('eng-ap-2'));
+
+    // 模拟 api 重启：新连接池 + 新 store 实例（无任何内存状态），从 DB 恢复读模型
+    const pool2 = new pg.Pool({ connectionString: TEST_DATABASE_URL });
+    try {
+      const store2 = new PostgresPipelineStateStore(pool2);
+      const recovered = await store2.load(PROJECT);
+      expect(recovered).toBeDefined();
+      expect(recovered!.stages.dev?.status).toBe('done');
+      expect(recovered!.stages.test?.status).toBe('done');
+      expect(recovered!.stages.doc?.status).toBe('done');
+      // 与引擎内存快照一致（进程内执行与 DB 读模型同源）
+      expect(recovered).toEqual(h.engine.getPipeline(PROJECT));
+    } finally {
+      await pool2.end();
+    }
+  });
+
+  it('list 反映已落库项目（引擎注入 store 后 list 可见，供控制面项目列表）', async () => {
+    const store = new PostgresPipelineStateStore(pool);
+    const h = createHarness({ pipelineStateStore: store });
+    await h.engine.start({ projectId: PROJECT });
+
+    const ids = await store.list();
+    expect(ids).toContain(PROJECT);
+  });
+});

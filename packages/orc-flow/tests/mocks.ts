@@ -34,6 +34,7 @@ import type {
 } from '@dlc/contracts';
 import { FlowEngineImpl } from '../src/flow-engine.js';
 import { DEFAULT_TEMPLATE } from '../src/default-template.js';
+import type { PipelineStateStore } from '../src/pipeline-state-store.js';
 
 /** 可手动放行/拒绝的 Promise（用于把某阶段「挂起」在 in-progress，测 applyPause）。 */
 class Deferred<T> {
@@ -313,6 +314,8 @@ export interface Harness {
 export function createHarness(opts?: {
   namespace?: string;
   resolveTemplate?: (projectId: string) => Promise<FlowTemplate>;
+  /** 可选：注入状态快照存储（读模型外置验证用）。 */
+  pipelineStateStore?: PipelineStateStore;
 }): Harness {
   const gate = new MemoryGateChain();
   const hitl = new MemoryHITL();
@@ -328,6 +331,7 @@ export function createHarness(opts?: {
   const engine = new FlowEngineImpl({
     namespace: opts?.namespace,
     resolveTemplate: opts?.resolveTemplate,
+    pipelineStateStore: opts?.pipelineStateStore,
     gateChain: gate,
     hitlOrchestrator: hitl,
     artifactStore: store,

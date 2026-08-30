@@ -32,6 +32,16 @@ export {
 } from './state-machine.js';
 export { PipelineRegenerator, regeneratePipeline } from './pipeline-regenerator.js';
 export { DEFAULT_TEMPLATE } from './default-template.js';
+// 读模型外置（第三步）：pipeline 状态快照存储（内存 MVP / Postgres 真实落库 + 幂等建表）。
+export {
+  InMemoryPipelineStateStore,
+  type PipelineStateStore,
+} from './pipeline-state-store.js';
+export {
+  PostgresPipelineStateStore,
+  ensureProjectSnapshotSchema,
+  type PostgresPipelineStateStoreOptions,
+} from './postgres-pipeline-state-store.js';
 // SK-04 测试环节（B2）：档位分类 / 承诺登记 / 双时点调度 / L1 检查（见 src/sk04/README.md）。
 export * from './sk04/index.js';
 export {

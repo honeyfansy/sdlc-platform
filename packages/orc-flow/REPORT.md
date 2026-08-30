@@ -115,3 +115,90 @@ packages/orc-flow/
 ```
 
 （未触碰任何冻结文件：contracts / contracts-internal / eslint.config.js / turbo.json / 根 package.json / pnpm-workspace.yaml。）
+
+---
+
+# 八、真实 DB 接线第三步：project_snapshot 读模型外置（pipeline 状态快照接 Postgres）
+
+> 前置：P2 `flow_template`（orc-config）、P5 `artifact_meta`（orc-artifact）已落库；本步把
+> 编排层 pipeline 状态快照（契约#2 `PipelineJson`）持久化到 `project_snapshot` 表，
+> **api 重启后 Dashboard 仍能从 DB 读到状态**（数据外置最后一环）。
+
+## 8.1 新增文件（packages/orc-flow）
+
+| 文件 | 说明 |
+|---|---|
+| `src/pipeline-state-store.ts` | `PipelineStateStore` 抽象（`save(projectId, pipeline)` / `load(projectId)` / `list()`）+ `InMemoryPipelineStateStore`（Map + structuredClone 深拷贝，MVP/单测/无 DB 兜底） |
+| `src/postgres-pipeline-state-store.ts` | `PostgresPipelineStateStore implements PipelineStateStore`（构造 `(poolOrConfig)`：注入 Pool / 连接串 / PoolConfig / 无参，`DATABASE_URL` 优先，同前两步）；`ensureProjectSnapshotSchema(pool)` 幂等建表 |
+| `src/sql/001-project-snapshot.sql` | `project_snapshot` DDL 真源（运行时读取，build 时 cpSync 到 `dist/sql`，无第二份拷贝） |
+| `tests/pipeline-state-store.test.ts` | InMemory 往返/覆盖/list/深拷贝隔离（4 用例） |
+| `tests/postgres-pipeline-state-store.test.ts` | 真实库：save→load 往返、UPSERT 覆盖、list、跨实例持久化、构造注入、建表幂等（7 用例） |
+| `tests/flow-engine-persist.test.ts` | 引擎注入 Postgres store：start 外置、start→approve→load 终态、**api 重启模拟（新引擎+新 Pool 仍可读）**（4 用例） |
+
+## 8.2 `project_snapshot` 表结构（DDL 真源 `src/sql/001-project-snapshot.sql`）
+
+```sql
+CREATE TABLE IF NOT EXISTS project_snapshot (
+  project_id        text        NOT NULL,
+  template_ref_id   text        NOT NULL,   -- PipelineJson.templateRef 平铺（查询/索引友好）
+  template_version  text        NOT NULL,
+  pipeline          jsonb       NOT NULL,   -- 整个 PipelineJson（stages 嵌套完整往返）
+  updated_at        timestamptz NOT NULL,   -- 最近一次落态 = 状态机时钟（max StageState.updatedAt）
+  PRIMARY KEY (project_id)
+);
+```
+
+- 主键 `project_id`：一行 = 一个项目**最新**快照；`save` 用 `INSERT ... ON CONFLICT (project_id) DO UPDATE`
+  整个 JSONB 覆盖（UPSERT 幂等，行数不增）。
+- `updated_at` 取自快照内 max `StageState.updatedAt`（引擎 `now()` 时钟），跨实例对齐引擎时钟语义
+  （不采用 DB `now()`，避免与确定性时钟测试/多实例时间基准错位）。
+
+## 8.3 FlowEngineImpl 改造点（persist 时机）
+
+- `FlowEngineOptions` 新增**可选** `pipelineStateStore?: PipelineStateStore`（缺省 undefined =
+  不持久化，**向后兼容，现有 127 用例零改动**；接口签名/状态机语义零变更）。
+- 新增私有 `persist(runtime)`：`regeneratePipeline(...)` 由 stages 单真相生成快照 →
+  `pipelineStateStore.save(projectId, snapshot)`。**await 语义**（与 `emit()` 同风格：旁路但同步等待，
+  方法返回前快照已落库，控制面读到的一定是返回后状态；store 故障向上传播——接线错误应响亮暴露）。
+  如需彻底脱离关键路径可改 fire-and-forget（见 8.5 TODO）。
+- **persist 调用点（每次状态变更后）**：
+
+| 时机 | 位置 | 落库内容 |
+|---|---|---|
+| start 建 runtime 后 | `start()` `workflows.set` 之后 | 初始快照（全 pending/skipped），项目启动即外置 |
+| 执行结果落态后 | `applyResult()` 四个分支（failed / blocked / needs-review / done） | 每次落态的最终形态 |
+| 决策落态后 | `submitDecision()` 末尾 | approve 放行 / 打回重执行后的最终形态 |
+| 重试落态后 | `retryStage()` 末尾 | attempts+1 重执行后的最终形态 |
+| 暂停/恢复后 | `applyPause()` 末尾 | 刷新快照（paused 为引擎内存态，StageState 无该列，内容不变，见 TODO） |
+
+## 8.4 与 Temporal 断点续跑的关系（读模型投影，非执行源）
+
+- `project_snapshot` 是**控制面读模型**：api 重启后 Dashboard/项目列表经 `load/list` 恢复视图，
+  是「最后一次落库」的状态投影。
+- **不是执行源**：断点续跑/执行重放语义仍由 Temporal durable execution 兜底（workflow/activity
+  历史是权威执行记录）；本表不参与执行恢复，二者职责分离——引擎内存 workflow 注册表模拟
+  Temporal 期间，本表是唯一的跨重启状态视图。
+
+## 8.5 遗留 TODO
+
+1. **paused 态不入快照**：`applyPause` 落库时 StageState 无 `paused` 列（既有 TODO#2），
+   暂停标记仅引擎内存；若控制面需展示暂停态，需给快照补 paused 字段（集成阶段裁决）。
+2. **审计日志 audit_log 复用此模式**：本步的 `PipelineStateStore`（接口 + 内存 + Postgres 实现 +
+   DDL 真源 + 幂等建表 + 跨实例测试）是标准接线样板；后续 audit_log（状态变更审计、决策记录）
+   应复用同一模式：`src/audit-*.ts` + `src/sql/00X-audit-log.sql` + ensure 幂等建表 + UPSERT。
+3. **fire-and-forget 变体**：若投影写入延迟成为关键路径负担，可提供
+   `pipelineStateStore` 包装器（队列 + 失败重试）将 save 移出状态转移关键路径；
+   当前阶段（每阶段一次 UPSERT 量级）await 足够。
+
+## 8.6 验证（真实输出）
+
+```
+$ pnpm --dir packages/orc-flow test        # 11 文件 142 用例全绿（127 存量 + 15 新增）
+$ pnpm --dir packages/orc-flow lint       # eslint 零错误
+$ pnpm --dir packages/orc-flow build      # tsc + cpSync dist/sql ✅
+$ pnpm build / lint / test                # 根 turbo 22/22 全绿
+$ pnpm arch:check                         # AT-1~AT-6 6/6 PASS（扫描 92 文件）
+```
+
+变更集：仅 `packages/orc-flow/**` + `pnpm-lock.yaml`（pg ^8.23.0 / @types/pg ^8.23.1 / @types/node ^24.13.3，
+复用树内既有版本，无新增第三方依赖树）。未触碰任何冻结文件。
