@@ -248,17 +248,25 @@ export class FlowEngineImpl implements FlowEngine {
       }
       case 'request-changes':
       case 'reject': {
-        const returned =
-          input.decision.decision === 'reject'
-            ? this.machine.reject(stage, input.decision.comment, now)
-            : this.machine.requestChanges(stage, input.decision.comment, now);
-        runtime.stages[input.stageId] = returned;
-        await this.emit(runtime, 'human-gate', input.stageId, 'in-progress', {
-          decision: input.decision.decision,
-          reviewer: input.decision.reviewer,
-        });
-        // 打回循环：重执行（attempts+1 已由状态机记录），产物版本递增后重新裁决。
-        await this.runStage(runtime, input.stageId, input.decision.comment);
+        const node = runtime.snapshot.nodes.find((n) => n.stageId === input.stageId);
+        const rejectTarget = node?.rejectToStepKey;
+        if (rejectTarget !== undefined && rejectTarget !== input.stageId) {
+          // 回退阶段点（rejectToStepKey）：如 test 失败回退 dev（跳过中间的 code-review），
+          // 重置「目标阶段 → 当前阶段」区间为 pending，从目标阶段重新驱动（有环图条件边语义）。
+          await this.rollbackTo(runtime, input.stageId, rejectTarget, input.decision.comment);
+        } else {
+          // 缺省：重做当前阶段（打回循环，attempts+1 由状态机记录）。
+          const returned =
+            input.decision.decision === 'reject'
+              ? this.machine.reject(stage, input.decision.comment, now)
+              : this.machine.requestChanges(stage, input.decision.comment, now);
+          runtime.stages[input.stageId] = returned;
+          await this.emit(runtime, 'human-gate', input.stageId, 'in-progress', {
+            decision: input.decision.decision,
+            reviewer: input.decision.reviewer,
+          });
+          await this.runStage(runtime, input.stageId, input.decision.comment);
+        }
         await this.advance(runtime);
         break;
       }
@@ -356,6 +364,38 @@ export class FlowEngineImpl implements FlowEngine {
         progressed = true;
       }
     }
+  }
+
+  /** 回退阶段点：重置「目标阶段 → 当前阶段」拓扑区间为 pending，随后由 advance 从目标重新驱动。 */
+  private async rollbackTo(
+    runtime: WorkflowRuntime,
+    fromStageId: string,
+    targetStageId: string,
+    reason?: string,
+  ): Promise<void> {
+    const ordered = runtime.plan.orderedStageIds;
+    const targetIdx = ordered.indexOf(targetStageId);
+    const fromIdx = ordered.indexOf(fromStageId);
+    if (targetIdx < 0 || fromIdx < 0 || targetIdx > fromIdx) {
+      throw new StateGuardError(
+        `非法回退目标: ${targetStageId}（必须在 ${fromStageId} 之前或相同）`,
+      );
+    }
+    const now = this.now();
+    for (let i = targetIdx; i <= fromIdx; i += 1) {
+      const stageId = ordered[i];
+      if (stageId === undefined) continue;
+      const node = runtime.snapshot.nodes.find((n) => n.stageId === stageId);
+      if (node !== undefined) {
+        runtime.stages[stageId] = this.machine.createInitial(node, now);
+      }
+    }
+    await this.audit(runtime, {
+      action: 'rollback',
+      actor: 'system',
+      stageId: fromStageId,
+      reason: `回退到 ${targetStageId}${reason ? `: ${reason}` : ''}`,
+    });
   }
 
   /** 执行单个阶段：状态机置 in-progress → 执行（ToolExecutor）→ 门禁 → 人工/完成落态。 */

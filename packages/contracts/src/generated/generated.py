@@ -281,6 +281,10 @@ class StageNode(BaseModel):
     dependsOn: list[DependsOn]
     optional: bool | None = False
     mode: Mode1 | None = None
+    rejectToStepKey: str | None = Field(
+        None,
+        description='打回/回退目标阶段：request-changes/reject 时回退到该阶段（如 test 失败回退到 dev 而非 code-review）；缺省=重做当前阶段',
+    )
     config: StageConfigOverride | None = None
 
 
@@ -396,6 +400,18 @@ class StageConfig(BaseModel):
     )
     templateRef: TemplateRef
     promptRef: str | None = None
+    agent: str | None = Field(
+        None,
+        description='执行体/agent 选择（execution seam 的 provider id，如 openhands/mock）',
+    )
+    prevHooks: list[str] | None = Field(
+        None,
+        description='前置 hook id 列表（产物生成前：拉上游产物/准备 workspace/注入上下文）',
+    )
+    postHooks: list[str] | None = Field(
+        None,
+        description='后置 hook id 列表（产物生成后：门禁/规范/lint/覆盖率，可阻断）',
+    )
     gates: list[GateConfig]
     humanGate: HumanGateConfig | None = None
 

@@ -21,6 +21,7 @@ export type AuditAction =
   | 'reject'
   | 'request-changes'
   | 'retry-stage'
+  | 'rollback'
   | 'pause'
   | 'resume';
 

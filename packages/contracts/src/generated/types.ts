@@ -83,6 +83,10 @@ export interface StageNode {
   dependsOn: DependsOn[];
   optional?: boolean;
   mode?: 'ai' | 'manual' | 'skip';
+  /**
+   * 打回/回退目标阶段：request-changes/reject 时回退到该阶段（如 test 失败回退到 dev 而非 code-review）；缺省=重做当前阶段
+   */
+  rejectToStepKey?: string;
   config?: StageConfigOverride;
 }
 /**
@@ -199,6 +203,18 @@ export interface StageState {
 export interface StageConfig {
   templateRef: TemplateRef;
   promptRef?: string;
+  /**
+   * 执行体/agent 选择（execution seam 的 provider id，如 openhands/mock）
+   */
+  agent?: string;
+  /**
+   * 前置 hook id 列表（产物生成前：拉上游产物/准备 workspace/注入上下文）
+   */
+  prevHooks?: string[];
+  /**
+   * 后置 hook id 列表（产物生成后：门禁/规范/lint/覆盖率，可阻断）
+   */
+  postHooks?: string[];
   gates: GateConfig[];
   humanGate?: HumanGateConfig;
 }

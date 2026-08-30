@@ -15,6 +15,10 @@
     "dependsOn": { "type": "array", "items": { "$ref": "depends-on.schema.json" } },
     "optional": { "type": "boolean", "default": false },
     "mode": { "type": "string", "enum": ["ai", "manual", "skip"] },
+    "rejectToStepKey": {
+      "type": "string",
+      "description": "打回/回退目标阶段：request-changes/reject 时回退到该阶段（如 test 失败回退到 dev 而非 code-review）；缺省=重做当前阶段"
+    },
     "config": { "$ref": "stage-config-override.schema.json" }
   }
 }
