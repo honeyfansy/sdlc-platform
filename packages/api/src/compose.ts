@@ -60,6 +60,7 @@ import { MemoryJsonlSink, ObservabilityImpl } from '@dlc/observability';
 import { SidecarHttpClient } from '@dlc/tool-client';
 import {
   createInMemoryOrgRepository,
+  DEFAULT_REQUIREMENT_TEMPLATE,
   ensureOrgSchema,
   PostgresOrgRepository,
   type OrgRepository,
@@ -147,6 +148,7 @@ export async function assemble(options: AssembleOptions = {}): Promise<ComposedR
 
   // ---- 组织与需求管理域（用户/团队/成员/需求/阶段分配）----
   const org: OrgRepository = pool ? new PostgresOrgRepository(pool) : createInMemoryOrgRepository();
+  await org.templates.save(DEFAULT_REQUIREMENT_TEMPLATE); // bootstrap：默认流程模板入仓（UPSERT 幂等）
 
   // ---- 叶子：M-ORC-04 / M-ORC-05 / M-XCUT-01 ----
   const artifactStore = pool

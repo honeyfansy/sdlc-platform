@@ -22,9 +22,11 @@ import {
   getRequirements,
   getTeamMembers,
   getTeams,
+  getTemplates,
   startRequirement,
   submitApproval,
   type Requirement,
+  type RequirementTemplate,
   type StageApprovalStatus,
   type StageAssignmentInput,
   type Team,
@@ -41,8 +43,14 @@ const LIFECYCLE_META: Record<string, { label: string; color: string }> = {
   cancelled: { label: '已取消', color: 'error' },
 };
 
-function emptyStages(): StageAssignmentInput[] {
-  return STAGE_IDS.map((stageId) => ({ stageId, ownerIds: [], approverIds: [], reviewRequired: false }));
+function stagesFromTemplate(template?: RequirementTemplate): StageAssignmentInput[] {
+  const stages = template?.stages ?? STAGE_IDS.map((stageId) => ({ stageId }));
+  return stages.map((s) => ({
+    stageId: s.stageId,
+    ownerIds: [],
+    approverIds: [],
+    reviewRequired: 'reviewRequired' in s ? s.reviewRequired : false,
+  }));
 }
 
 /** 需求列表：创建需求（选模板带出阶段、给每阶段选多人负责人/审批人）、启动、看进度。 */
@@ -57,7 +65,10 @@ export default function Requirements() {
   const [createOpen, setCreateOpen] = useState(false);
   const [saving, setSaving] = useState(false);
   const [form] = Form.useForm();
-  const [stageAssignments, setStageAssignments] = useState<StageAssignmentInput[]>(emptyStages());
+  const [templates, setTemplates] = useState<RequirementTemplate[]>([]);
+  const [stageAssignments, setStageAssignments] = useState<StageAssignmentInput[]>(
+    stagesFromTemplate(),
+  );
   const [approvalReq, setApprovalReq] = useState<Requirement>();
   const [approvals, setApprovals] = useState<StageApprovalStatus[]>([]);
   const [approvalComment, setApprovalComment] = useState('');
@@ -69,6 +80,9 @@ export default function Requirements() {
         if (t.length && !teamId) setTeamId(t[0].id);
       })
       .catch(() => message.error('加载团队失败'));
+    getTemplates()
+      .then(setTemplates)
+      .catch(() => setTemplates([]));
   }, []);
 
   const loadRequirements = useCallback(
@@ -109,7 +123,9 @@ export default function Requirements() {
     form.resetFields();
     form.setFieldValue('teamId', teamId);
     form.setFieldValue('ownerId', currentUser?.id);
-    setStageAssignments(emptyStages());
+    const tpl = templates[0];
+    form.setFieldValue('templateId', tpl?.id);
+    setStageAssignments(stagesFromTemplate(tpl));
     setCreateOpen(true);
   };
 
@@ -315,6 +331,16 @@ export default function Requirements() {
         width={860}
       >
         <Form form={form} layout="vertical">
+          <Form.Item name="templateId" label="流程模板" rules={[{ required: true, message: '选模板' }]}>
+            <Select
+              style={{ width: 320 }}
+              options={templates.map((t) => ({ label: `${t.name}（${t.code}@${t.version}）`, value: t.id }))}
+              onChange={(id) => {
+                const tpl = templates.find((t) => t.id === id);
+                setStageAssignments(stagesFromTemplate(tpl));
+              }}
+            />
+          </Form.Item>
           <Form.Item name="title" label="标题" rules={[{ required: true, message: '标题必填' }]}>
             <Input placeholder="需求标题" />
           </Form.Item>

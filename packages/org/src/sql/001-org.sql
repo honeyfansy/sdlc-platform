@@ -92,3 +92,18 @@ CREATE TABLE IF NOT EXISTS approval_log (
   PRIMARY KEY (id),
   UNIQUE (requirement_id, stage_id, approver_id)
 );
+
+-- 流程模板（可定制：阶段列表 + 每阶段审批开关；不含具体人）。
+-- stages 存 jsonb：RequirementTemplateStage[]（stageId/approvalRequired/reviewRequired）。
+CREATE TABLE IF NOT EXISTS requirement_template (
+  id         text        NOT NULL,
+  code       text        NOT NULL,
+  name       text        NOT NULL,
+  version    text        NOT NULL,
+  stages     jsonb       NOT NULL,
+  enabled    boolean     NOT NULL,
+  created_at timestamptz,
+  updated_at timestamptz,
+  PRIMARY KEY (id),
+  UNIQUE (code, version)
+);

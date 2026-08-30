@@ -5,7 +5,14 @@
  * 用户表已预留钉钉字段（dingtalkUnionId/UserId），后续切钉钉登录只改认证路由、不动数据模型。
  */
 import type { FastifyInstance } from 'fastify';
-import type { ApprovalLog, OrgRepository, Requirement, StageAssignment, Team } from '@dlc/org';
+import type {
+  ApprovalLog,
+  OrgRepository,
+  Requirement,
+  RequirementTemplate,
+  StageAssignment,
+  Team,
+} from '@dlc/org';
 import type { FlowEngineImpl } from '@dlc/orc-flow';
 
 /** 组织域资源不存在（应用层 404，经 app.ts 统一错误映射）。 */
@@ -63,6 +70,8 @@ interface CreateRequirementBody {
   ownerId: string;
   priority?: string;
   dueDate?: string;
+  /** 流程模板 id（选模板带出阶段；缺省用内置默认模板） */
+  templateId?: string;
   templateRefId?: string;
   templateRefVersion?: string;
   stageAssignments: StageAssignmentInput[];
@@ -172,6 +181,44 @@ export function registerOrgRoutes(app: FastifyInstance, deps: OrgRoutesDeps): vo
   });
 
   // =========================================================================
+  // 流程模板（可定制：阶段 + 审批开关，不含人）
+  // =========================================================================
+
+  app.get('/api/v1/templates', async () => org.templates.list(true));
+
+  app.post('/api/v1/templates', async (request) => {
+    const body = (request.body ?? {}) as {
+      code?: string;
+      name?: string;
+      version?: string;
+      stages?: { stageId: string; approvalRequired?: boolean; reviewRequired?: boolean }[];
+    };
+    const code = requireString(body.code, 'code');
+    const name = requireString(body.name, 'name');
+    const version = body.version?.trim() || 'v1.0.0';
+    const stages = (body.stages ?? []).map((s) => ({
+      stageId: requireString(s.stageId, 'stages[].stageId'),
+      approvalRequired: s.approvalRequired === true,
+      reviewRequired: s.reviewRequired === true,
+    }));
+    if (stages.length === 0) {
+      throw Object.assign(new Error('至少一个阶段'), { statusCode: 400 });
+    }
+    const template: RequirementTemplate = {
+      id: uuid(),
+      code,
+      name,
+      version,
+      stages,
+      enabled: true,
+      createdAt: now(),
+      updatedAt: now(),
+    };
+    await org.templates.save(template);
+    return template;
+  });
+
+  // =========================================================================
   // 需求
   // =========================================================================
 
@@ -191,6 +238,12 @@ export function registerOrgRoutes(app: FastifyInstance, deps: OrgRoutesDeps): vo
       throw new OrgConflictError(`项目 ID 已存在: ${projectId}`);
     }
 
+    // 选模板带出阶段：templateId 优先，回退 templateRefId/version 显式值，再回退内置默认
+    const template = body.templateId ? await org.templates.get(body.templateId) : undefined;
+    const templateRefId =
+      body.templateRefId?.trim() ?? template?.code ?? 'dlc/default-flow';
+    const templateRefVersion = body.templateRefVersion?.trim() ?? template?.version ?? 'v1.0.0';
+
     const req: Requirement = {
       id,
       projectId,
@@ -201,8 +254,8 @@ export function registerOrgRoutes(app: FastifyInstance, deps: OrgRoutesDeps): vo
       ...(body.priority?.trim() ? { priority: body.priority.trim() } : {}),
       ...(body.dueDate?.trim() ? { dueDate: body.dueDate.trim() } : {}),
       lifecycle: 'draft',
-      templateRefId: body.templateRefId?.trim() || 'dlc/default-flow',
-      templateRefVersion: body.templateRefVersion?.trim() || 'v1.0.0',
+      templateRefId,
+      templateRefVersion,
       createdBy: body.ownerId,
       createdAt: now(),
       updatedAt: now(),

@@ -103,3 +103,24 @@ export interface ApprovalLog {
   comment?: string;
   createdAt?: string;
 }
+
+/** 流程模板里的一个阶段定义（不含具体人，只描述流程与审批开关） */
+export interface RequirementTemplateStage {
+  stageId: string;
+  /** 该阶段默认是否要审批（建需求时带出，可改） */
+  approvalRequired: boolean;
+  /** 机器阶段是否要人 review（建需求时带出，可改） */
+  reviewRequired: boolean;
+}
+
+/** 流程模板（可定制：阶段列表 + 每阶段审批开关；不含具体人） */
+export interface RequirementTemplate {
+  id: string;
+  code: string;
+  name: string;
+  version: string;
+  stages: RequirementTemplateStage[];
+  enabled: boolean;
+  createdAt?: string;
+  updatedAt?: string;
+}

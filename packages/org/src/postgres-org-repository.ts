@@ -15,11 +15,14 @@ import type {
   StageAssignmentRepository,
   TeamMemberRepository,
   TeamRepository,
+  TemplateRepository,
   UserRepository,
 } from './org-repository.js';
 import type {
   ApprovalLog,
   Requirement,
+  RequirementTemplate,
+  RequirementTemplateStage,
   StageAssignment,
   Team,
   TeamMember,
@@ -522,6 +525,81 @@ class PostgresApprovalRepository implements ApprovalRepository {
 }
 
 // ===========================================================================
+// RequirementTemplate
+// ===========================================================================
+
+interface RequirementTemplateRow {
+  id: string;
+  code: string;
+  name: string;
+  version: string;
+  stages: RequirementTemplateStage[];
+  enabled: boolean;
+  created_at: Date | null;
+  updated_at: Date | null;
+}
+
+function rowToTemplate(row: RequirementTemplateRow): RequirementTemplate {
+  return {
+    id: row.id,
+    code: row.code,
+    name: row.name,
+    version: row.version,
+    stages: row.stages,
+    enabled: row.enabled,
+    ...(iso(row.created_at) !== undefined ? { createdAt: iso(row.created_at) } : {}),
+    ...(iso(row.updated_at) !== undefined ? { updatedAt: iso(row.updated_at) } : {}),
+  };
+}
+
+class PostgresTemplateRepository implements TemplateRepository {
+  constructor(private readonly pool: pg.Pool) {}
+
+  async save(template: RequirementTemplate): Promise<void> {
+    await this.pool.query(
+      `INSERT INTO requirement_template
+         (id, code, name, version, stages, enabled, created_at, updated_at)
+       VALUES ($1,$2,$3,$4,$5::jsonb,$6,$7,$8)
+       ON CONFLICT (id) DO UPDATE SET
+         code       = EXCLUDED.code,
+         name       = EXCLUDED.name,
+         version    = EXCLUDED.version,
+         stages     = EXCLUDED.stages,
+         enabled    = EXCLUDED.enabled,
+         updated_at = EXCLUDED.updated_at`,
+      [
+        template.id,
+        template.code,
+        template.name,
+        template.version,
+        JSON.stringify(template.stages),
+        template.enabled,
+        template.createdAt ?? null,
+        template.updatedAt ?? null,
+      ],
+    );
+  }
+
+  async get(id: string): Promise<RequirementTemplate | undefined> {
+    const { rows } = await this.pool.query<RequirementTemplateRow>(
+      `SELECT id, code, name, version, stages, enabled, created_at, updated_at
+       FROM requirement_template WHERE id = $1`,
+      [id],
+    );
+    return rows[0] === undefined ? undefined : rowToTemplate(rows[0]);
+  }
+
+  async list(enabledOnly = true): Promise<RequirementTemplate[]> {
+    const where = enabledOnly ? 'WHERE enabled = true' : '';
+    const { rows } = await this.pool.query<RequirementTemplateRow>(
+      `SELECT id, code, name, version, stages, enabled, created_at, updated_at
+       FROM requirement_template ${where} ORDER BY code, version`,
+    );
+    return rows.map(rowToTemplate);
+  }
+}
+
+// ===========================================================================
 // 聚合工厂
 // ===========================================================================
 
@@ -532,6 +610,7 @@ export class PostgresOrgRepository implements OrgRepository {
   readonly requirements: RequirementRepository;
   readonly stageAssignments: StageAssignmentRepository;
   readonly approvals: ApprovalRepository;
+  readonly templates: TemplateRepository;
 
   private readonly pool: pg.Pool;
   private readonly ownsPool: boolean;
@@ -555,6 +634,7 @@ export class PostgresOrgRepository implements OrgRepository {
     this.requirements = new PostgresRequirementRepository(this.pool);
     this.stageAssignments = new PostgresStageAssignmentRepository(this.pool);
     this.approvals = new PostgresApprovalRepository(this.pool);
+    this.templates = new PostgresTemplateRepository(this.pool);
   }
 
   /** 幂等建表入口（组合根启动时调用）。 */

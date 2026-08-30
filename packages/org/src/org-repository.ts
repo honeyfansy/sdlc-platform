@@ -7,6 +7,7 @@
 import type {
   ApprovalLog,
   Requirement,
+  RequirementTemplate,
   StageAssignment,
   Team,
   TeamMember,
@@ -17,6 +18,8 @@ import type {
 export type {
   ApprovalLog,
   Requirement,
+  RequirementTemplate,
+  RequirementTemplateStage,
   StageAssignment,
   Team,
   TeamMember,
@@ -92,6 +95,16 @@ export interface ApprovalRepository {
 }
 
 // ===========================================================================
+// 流程模板（可定制：阶段 + 审批开关，不含人）
+// ===========================================================================
+
+export interface TemplateRepository {
+  save(template: RequirementTemplate): Promise<void>;
+  get(id: string): Promise<RequirementTemplate | undefined>;
+  list(enabledOnly?: boolean): Promise<RequirementTemplate[]>;
+}
+
+// ===========================================================================
 // 聚合（组合根一次注入）
 // ===========================================================================
 
@@ -102,4 +115,5 @@ export interface OrgRepository {
   requirements: RequirementRepository;
   stageAssignments: StageAssignmentRepository;
   approvals: ApprovalRepository;
+  templates: TemplateRepository;
 }

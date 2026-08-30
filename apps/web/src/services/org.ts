@@ -67,6 +67,7 @@ export interface CreateRequirementInput {
   ownerId: string;
   priority?: string;
   dueDate?: string;
+  templateId?: string;
   stageAssignments: StageAssignmentInput[];
 }
 
@@ -161,6 +162,25 @@ export interface StageApprovalStatus {
   approved: string[];
   rejected: { approverId: string; decision: ApprovalDecision; comment?: string }[];
   allApproved: boolean;
+}
+
+export interface RequirementTemplateStage {
+  stageId: string;
+  approvalRequired: boolean;
+  reviewRequired: boolean;
+}
+
+export interface RequirementTemplate {
+  id: string;
+  code: string;
+  name: string;
+  version: string;
+  stages: RequirementTemplateStage[];
+  enabled: boolean;
+}
+
+export function getTemplates(): Promise<RequirementTemplate[]> {
+  return dlcRequest<RequirementTemplate[]>('/api/v1/templates', { method: 'GET' });
 }
 
 export interface ApprovalResult {

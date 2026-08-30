@@ -108,4 +108,40 @@ describe('org 审批闭环', () => {
     expect(stages.prepare.status).toBe('done');
     expect(stages.req.status).toBe('needs-review');
   });
+
+  it('流程模板定制：创建模板 + 建需求选模板带出 code@version', async () => {
+    const tpl = await app.inject({
+      method: 'POST',
+      url: '/api/v1/templates',
+      payload: {
+        code: 'lite',
+        name: '精简流程',
+        version: 'v1.0.0',
+        stages: [{ stageId: 'prepare' }, { stageId: 'dev', reviewRequired: true }],
+      },
+    });
+    expect(tpl.statusCode).toBe(200);
+    const tplId = (tpl.json() as { id: string }).id;
+
+    // 列表应含默认模板 + 新模板
+    const list = await app.inject({ method: 'GET', url: '/api/v1/templates' });
+    const names = (list.json() as { code: string }[]).map((t) => t.code);
+    expect(names).toContain('lite');
+    expect(names).toContain('default-flow');
+
+    const req = await app.inject({
+      method: 'POST',
+      url: '/api/v1/requirements',
+      payload: {
+        title: '模板需求',
+        teamId,
+        ownerId: u1,
+        templateId: tplId,
+        stageAssignments: [{ stageId: 'prepare', ownerIds: [u1] }],
+      },
+    });
+    const body = req.json() as { templateRefId: string; templateRefVersion: string };
+    expect(body.templateRefId).toBe('lite');
+    expect(body.templateRefVersion).toBe('v1.0.0');
+  });
 });

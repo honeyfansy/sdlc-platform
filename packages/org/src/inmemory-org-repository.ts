@@ -8,6 +8,7 @@ import type {
   Requirement,
   RequirementListFilter,
   RequirementRepository,
+  RequirementTemplate,
   OrgRepository,
   StageAssignment,
   StageAssignmentRepository,
@@ -15,6 +16,7 @@ import type {
   TeamMember,
   TeamMemberRepository,
   TeamRepository,
+  TemplateRepository,
   User,
   UserRepository,
 } from './org-repository.js';
@@ -148,6 +150,28 @@ class InMemoryApprovalRepository implements ApprovalRepository {
   }
 }
 
+class InMemoryTemplateRepository implements TemplateRepository {
+  private readonly store = new Map<string, RequirementTemplate>();
+
+  async save(template: RequirementTemplate): Promise<void> {
+    this.store.set(template.id, {
+      ...template,
+      stages: template.stages.map((s) => ({ ...s })),
+    });
+  }
+
+  async get(id: string): Promise<RequirementTemplate | undefined> {
+    const t = this.store.get(id);
+    return t === undefined ? undefined : { ...t, stages: t.stages.map((s) => ({ ...s })) };
+  }
+
+  async list(enabledOnly = true): Promise<RequirementTemplate[]> {
+    return [...this.store.values()]
+      .filter((t) => !enabledOnly || t.enabled)
+      .map((t) => ({ ...t, stages: t.stages.map((s) => ({ ...s })) }));
+  }
+}
+
 /** 组装一个全内存 OrgRepository（默认 / 测试用）。 */
 export function createInMemoryOrgRepository(): OrgRepository {
   return {
@@ -157,5 +181,6 @@ export function createInMemoryOrgRepository(): OrgRepository {
     requirements: new InMemoryRequirementRepository(),
     stageAssignments: new InMemoryStageAssignmentRepository(),
     approvals: new InMemoryApprovalRepository(),
+    templates: new InMemoryTemplateRepository(),
   };
 }
