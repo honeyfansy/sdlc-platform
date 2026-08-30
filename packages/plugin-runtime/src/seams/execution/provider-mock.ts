@@ -3,11 +3,13 @@
  *
  * 作为插件加载（loader entry `name: '../src/seams/execution/provider-mock.ts'`）：
  * cordis 识别 Service 子类，`super(ctx, 'execution')` 在 fiber 激活时注册
- * `ctx.execution`，fiber 卸载时自动撤销 —— 「加载即注册、卸载即撤销」的可逆副作用。
+ * `ctx.execution`，fiber 卸载时自动撤销。
  *
- * 返回确定性结果（与 stageId 无关），便于验证 seam 闭环与 dump-config/boot 的
- * 离线一致性。换 Provider = patch 里把 name 换成 provider-openhands-stub.ts。
+ * 契约对齐 ToolExecutor：executeStage 返回确定性 SUCCESS（空产物）、health 返回
+ * 确定性 ToolHealth。换 Provider = patch 里把 name 换成 provider-openhands.ts。
  */
+import type { StageConfig, StageContext, StageResult } from '@dlc/contracts'
+import type { ToolHealth } from '@dlc/contracts-internal'
 import { ExecutionRuntime } from './definition.js'
 
 export class MockExecutionRuntime extends ExecutionRuntime {
@@ -15,12 +17,16 @@ export class MockExecutionRuntime extends ExecutionRuntime {
     return 'mock'
   }
 
-  override async runStage(_stage: { stageId: string; stageContext?: unknown }): Promise<{ ok: boolean; provider: string; artifacts?: string[] }> {
+  override async executeStage(_stage: StageContext, _config: StageConfig): Promise<StageResult> {
     return {
-      ok: true,
-      provider: 'mock',
-      artifacts: ['mock.md'],
+      status: 'SUCCESS',
+      artifacts: [],
+      metrics: { tokens: 0, durationMs: 0, retries: 0 },
     }
+  }
+
+  override async health(): Promise<ToolHealth> {
+    return { ok: true, modelTemplate: 'mock' }
   }
 }
 

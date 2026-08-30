@@ -34,6 +34,9 @@
     "@deepseek-ai/cordis-plugin-loader": "file:./vendor/@deepseek-ai/cordis-plugin-loader",
     "@deepseek-ai/cosmokit": "file:./vendor/@deepseek-ai/cosmokit",
     "@standard-schema/spec": "file:./vendor/@standard-schema/spec",
+    "@dlc/contracts": "workspace:^",
+    "@dlc/contracts-internal": "workspace:^",
+    "@dlc/tool-client": "workspace:^",
     "js-yaml": "^4.1.0"
   },
   "devDependencies": {

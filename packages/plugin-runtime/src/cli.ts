@@ -85,8 +85,8 @@ async function main(): Promise<void> {
     const execution = ctx.get('execution')
     if (execution !== undefined) {
       console.log('[cli] seam closed: ctx.execution resolved on root context')
-      const result = await execution.runStage({ stageId: 'audit' })
-      console.log(`[cli] root-context runStage -> ${JSON.stringify(result)}`)
+      const health = await execution.health()
+      console.log(`[cli] root-context execution.health -> ${JSON.stringify(health)}`)
     }
     const telemetry = ctx.get('telemetry')
     if (telemetry !== undefined) {

@@ -1,8 +1,9 @@
 # execution patch：在空 profile 根上 insert 阶段执行体 seam 的 Provider + Consumer，验证 seam 闭环。
 #
-# 换 Provider = 把 execution-provider 的 name 换成 provider-openhands-stub.ts：
-#     name: '../src/seams/execution/provider-openhands-stub.ts'
+# 换 Provider = 把 execution-provider 的 name 换成 provider-openhands.ts：
+#     name: '../src/seams/execution/provider-openhands.ts'
 # Definition（definition.ts）与 Consumer（consumer.ts）零改动 —— 组合即数据。
+# （openhands Provider 读 env DLC_SIDECAR_BASE，真实调 sidecar → OpenHands）
 #
 # patch 行语法（cordis-plugin-include 方言）：
 #   - 顶层数组 = patch 列表；insert 插根（无 id）或进 group（id 指向 group 行）；

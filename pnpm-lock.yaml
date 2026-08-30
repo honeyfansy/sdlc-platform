@@ -258,6 +258,15 @@ importers:
       '@deepseek-ai/cosmokit':
         specifier: file:./vendor/@deepseek-ai/cosmokit
         version: file:packages/plugin-runtime/vendor/@deepseek-ai/cosmokit
+      '@dlc/contracts':
+        specifier: workspace:^
+        version: link:../contracts
+      '@dlc/contracts-internal':
+        specifier: workspace:^
+        version: link:../contracts-internal
+      '@dlc/tool-client':
+        specifier: workspace:^
+        version: link:../tool-client
       '@standard-schema/spec':
         specifier: file:./vendor/@standard-schema/spec
         version: file:packages/plugin-runtime/vendor/@standard-schema/spec
