@@ -8,3 +8,7 @@ reports/
 .venv/
 __pycache__/
 *.pyc
+
+# 观测事件落盘产物（运行时生成）
+events/
+packages/api/events/
