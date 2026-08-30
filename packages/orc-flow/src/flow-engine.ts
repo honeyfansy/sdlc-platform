@@ -538,6 +538,11 @@ export class FlowEngineImpl implements FlowEngine {
       ...(extra as Partial<TraceEvent>),
     };
     await this.observability.emit(event);
+    // 阶段落态（stage-end / human-gate）后冲刷观测缓冲：事件及时落盘 + OTLP 上报。
+    // fire-and-forget 旁路，失败不阻断主流程（与 emit 同风格）。
+    if (type === 'stage-end' || type === 'human-gate') {
+      void this.observability.flush().catch(() => {});
+    }
   }
 
   /**

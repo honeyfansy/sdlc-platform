@@ -57,6 +57,11 @@ export default defineConfig({
       component: './Config',
     },
     {
+      name: '观测/日志',
+      path: '/observability',
+      component: './Observability',
+    },
+    {
       path: '/login',
       component: './Login',
       layout: false,

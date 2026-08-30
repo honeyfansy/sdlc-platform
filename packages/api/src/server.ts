@@ -27,7 +27,8 @@ const runtime = await assemble({
   ...(sidecarBaseUrl ? { sidecarBaseUrl } : {}),
   databaseUrl,
 });
-const app = buildApp(runtime);
+// 生产/本地 listen 开启结构化请求日志（pino），便于排查；测试走 buildApp 默认静默。
+const app = buildApp(runtime, { logger: true });
 
 try {
   await app.listen({ port, host });
@@ -36,3 +37,17 @@ try {
   console.error('[@dlc/api] failed to start:', err);
   process.exit(1);
 }
+
+// 优雅退出：冲刷观测缓冲（事件落盘 + OTLP 上报）后关闭，防退出丢观测事件。
+async function shutdown(signal: string): Promise<void> {
+  app.log.info({ signal }, 'shutting down');
+  try {
+    await runtime.observability.flush();
+  } catch (err) {
+    app.log.error({ err }, 'observability flush failed during shutdown');
+  }
+  await app.close();
+  process.exit(0);
+}
+process.on('SIGINT', () => void shutdown('SIGINT'));
+process.on('SIGTERM', () => void shutdown('SIGTERM'));

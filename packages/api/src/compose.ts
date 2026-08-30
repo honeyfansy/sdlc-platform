@@ -27,7 +27,6 @@
 import type {
   ArtifactStore,
   ConfigService,
-  Observability,
   ToolExecutor,
   ToolHealth,
 } from '@dlc/contracts-internal';
@@ -55,8 +54,8 @@ import {
   ensureAuditLogSchema,
   ensureProjectSnapshotSchema,
 } from '@dlc/orc-flow';
-import type { FlowEngineOptions } from '@dlc/orc-flow';
-import { MemoryJsonlSink, ObservabilityImpl } from '@dlc/observability';
+import type { AuditRepository, FlowEngineOptions } from '@dlc/orc-flow';
+import { ObservabilityImpl } from '@dlc/observability';
 import { SidecarHttpClient } from '@dlc/tool-client';
 import {
   createInMemoryOrgRepository,
@@ -122,10 +121,12 @@ export interface ComposedRuntime {
   flowEngine: FlowEngineImpl;
   artifactStore: ArtifactStore;
   configService: ConfigService;
-  observability: Observability;
+  observability: ObservabilityImpl;
   toolExecutor: ToolExecutor;
   /** 组织与需求管理域仓储（用户/团队/成员/需求/阶段分配）。 */
   org: OrgRepository;
+  /** 审计仓储（Postgres 时暴露给 api 查询日志；测试无 pool 时 undefined）。 */
+  auditRepository?: AuditRepository;
 }
 
 /**
@@ -157,7 +158,13 @@ export async function assemble(options: AssembleOptions = {}): Promise<ComposedR
   const repository = pool ? new PostgresTemplateRepository(pool) : new InMemoryTemplateRepository();
   await repository.save(DEFAULT_TEMPLATE); // bootstrap：active 模板入仓（Postgres UPSERT / 内存均幂等）
   const configService = new ConfigServiceImpl({ repository });
-  const observability = new ObservabilityImpl({ sink: new MemoryJsonlSink() });
+  // 观测：默认 FileJsonlSink（落盘 events/，可 DLC_OBS_EVENTS_DIR 覆盖）；
+  // exporter 默认 Mock，设 DLC_OTLP_ENDPOINT 时自动切 HttpOtlpExporter（Langfuse OTLP 上报）。
+  const observability = new ObservabilityImpl({});
+  // 审计仓储（Postgres 时暴露给 api 查询；测试无 pool 时为 undefined，走 InMemory）
+  const auditRepository: AuditRepository | undefined = pool
+    ? new PostgresAuditRepository(pool)
+    : undefined;
 
   // ---- 依赖注入接线（单向无环）----
   const gateChain = new GateChainImpl({ artifactStore, observability }); // l3Evaluator 缺省 MockEvaluator
@@ -176,7 +183,7 @@ export async function assemble(options: AssembleOptions = {}): Promise<ComposedR
     ...(pool
       ? {
           pipelineStateStore: new PostgresPipelineStateStore(pool),
-          auditRepository: new PostgresAuditRepository(pool),
+          auditRepository,
         }
       : {}),
     ...(options.namespace !== undefined ? { namespace: options.namespace } : {}),
@@ -185,5 +192,5 @@ export async function assemble(options: AssembleOptions = {}): Promise<ComposedR
   };
   const flowEngine = new FlowEngineImpl(flowEngineOptions);
 
-  return { flowEngine, artifactStore, configService, observability, toolExecutor, org };
+  return { flowEngine, artifactStore, configService, observability, toolExecutor, org, auditRepository };
 }

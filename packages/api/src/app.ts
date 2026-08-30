@@ -33,7 +33,7 @@ import type {
   SubmitDecisionInput,
 } from '@dlc/contracts-internal';
 import { StageNotFoundError, StateGuardError, WorkflowNotFoundError } from '@dlc/orc-flow';
-import type { FlowEngineImpl } from '@dlc/orc-flow';
+import type { AuditRepository, FlowEngineImpl } from '@dlc/orc-flow';
 import {
   artifactPutBodySchema,
   paramsSchema,
@@ -52,6 +52,8 @@ export interface AppDeps {
   configService: ConfigService;
   observability: Observability;
   org: OrgRepository;
+  /** 审计仓储（Postgres 时供日志查询；测试无 pool 时 undefined）。 */
+  auditRepository?: AuditRepository;
 }
 
 export interface BuildAppOptions {
@@ -163,6 +165,18 @@ export function buildApp(deps: AppDeps, options: BuildAppOptions = {}): FastifyI
   registerOrgRoutes(app, { org: deps.org, flowEngine: deps.flowEngine });
   registerDingtalkRoutes(app, { org: deps.org });
   registerDingtalkSyncRoutes(app, { org: deps.org });
+
+  // =========================================================================
+  // 观测 / 日志排查（观测诊断 + 最近审计记录）
+  // =========================================================================
+
+  app.get('/api/v1/observability/diagnostics', async () => {
+    const obs = deps.observability as unknown as { getDiagnostics?: () => unknown };
+    const diagnostics =
+      typeof obs.getDiagnostics === 'function' ? obs.getDiagnostics() : { totalEvents: -1 };
+    const recentAudit = deps.auditRepository ? await deps.auditRepository.list({}) : [];
+    return { diagnostics, recentAudit: recentAudit.slice(-100).reverse() };
+  });
 
   // =========================================================================
   // 统一错误映射（AT-6：业务状态不进这里；这里只处理协议/校验/领域冲突）
