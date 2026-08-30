@@ -26,7 +26,7 @@ apps/web
     ├── constants/
     │   └── index.ts       # 全局常量（APP_NAME / DEFAULT_API_BASE）
     ├── pages/
-    │   ├── Dashboard/     # 看板（契约#6 pipeline.json 数据协议）
+    │   ├── Dashboard/     # 看板（契约#2 pipeline.json 数据协议）
     │   ├── Approvals/     # 审批台（approve / reject / retry-stage 命令）
     │   ├── Artifacts/     # 产物库（契约#2 ArtifactRef）
     │   └── Config/        # 配置台（F-1000 FlowTemplate）

@@ -27,6 +27,7 @@
 import type {
   ArtifactStore,
   ConfigService,
+  QualityArchive,
   ToolExecutor,
   ToolHealth,
 } from '@dlc/contracts-internal';
@@ -57,6 +58,7 @@ import {
 import type { AuditRepository, FlowEngineOptions } from '@dlc/orc-flow';
 import { ObservabilityImpl } from '@dlc/observability';
 import { SidecarHttpClient } from '@dlc/tool-client';
+import { InMemoryQualityArchive } from '@dlc/quality-archive';
 import {
   createInMemoryOrgRepository,
   DEFAULT_REQUIREMENT_TEMPLATE,
@@ -64,6 +66,8 @@ import {
   PostgresOrgRepository,
   type OrgRepository,
 } from '@dlc/org';
+import { InMemoryPromptLibrary, type PromptLibrary } from '@dlc/prompt-library';
+import { InMemoryKnowledgeLibrary, type KnowledgeLibrary } from '@dlc/knowledge-base';
 
 /** 确定性成功结果（所有阶段缺省输出；真实边车返回前仅作占位）。 */
 export const MOCK_SUCCESS_RESULT: StageResult = {
@@ -127,6 +131,12 @@ export interface ComposedRuntime {
   org: OrgRepository;
   /** 审计仓储（Postgres 时暴露给 api 查询日志；测试无 pool 时 undefined）。 */
   auditRepository?: AuditRepository;
+  /** 产物质量档案（M-QA-01：BHS+成败记录 + 双周汇总；供后续路由查询）。 */
+  qualityArchive: QualityArchive;
+  /** prompt 模板库（G-08 / WBS 3.6：promptRef → 模板 CRUD；G-20 模板库 UI 数据源）。 */
+  promptLibrary: PromptLibrary;
+  /** 知识库（G-01 / WBS 3.3：条目 CRUD + 检索 + AI 写回 + 导入；G-21 知识导入数据源）。 */
+  knowledgeLibrary: KnowledgeLibrary;
 }
 
 /**
@@ -165,6 +175,13 @@ export async function assemble(options: AssembleOptions = {}): Promise<ComposedR
   const auditRepository: AuditRepository | undefined = pool
     ? new PostgresAuditRepository(pool)
     : undefined;
+  // 质量档案（M-QA-01，WBS 4.4）：MVP 内存实现（重启不持久）；Postgres 时留 TODO 接
+  // PostgresQualityArchive（ensureQualitySchema + 001-quality-archive.sql，见 @dlc/quality-archive）。
+  const qualityArchive = new InMemoryQualityArchive();
+  // prompt 模板库（G-08，WBS 3.6）：MVP InMemory（重启不持久）；集成阶段换 Postgres 实现。
+  const promptLibrary: PromptLibrary = new InMemoryPromptLibrary();
+  // 知识库（G-01，WBS 3.3）：MVP InMemory（关键词检索）；集成阶段换 Postgres + embedding 语义检索。
+  const knowledgeLibrary: KnowledgeLibrary = new InMemoryKnowledgeLibrary();
 
   // ---- 依赖注入接线（单向无环）----
   const gateChain = new GateChainImpl({ artifactStore, observability }); // l3Evaluator 缺省 MockEvaluator
@@ -186,11 +203,23 @@ export async function assemble(options: AssembleOptions = {}): Promise<ComposedR
           auditRepository,
         }
       : {}),
+    qualityArchive,
     ...(options.namespace !== undefined ? { namespace: options.namespace } : {}),
     ...(options.now !== undefined ? { now: options.now } : {}),
     ...(options.resolveTemplate !== undefined ? { resolveTemplate: options.resolveTemplate } : {}),
   };
   const flowEngine = new FlowEngineImpl(flowEngineOptions);
 
-  return { flowEngine, artifactStore, configService, observability, toolExecutor, org, auditRepository };
+  return {
+    flowEngine,
+    artifactStore,
+    configService,
+    observability,
+    toolExecutor,
+    org,
+    auditRepository,
+    qualityArchive,
+    promptLibrary,
+    knowledgeLibrary,
+  };
 }

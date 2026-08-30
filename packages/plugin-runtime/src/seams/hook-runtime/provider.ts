@@ -32,6 +32,7 @@
  * 空 violations、ok=true（阶段配置决定是否需要门禁）。
  */
 import { Context } from '@deepseek-ai/cordis'
+import type { HookRuntime as OrcHookRuntime } from '@dlc/contracts-internal'
 import { HookRuntime, type StageHook } from './definition.js'
 
 /** 预置 3 个确定性 hook（prev 前置 / post 后置门禁共用注册表，由运行时按 phase 调度）。 */
@@ -95,7 +96,8 @@ const presetHooks: StageHook[] = [
   },
 ]
 
-export class DefaultHookRuntime extends HookRuntime {
+/** 显式 implements contracts-internal 的 HookRuntime 接缝（编排层 orc-flow 只依赖该接缝，AT-1 解耦）。 */
+export class DefaultHookRuntime extends HookRuntime implements OrcHookRuntime {
   /** key = hook id；value = 注册的 hook 实现（prev/post 共用注册表，phase 在 hook 自身上）。 */
   private readonly hooks = new Map<string, StageHook>()
 

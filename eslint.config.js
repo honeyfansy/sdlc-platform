@@ -26,10 +26,14 @@ const DEP_RULES = {
   'orc-human': ['contracts', 'contracts-internal'],
   'orc-artifact': ['contracts', 'contracts-internal'],
   'orc-config': ['contracts', 'contracts-internal'],
+  'quality-archive': ['contracts', 'contracts-internal'], // M-QA-01 质量档案：叶子包，只 import 契约
+  'baseline-scripts': ['contracts'], // G-17 度量基线脚本：叶子包，只 import 契约
+  'prompt-library': ['contracts', 'contracts-internal'], // G-08 prompt 模板库：叶子包，只 import 契约
+  'knowledge-base': ['contracts', 'contracts-internal'], // G-01 知识库：叶子包，只 import 契约
   'org': [], // 组织与需求管理域（应用层业务域，叶子包：纯 TS + pg，不依赖任何 @dlc/*）
   'plugin-runtime': ['contracts', 'contracts-internal', 'tool-client', 'observability', 'orc-artifact', 'orc-gate', 'orc-flow', 'orc-config', 'orc-human'], // Cordis 插件运行时：seam Provider + 编排层装配插件
   'tool-client': ['contracts', 'contracts-internal'], // M-TOOL-01 边车 HTTP 客户端共享包（叶子：只依赖数据契约 + 接缝类型）
-  api: ['contracts', 'contracts-internal', 'orc-flow', 'orc-gate', 'orc-human', 'orc-artifact', 'orc-config', 'observability', 'tool-client', 'org'], // 组合根：依赖注入接线所有编排模块
+  api: ['contracts', 'contracts-internal', 'orc-flow', 'orc-gate', 'orc-human', 'orc-artifact', 'orc-config', 'quality-archive', 'prompt-library', 'knowledge-base', 'observability', 'tool-client', 'org'], // 组合根：依赖注入接线所有编排模块
   worker: ['contracts', 'contracts-internal', 'orc-flow', 'orc-gate', 'orc-human', 'orc-artifact', 'orc-config', 'observability', 'tool-client', 'org'], // 组合根：Temporal worker 装配
 };
 

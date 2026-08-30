@@ -147,6 +147,23 @@ export class ObservabilityImpl implements Observability {
     };
   }
 
+  /**
+   * G-06 度量看板 v1：只读事件源（内存缓冲 + 已落盘合并，不改变任何状态）。
+   * 度量聚合层（metrics.ts）的输入；缓冲与落盘不重叠（flush/persist 均先 splice 再 append，
+   * 失败回补缓冲），此处仍按 spanId 去重兜底。sink 无全量枚举（readAll 抛错）时仅返回缓冲。
+   */
+  async readEvents(): Promise<TraceEvent[]> {
+    const buffered = [...this.buffer.values()].flat();
+    const seen = new Set(buffered.map((event) => event.spanId));
+    let persisted: TraceEvent[] = [];
+    try {
+      persisted = await this.sink.readAll();
+    } catch {
+      persisted = [];
+    }
+    return [...buffered, ...persisted.filter((event) => !seen.has(event.spanId))];
+  }
+
   private ingest(events: TraceEvent[]): void {
     for (const event of events) {
       try {

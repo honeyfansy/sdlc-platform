@@ -1,0 +1,29 @@
+-- 001-quality-archive.sql — M-QA-01 产物质量档案表（append-only，旁路写入）DDL 占位
+--
+-- 用法（集成阶段）：
+--   运行时：`ensureQualitySchema(pool)`（src/index.ts）幂等执行本文件。
+--   运维/迁移：psql "$DATABASE_URL" -f packages/quality-archive/src/sql/001-quality-archive.sql
+--
+-- 设计语义：
+--   - append-only：每次阶段终态（done/blocked/failed）插一行，不 UPDATE、不 DELETE；
+--   - 旁路：写入失败只记日志不阻断主流程（与 audit/observability 同风格）；
+--   - 双周汇总（轻量学习闭环输入）：GROUP BY stage_id 聚合 done/blocked/failed + AVG(bhs_score)，
+--     suggestions 由 generateQualitySuggestions 纯函数生成（学习对象是规则，不是 AI 自身）。
+--
+-- TODO(Postgres)：集成阶段落地以下 DDL（MVP 仅内存实现，本文件为占位）。
+-- CREATE TABLE IF NOT EXISTS quality_archive (
+--   id           text        NOT NULL,
+--   project_id   text        NOT NULL,
+--   stage_id     text        NOT NULL,
+--   artifact_id  text        NOT NULL,
+--   trace_id     text        NOT NULL,
+--   outcome      text        NOT NULL,  -- done / blocked / failed
+--   bhs_score    integer,               -- 0-100（调用方算好传入，可空）
+--   failure_code text,
+--   reason       text,
+--   tokens       integer,
+--   retries      integer,
+--   created_at   timestamptz NOT NULL,  -- 与 ArtifactQualityEntry.timestamp 对齐
+--   PRIMARY KEY (id)
+-- );
+-- CREATE INDEX IF NOT EXISTS idx_quality_archive_stage_created ON quality_archive (stage_id, created_at);

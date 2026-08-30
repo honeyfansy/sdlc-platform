@@ -1,0 +1,36 @@
+{
+  "name": "@dlc/prompt-library",
+  "version": "0.1.0",
+  "private": true,
+  "description": "prompt 模板库（WBS 3.6）：promptRef → 模板 CRUD；与 StageConfig.promptRef 衔接，版本管理 + 升级影响评估",
+  "type": "module",
+  "main": "./dist/index.js",
+  "types": "./dist/index.d.ts",
+  "exports": {
+    ".": {
+      "types": "./dist/index.d.ts",
+      "import": "./dist/index.js"
+    }
+  },
+  "files": [
+    "dist"
+  ],
+  "engines": {
+    "node": ">=24.0.0"
+  },
+  "scripts": {
+    "build": "tsc -p tsconfig.json",
+    "lint": "eslint \"src/**/*.ts\"",
+    "test": "vitest run --passWithNoTests",
+    "clean": "rm -rf dist"
+  },
+  "dependencies": {
+    "@dlc/contracts": "workspace:^",
+    "@dlc/contracts-internal": "workspace:^"
+  },
+  "devDependencies": {
+    "@types/node": "^24.13.3",
+    "@types/pg": "^8.23.1",
+    "typescript": "^5.9.3"
+  }
+}

@@ -324,4 +324,37 @@ describe('sdlcPipelineWorkflow 端到端', () => {
     },
     TEST_TIMEOUT,
   );
+
+  // =========================================================================
+  // 7. G-09 长任务心跳：阶段执行前后各发一条 tool-call/heartbeat 观测事件（MVP 探活）
+  // =========================================================================
+
+  it(
+    '执行一个阶段后，observability 事件流含 heartbeat（tool-call/status=heartbeat，start+end）',
+    async () => {
+      const projectId = 'proj-heartbeat';
+      const { handle } = await startPipeline(
+        client,
+        projectId,
+        templateInput(singleStageTemplate()),
+        { taskQueue: TASK_QUEUE },
+      );
+      const final = await handle.result();
+      expect(final.stages.prepare?.status).toBe('done');
+
+      const heartbeats = mocks.observability.events.filter(
+        (e) => e.type === 'tool-call' && e.status === 'heartbeat',
+      );
+      // MVP 语义：执行前后各一条（start 无 metrics；end 记录 durationMs）
+      expect(heartbeats.length).toBeGreaterThanOrEqual(2);
+      const phases = heartbeats.map((e) => (e as { phase?: string }).phase);
+      expect(phases).toContain('start');
+      expect(phases).toContain('end');
+      // 事件按执行顺序排列：start 在前，end 在后
+      expect(phases.indexOf('start')).toBeLessThan(phases.indexOf('end'));
+      const end = heartbeats.find((e) => (e as { phase?: string }).phase === 'end');
+      expect(end?.metrics?.durationMs).toBeDefined();
+    },
+    TEST_TIMEOUT,
+  );
 });

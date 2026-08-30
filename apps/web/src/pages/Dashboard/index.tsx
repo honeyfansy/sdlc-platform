@@ -14,11 +14,17 @@ import {
   Timeline,
   Typography,
 } from 'antd';
-import type { PipelineJson, StageState } from '@/services/typings';
+import type {
+  HumanGateConfig,
+  PipelineJson,
+  StageConfig,
+  StageState,
+} from '@/services/typings';
 import {
   getHealth,
   getPipeline,
   getRunning,
+  getStageConfigs,
   startProject,
 } from '@/services/pipeline';
 import StageStatusTag from '@/components/StageStatusTag';
@@ -43,6 +49,7 @@ export default function Dashboard() {
     return q.get('projectId') ?? loadSavedProjectId();
   });
   const [pipeline, setPipeline] = useState<PipelineJson | null>(null);
+  const [stageConfigs, setStageConfigs] = useState<Record<string, StageConfig> | null>(null);
   const [running, setRunning] = useState<boolean | null>(null);
   const [loadedFor, setLoadedFor] = useState<string>('');
   const [loading, setLoading] = useState(false);
@@ -67,18 +74,21 @@ export default function Dashboard() {
       setLoading(true);
       setError(null);
       try {
-        // pipeline 为主数据；running 失败不阻塞（如旧后端无该路由时容错）
-        const [data, runningResult] = await Promise.all([
+        // pipeline 为主数据；running / stage-configs 失败不阻塞（如旧后端无该路由时容错）
+        const [data, runningResult, configs] = await Promise.all([
           getPipeline(trimmed),
           getRunning(trimmed).catch(() => ({ running: false })),
+          getStageConfigs(trimmed).catch(() => null),
         ]);
         setPipeline(data);
         setRunning(runningResult.running);
+        setStageConfigs(configs);
         setLoadedFor(trimmed);
         saveProjectId(trimmed);
       } catch (err) {
         setPipeline(null);
         setRunning(null);
+        setStageConfigs(null);
         if (getHttpStatus(err) === 404) {
           setError(`项目 "${trimmed}" 尚未启动（pipeline 404）— 请先点击「启动项目」。`);
         } else {
@@ -203,7 +213,13 @@ export default function Dashboard() {
                     {state.updatedAt}
                   </Typography.Text>
                 ),
-                children: <StageDetail stageId={stageId} state={state} />,
+                children: (
+                  <StageDetail
+                    stageId={stageId}
+                    state={state}
+                    stageConfig={stageConfigs?.[stageId]}
+                  />
+                ),
               }))}
             />
           </Space>
@@ -221,8 +237,16 @@ export default function Dashboard() {
   );
 }
 
-/** 单个阶段的详情卡片（状态 / 模式 / 失败信息 / 门禁报告 / 产物）。 */
-function StageDetail({ stageId, state }: { stageId: string; state: StageState }) {
+/** 单个阶段的详情卡片（状态 / 模式 / 人工把关档位 / 失败信息 / 门禁报告 / 产物）。 */
+function StageDetail({
+  stageId,
+  state,
+  stageConfig,
+}: {
+  stageId: string;
+  state: StageState;
+  stageConfig?: StageConfig;
+}) {
   const modeLabel = STAGE_MODE_LABEL[state.mode] ?? state.mode;
   const items = [
     { key: 'mode', label: '模式', children: <Tag>{modeLabel}</Tag> },
@@ -231,6 +255,15 @@ function StageDetail({ stageId, state }: { stageId: string; state: StageState })
       label: '状态',
       children: <StageStatusTag status={state.status} />,
     },
+    ...(stageConfig?.humanGate
+      ? [
+          {
+            key: 'humanGate',
+            label: '人工把关',
+            children: <HumanGateTierTag humanGate={stageConfig.humanGate} />,
+          },
+        ]
+      : []),
     { key: 'updatedAt', label: '更新时间', children: state.updatedAt },
     {
       key: 'artifacts',
@@ -333,5 +366,32 @@ function StageDetail({ stageId, state }: { stageId: string; state: StageState })
         />
       )}
     </Card>
+  );
+}
+
+/** 人工把关三档徽标（契约#4 HumanGateConfig.tier，WBS 4.3）。 */
+const HUMAN_GATE_TIER_META: Record<string, { label: string; color: string }> = {
+  auto: { label: 'auto 自动（10% 抽检）', color: 'default' },
+  conditional: { label: 'conditional 条件暂停（高危出口）', color: 'orange' },
+  boundary: { label: 'boundary 边界必验', color: 'red' },
+};
+
+function HumanGateTierTag({ humanGate }: { humanGate: HumanGateConfig }) {
+  if (humanGate.enabled !== true) {
+    return <Tag>未开启</Tag>;
+  }
+  // 未标 tier 默认 boundary（向后兼容：enabled 即强制人工）。
+  const tier = humanGate.tier ?? 'boundary';
+  const meta = HUMAN_GATE_TIER_META[tier] ?? HUMAN_GATE_TIER_META.boundary;
+  return (
+    <Space size={4} wrap>
+      <Tag color={meta.color}>{meta.label}</Tag>
+      {humanGate.blocking === true && <Tag color="red">阻断式</Tag>}
+      {humanGate.reviewerRoles && humanGate.reviewerRoles.length > 0 && (
+        <Typography.Text type="secondary" style={{ fontSize: 12 }}>
+          评审角色：{humanGate.reviewerRoles.join('、')}
+        </Typography.Text>
+      )}
+    </Space>
   );
 }

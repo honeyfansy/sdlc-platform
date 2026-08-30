@@ -16,7 +16,7 @@ export { GateChainImpl } from './gate-chain.js';
 export type { GateChainDeps } from './gate-chain.js';
 
 // L1 / L2
-export { runL1, L1_META_HEADER_SCHEMA } from './l1.js';
+export { runL1, L1_META_HEADER_SCHEMA, isContractVersionCompatible, requireReviewedGate } from './l1.js';
 export { driftCheck, runL2 } from './l2.js';
 
 // B1 覆盖率门禁：AC 基线结构 + 用例计划完整度（AC 映射率）纯函数 + report-only 门禁判定

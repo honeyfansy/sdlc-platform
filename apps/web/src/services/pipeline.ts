@@ -7,6 +7,7 @@ import type {
   HealthResult,
   PipelineJson,
   RunningResult,
+  StageConfigsResult,
   StartWorkflowResult,
 } from './typings';
 
@@ -27,6 +28,14 @@ export function getPipeline(projectId: string): Promise<PipelineJson> {
 export function getRunning(projectId: string): Promise<RunningResult> {
   return dlcRequest<RunningResult>(
     `/api/v1/projects/${encodeURIComponent(projectId)}/running`,
+    { method: 'GET' },
+  );
+}
+
+/** GET /api/v1/projects/:projectId/stage-configs → Record<stageId, StageConfig>（含 humanGate.tier，G-04） */
+export function getStageConfigs(projectId: string): Promise<StageConfigsResult> {
+  return dlcRequest<StageConfigsResult>(
+    `/api/v1/projects/${encodeURIComponent(projectId)}/stage-configs`,
     { method: 'GET' },
   );
 }

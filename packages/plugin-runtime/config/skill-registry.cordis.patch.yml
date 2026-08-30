@@ -1,14 +1,21 @@
 # skill-registry patch：在空 profile 根上 insert「skill 实体 + 组合」seam 的 Provider + Consumer。
 #
-# 回答「一个需求既有前端又有后台，开发 agent 怎么要求」：标准答案是**组合多个 skill**
-# （前端 skill + 后台 skill 并存），不是定制「前端+后台全栈 skill」（定制合并会组合
-# 爆炸：N 个维度 → 2^N 种定制组合，不可维护）。
+# ── G-10a：StageHandler 按 skill 路由的 skill 注册表真实化 ───────────────────
+# 注册表预置 SK-01~SK-07 真实 skill 实体（对应 WBS/CLAUDE.md 的 7 个子 Skill），
+# 每个映射一个 SDLC 阶段（stage）：SK-01 requirements-skill（'req'）→ SK-02
+# architecture-skill（'arch'）→ SK-03 development-skill（'dev'）→ SK-04
+# testing-skill（'test'）→ SK-05 documentation-skill（'doc'）；SK-06
+# orchestration-skill / SK-07 monitoring-skill 是跨阶段层 skill（stage='*'）。
 #
-# skill = 可插拔能力包（agent + 规范 + 工具 + 产物类型），按维度注册进 `ctx.skills`
-# （维度即寻址键），Consumer 经 inject 依赖就绪后用 resolve(['frontend','backend'])
-# 取回一组 skill（组合）。对应业界做法：OpenHands 多 skill 并存 / ChatDev
-# skills.allow 列表 / Dify 工具列表 —— 都是可插拔能力包的组合，不是定制合并
-# （见 src/seams/skill-registry/definition.ts 文件头注释）。
+# 路由语义（stage → skill → handler 分派）：StageHandler 经
+# `ctx.skills.resolveByStage(stageId)` 取回该 stage 对应的 skill（stage 专属 +
+# 跨阶段层随行），再按 skill.agent 找执行体、按 lintRules / testFramework /
+# coverageFloor 挂门禁、按 artifactTypes 校验产物。本 seam 只提供注册表真实化
+# （注册 + 解析 + 列出）；orc-flow / worker 侧的真正路由接线（消费 StageConfig.agent
+# + 分派执行）属 G-10 后续（见 src/seams/skill-registry/definition.ts 文件头注释）。
+#
+# 保留的组合语义：skill = 可插拔能力包（agent + 规范 + 工具 + 产物类型），除按 stage
+# 路由外，也可按维度经 `resolve(dimensions)` 组合寻址（一个需求挂多个能力包）。
 #
 # patch 行语法（cordis-plugin-include 方言）：
 #   - 顶层数组 = patch 列表；insert 插根（无 id）或进 group（id 指向 group 行）；

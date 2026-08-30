@@ -13,5 +13,6 @@ export * from './span-tree.js';
 export * from './jsonl-sink.js';
 export * from './bhs.js';
 export * from './cost.js';
+export * from './metrics.js';
 export * from './otlp.js';
 export * from './impl.js';

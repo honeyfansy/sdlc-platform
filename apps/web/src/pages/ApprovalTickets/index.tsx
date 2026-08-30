@@ -1,0 +1,362 @@
+import { useCallback, useEffect, useState } from 'react';
+import {
+  Alert,
+  App,
+  Button,
+  Card,
+  Form,
+  Input,
+  Modal,
+  Radio,
+  Select,
+  Space,
+  Table,
+  Tabs,
+  Tag,
+} from 'antd';
+import type { ColumnsType } from 'antd/es/table';
+import {
+  createApprovalTicket,
+  decideApprovalTicket,
+  listApprovalTickets,
+  type ApprovalTicket,
+  type ApprovalTicketStatus,
+} from '@/services/approval';
+import { loadSavedReviewer, saveReviewer } from '@/utils/storage';
+
+/**
+ * G-15 高危操作审批单（WBS 7.2/5.6）：待批队列 + 异步审批 + 审计记录。
+ *
+ * 高危操作（AI 产物合并/发布/删除、依赖源变更等）创建审批单 → 待批队列；
+ * 审批异步进行，任一审批人裁决即定案（approve → 通过 / reject → 驳回），终态不可再裁决。
+ * MVP：列表（Tab 按状态过滤）+ 创建表单 + 裁决按钮；RACI 审批角色写入（按项目/阶段自动
+ * 推导审批人）与审批单 → 工作流引擎联动（裁决后自动放行/回滚高危操作）留集成阶段。
+ */
+export default function ApprovalTickets() {
+  const { message } = App.useApp();
+  const [loading, setLoading] = useState(false);
+  const [tickets, setTickets] = useState<ApprovalTicket[]>([]);
+  const [statusTab, setStatusTab] = useState<ApprovalTicketStatus | 'all'>('pending');
+  const [createOpen, setCreateOpen] = useState(false);
+  const [submitting, setSubmitting] = useState(false);
+  const [createForm] = Form.useForm();
+
+  /** 裁决中的审批单（null = 未打开裁决弹窗）。 */
+  const [deciding, setDeciding] = useState<ApprovalTicket | null>(null);
+  const [decideForm] = Form.useForm();
+
+  const load = useCallback(
+    async (status: ApprovalTicketStatus | 'all') => {
+      setLoading(true);
+      try {
+        setTickets(
+          await listApprovalTickets(status === 'all' ? undefined : { status }),
+        );
+      } catch (err) {
+        message.error(err instanceof Error ? err.message : String(err));
+      } finally {
+        setLoading(false);
+      }
+    },
+    [message],
+  );
+
+  useEffect(() => {
+    void load(statusTab);
+  }, [load, statusTab]);
+
+  const riskTag = (risk: ApprovalTicket['risk']) =>
+    risk === 'critical' ? <Tag color="red">critical</Tag> : <Tag color="orange">high</Tag>;
+
+  const statusTag = (status: ApprovalTicketStatus) =>
+    status === 'pending' ? (
+      <Tag color="gold">待批</Tag>
+    ) : status === 'approved' ? (
+      <Tag color="success">已通过</Tag>
+    ) : (
+      <Tag color="error">已驳回</Tag>
+    );
+
+  const columns: ColumnsType<ApprovalTicket> = [
+    { title: '审批单', dataIndex: 'id', key: 'id', ellipsis: true, width: 200 },
+    { title: '需求', dataIndex: 'requirementId', key: 'requirementId', ellipsis: true, width: 140 },
+    { title: '操作', dataIndex: 'operation', key: 'operation', width: 180 },
+    { title: '风险', dataIndex: 'risk', key: 'risk', width: 90, render: riskTag },
+    { title: '状态', dataIndex: 'status', key: 'status', width: 90, render: statusTag },
+    { title: '发起人', dataIndex: 'requesterId', key: 'requesterId', width: 130, ellipsis: true },
+    {
+      title: '审批人',
+      dataIndex: 'approverIds',
+      key: 'approverIds',
+      width: 180,
+      render: (ids: string[]) =>
+        Array.isArray(ids) && ids.length > 0
+          ? ids.map((id) => <Tag key={id}>{id}</Tag>)
+          : '-',
+    },
+    {
+      title: '裁决',
+      key: 'decision',
+      width: 90,
+      render: (_: unknown, ticket: ApprovalTicket) =>
+        ticket.decision ? (
+          <Tag color={ticket.decision === 'approve' ? 'green' : 'red'}>
+            {ticket.decision === 'approve' ? '通过' : '驳回'}
+          </Tag>
+        ) : (
+          '-'
+        ),
+    },
+    {
+      title: '操作',
+      key: 'actions',
+      width: 160,
+      render: (_: unknown, ticket: ApprovalTicket) =>
+        ticket.status === 'pending' ? (
+          <Space>
+            <Button
+              type="link"
+              size="small"
+              onClick={() => openDecide(ticket, 'approve')}
+            >
+              通过
+            </Button>
+            <Button type="link" size="small" danger onClick={() => openDecide(ticket, 'reject')}>
+              驳回
+            </Button>
+          </Space>
+        ) : (
+          '-'
+        ),
+    },
+    { title: '创建时间', dataIndex: 'createdAt', key: 'createdAt', width: 190 },
+    { title: '裁决时间', dataIndex: 'decidedAt', key: 'decidedAt', width: 190, render: (v?: string) => v ?? '-' },
+  ];
+
+  const closeCreate = () => {
+    setCreateOpen(false);
+    createForm.resetFields();
+  };
+
+  const handleCreate = async () => {
+    let values: Record<string, unknown>;
+    try {
+      values = (await createForm.validateFields()) as Record<string, unknown>;
+    } catch {
+      return; // 校验失败：antd 已展示字段错误
+    }
+    setSubmitting(true);
+    try {
+      const approverIds =
+        typeof values.approverIds === 'string' && values.approverIds.trim() !== ''
+          ? values.approverIds
+              .split(/[,，\s]+/)
+              .map((s: string) => s.trim())
+              .filter(Boolean)
+          : [];
+      if (approverIds.length === 0) {
+        message.error('approverIds 至少一个审批人');
+        return;
+      }
+      await createApprovalTicket({
+        requirementId: String(values.requirementId),
+        operation: String(values.operation),
+        risk: values.risk === 'critical' ? 'critical' : 'high',
+        description: String(values.description),
+        requesterId: String(values.requesterId),
+        approverIds,
+      });
+      message.success('审批单已创建，进入待批队列');
+      closeCreate();
+      setStatusTab('pending');
+      await load('pending');
+    } catch (err) {
+      message.error(err instanceof Error ? err.message : String(err));
+    } finally {
+      setSubmitting(false);
+    }
+  };
+
+  const openDecide = (ticket: ApprovalTicket, decision: 'approve' | 'reject') => {
+    setDeciding(ticket);
+    decideForm.setFieldsValue({
+      decision,
+      approverId: loadSavedReviewer(),
+      comment: '',
+    });
+  };
+
+  const closeDecide = () => {
+    setDeciding(null);
+    decideForm.resetFields();
+  };
+
+  const handleDecide = async () => {
+    if (deciding === null) return;
+    let values: { approverId: string; decision: 'approve' | 'reject'; comment?: string };
+    try {
+      values = (await decideForm.validateFields()) as {
+        approverId: string;
+        decision: 'approve' | 'reject';
+        comment?: string;
+      };
+    } catch {
+      return;
+    }
+    saveReviewer(values.approverId);
+    setSubmitting(true);
+    try {
+      const decided = await decideApprovalTicket(deciding.id, values);
+      message.success(decided.status === 'approved' ? '已通过该审批单' : '已驳回该审批单');
+      closeDecide();
+      await load(statusTab);
+    } catch (err) {
+      message.error(err instanceof Error ? err.message : String(err));
+    } finally {
+      setSubmitting(false);
+    }
+  };
+
+  return (
+    <Space direction="vertical" size="large" style={{ display: 'flex' }}>
+      <Card
+        title="高危操作审批单"
+        extra={
+          <Space>
+            <Button onClick={() => void load(statusTab)} loading={loading}>
+              刷新
+            </Button>
+            <Button type="primary" onClick={() => setCreateOpen(true)}>
+              创建审批单
+            </Button>
+          </Space>
+        }
+      >
+        <Alert
+          type="info"
+          showIcon
+          style={{ marginBottom: 16 }}
+          message="G-15：高危操作需审批（WBS 7.2/5.6）"
+          description={
+            <>
+              高危操作（AI 产物合并/发布/删除、依赖源变更等）创建审批单进入待批队列，审批
+              <b>异步</b>进行、不阻塞流程；任一审批人裁决即定案（approve → 通过 / reject →
+              驳回），终态不可再裁决。整单即审计记录：发起人 / 审批人（RACI 的 A 角色）/
+              裁决结果 / 裁决时间留痕。审批单 → 工作流引擎联动（裁决后自动执行/回滚高危操作）
+              与 RACI 审批角色自动推导留集成阶段。
+            </>
+          }
+        />
+        <Tabs
+          activeKey={statusTab}
+          onChange={(key) => setStatusTab(key as ApprovalTicketStatus | 'all')}
+          items={[
+            { key: 'pending', label: '待批队列' },
+            { key: 'approved', label: '已通过' },
+            { key: 'rejected', label: '已驳回' },
+            { key: 'all', label: '全部' },
+          ]}
+        />
+        <Table<ApprovalTicket>
+          rowKey="id"
+          loading={loading}
+          columns={columns}
+          dataSource={tickets}
+          pagination={{ pageSize: 10, showSizeChanger: false }}
+          locale={{ emptyText: '暂无审批单，点击「创建审批单」发起高危操作审批' }}
+        />
+      </Card>
+
+      <Modal
+        title="创建高危操作审批单"
+        open={createOpen}
+        onOk={() => void handleCreate()}
+        confirmLoading={submitting}
+        onCancel={closeCreate}
+        width={560}
+      >
+        <Form form={createForm} layout="vertical">
+          <Form.Item
+            name="requirementId"
+            label="需求 ID"
+            rules={[{ required: true, message: '必填' }]}
+          >
+            <Input placeholder="如 req-xxx / 项目 ID" />
+          </Form.Item>
+          <Form.Item
+            name="operation"
+            label="高危操作"
+            rules={[{ required: true, message: '必填' }]}
+          >
+            <Input placeholder="如 merge-artifact / publish-artifact / delete-artifact / change-dependency-source" />
+          </Form.Item>
+          <Form.Item name="risk" label="风险等级" rules={[{ required: true, message: '必填' }]}>
+            <Select
+              placeholder="选择风险等级"
+              options={[
+                { value: 'high', label: 'high（高风险）' },
+                { value: 'critical', label: 'critical（致命风险）' },
+              ]}
+            />
+          </Form.Item>
+          <Form.Item
+            name="description"
+            label="操作说明"
+            rules={[{ required: true, message: '必填' }]}
+          >
+            <Input.TextArea rows={3} placeholder="高危操作内容与影响面说明" />
+          </Form.Item>
+          <Form.Item
+            name="requesterId"
+            label="发起人 ID"
+            rules={[{ required: true, message: '必填' }]}
+          >
+            <Input placeholder="发起高危操作的工程师用户 ID" />
+          </Form.Item>
+          <Form.Item
+            name="approverIds"
+            label="审批人 ID（逗号分隔，可多人）"
+            rules={[{ required: true, message: '必填' }]}
+          >
+            <Input placeholder="如 u-approver-1, u-approver-2" />
+          </Form.Item>
+        </Form>
+      </Modal>
+
+      <Modal
+        title={`裁决审批单：${deciding?.id ?? ''}`}
+        open={deciding !== null}
+        onOk={() => void handleDecide()}
+        confirmLoading={submitting}
+        onCancel={closeDecide}
+        width={480}
+      >
+        <Alert
+          type="warning"
+          showIcon
+          style={{ marginBottom: 16 }}
+          message={`操作：${deciding?.operation ?? ''}（${deciding?.risk ?? ''}）`}
+          description={deciding?.description}
+        />
+        <Form form={decideForm} layout="vertical">
+          <Form.Item
+            name="approverId"
+            label="审批人 ID"
+            rules={[{ required: true, message: '必填' }]}
+          >
+            <Input placeholder="你的用户 ID（RACI 的 A 角色）" />
+          </Form.Item>
+          <Form.Item name="decision" label="裁决" rules={[{ required: true, message: '必填' }]}>
+            <Radio.Group>
+              <Radio value="approve">通过（approve）</Radio>
+              <Radio value="reject">驳回（reject）</Radio>
+            </Radio.Group>
+          </Form.Item>
+          <Form.Item name="comment" label="裁决意见（驳回时建议填写原因）">
+            <Input.TextArea rows={3} placeholder="可选" />
+          </Form.Item>
+        </Form>
+      </Modal>
+    </Space>
+  );
+}

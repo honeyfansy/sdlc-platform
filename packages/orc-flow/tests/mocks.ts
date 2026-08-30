@@ -12,6 +12,7 @@ import type {
   GateChain,
   GateChainInput,
   HITLOrchestrator,
+  HookRuntime,
   HumanGateRequest,
   MergeAndLockInput,
   Observability,
@@ -206,6 +207,8 @@ export class MemoryConfigService implements ConfigService {
         promptRef: node.config?.promptRef,
         gates: node.config?.gates !== undefined ? [node.config.gates] : [],
         humanGate: node.config?.humanGate,
+        prevHooks: node.config?.prevHooks,
+        postHooks: node.config?.postHooks,
       };
     }
     return {
@@ -297,6 +300,25 @@ export class MemoryObservability implements Observability {
 }
 
 // ---------------------------------------------------------------------------
+// M-HOOK-01 HookRuntime（内存假实现）
+// ---------------------------------------------------------------------------
+
+export class MemoryHookRuntime implements HookRuntime {
+  /** `${phase}:${stageId}` → 结果（缺省 ok=true 空 violations）。 */
+  results = new Map<string, { ok: boolean; violations: string[] }>();
+  calls: Array<{ phase: 'pre' | 'post'; stageId: string; input: { artifacts: string[]; source?: string } }> = [];
+
+  async runHooks(
+    phase: 'pre' | 'post',
+    stageId: string,
+    input: { artifacts: string[]; source?: string },
+  ): Promise<{ ok: boolean; violations: string[] }> {
+    this.calls.push({ phase, stageId, input });
+    return this.results.get(`${phase}:${stageId}`) ?? { ok: true, violations: [] };
+  }
+}
+
+// ---------------------------------------------------------------------------
 // Harness：把 6 个 mock 接进 FlowEngineImpl
 // ---------------------------------------------------------------------------
 
@@ -308,6 +330,7 @@ export interface Harness {
   config: MemoryConfigService;
   tool: MemoryToolExecutor;
   obs: MemoryObservability;
+  hooks: MemoryHookRuntime;
   /** 确定性时钟（每调用 +1 秒，保证 spanId/timestamp 不冲突）。 */
   clock: () => string;
 }
@@ -321,6 +344,8 @@ export function createHarness(opts?: {
   pipelineStateStore?: PipelineStateStore;
   /** 可选：注入审计日志仓储（审计链落库验证用）。 */
   auditRepository?: AuditRepository;
+  /** 可选：注入阶段 hook 执行器（M-HOOK-01；缺省注入 MemoryHookRuntime）。 */
+  hookRuntime?: HookRuntime;
 }): Harness {
   const gate = new MemoryGateChain();
   const hitl = new MemoryHITL();
@@ -328,6 +353,7 @@ export function createHarness(opts?: {
   const config = new MemoryConfigService();
   const tool = new MemoryToolExecutor();
   const obs = new MemoryObservability();
+  const hooks = opts?.hookRuntime ?? new MemoryHookRuntime();
   let tick = 0;
   const clock = () => {
     const s = String(tick++ % 60).padStart(2, '0');
@@ -339,6 +365,7 @@ export function createHarness(opts?: {
     maxRollbacks: opts?.maxRollbacks,
     pipelineStateStore: opts?.pipelineStateStore,
     auditRepository: opts?.auditRepository,
+    hookRuntime: hooks,
     gateChain: gate,
     hitlOrchestrator: hitl,
     artifactStore: store,
@@ -347,7 +374,7 @@ export function createHarness(opts?: {
     observability: obs,
     now: clock,
   });
-  return { engine, gate, hitl, store, config, tool, obs, clock };
+  return { engine, gate, hitl, store, config, tool, obs, hooks, clock };
 }
 
 /** 轮询等待条件成立（测试用，带超时）。 */

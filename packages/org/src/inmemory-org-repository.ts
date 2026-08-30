@@ -5,6 +5,10 @@
 import type {
   ApprovalLog,
   ApprovalRepository,
+  ApprovalTicket,
+  ApprovalTicketDecision,
+  ApprovalTicketListFilter,
+  ApprovalTicketRepository,
   Requirement,
   RequirementListFilter,
   RequirementRepository,
@@ -20,6 +24,7 @@ import type {
   User,
   UserRepository,
 } from './org-repository.js';
+import { ApprovalTicketStateError } from './org-repository.js';
 
 class InMemoryUserRepository implements UserRepository {
   private readonly store = new Map<string, User>();
@@ -179,6 +184,55 @@ class InMemoryTemplateRepository implements TemplateRepository {
   }
 }
 
+class InMemoryApprovalTicketRepository implements ApprovalTicketRepository {
+  private readonly store = new Map<string, ApprovalTicket>();
+
+  async save(ticket: ApprovalTicket): Promise<void> {
+    this.store.set(ticket.id, { ...ticket, approverIds: [...ticket.approverIds] });
+  }
+
+  async get(id: string): Promise<ApprovalTicket | undefined> {
+    const t = this.store.get(id);
+    return t === undefined ? undefined : { ...t, approverIds: [...t.approverIds] };
+  }
+
+  async list(filter: ApprovalTicketListFilter = {}): Promise<ApprovalTicket[]> {
+    let rows = [...this.store.values()];
+    const { status, requirementId, approverId } = filter;
+    if (status !== undefined) rows = rows.filter((t) => t.status === status);
+    if (requirementId !== undefined) rows = rows.filter((t) => t.requirementId === requirementId);
+    if (approverId !== undefined) rows = rows.filter((t) => t.approverIds.includes(approverId));
+    // 待批在前，其余按创建时间倒序（最新在前）
+    return rows
+      .sort(
+        (a, b) =>
+          Number(b.status === 'pending') - Number(a.status === 'pending') ||
+          (b.createdAt ?? '').localeCompare(a.createdAt ?? ''),
+      )
+      .map((t) => ({ ...t, approverIds: [...t.approverIds] }));
+  }
+
+  async decide(id: string, decision: ApprovalTicketDecision): Promise<ApprovalTicket> {
+    const ticket = this.store.get(id);
+    if (ticket === undefined) {
+      throw new Error(`审批单不存在: ${id}`);
+    }
+    if (ticket.status !== 'pending') {
+      const done = ticket.status === 'approved' ? '已通过' : '已驳回';
+      throw new ApprovalTicketStateError(`审批单 ${id} ${done}，不可重复裁决`);
+    }
+    const decided: ApprovalTicket = {
+      ...ticket,
+      status: decision.decision === 'approve' ? 'approved' : 'rejected',
+      decision: decision.decision,
+      ...(decision.comment?.trim() ? { comment: decision.comment.trim() } : {}),
+      decidedAt: new Date().toISOString(),
+    };
+    this.store.set(decided.id, { ...decided, approverIds: [...decided.approverIds] });
+    return { ...decided, approverIds: [...decided.approverIds] };
+  }
+}
+
 /** 组装一个全内存 OrgRepository（默认 / 测试用）。 */
 export function createInMemoryOrgRepository(): OrgRepository {
   return {
@@ -189,5 +243,6 @@ export function createInMemoryOrgRepository(): OrgRepository {
     stageAssignments: new InMemoryStageAssignmentRepository(),
     approvals: new InMemoryApprovalRepository(),
     templates: new InMemoryTemplateRepository(),
+    approvalTickets: new InMemoryApprovalTicketRepository(),
   };
 }

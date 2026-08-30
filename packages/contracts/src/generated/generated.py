@@ -177,6 +177,12 @@ class GateReport(BaseModel):
     evidenceRef: str | None = None
 
 
+class Tier(Enum):
+    AUTO = 'auto'
+    CONDITIONAL = 'conditional'
+    BOUNDARY = 'boundary'
+
+
 class Node(Enum):
     DEV_VERIFY = 'dev-verify'
     DOC_ARCHIVE = 'doc-archive'
@@ -202,6 +208,10 @@ class HumanGateConfig(BaseModel):
         extra='forbid',
     )
     enabled: bool
+    tier: Tier | None = Field(
+        None,
+        description='人工 Gate 三档分级（WBS 4.3）：auto 自动（仅预设规则常规出口+10%抽检兜底）、conditional 条件暂停（高危出口）、boundary 边界必验（AI 产物首次进生产强制人工）',
+    )
     reviewerRoles: list[str] | None = None
     nodes: list[Node] | None = None
     timeoutPolicy: TimeoutPolicy | None = None
@@ -252,6 +262,14 @@ class StageConfigOverride(BaseModel):
     gates: GateConfig | None = None
     promptRef: str | None = None
     humanGate: HumanGateConfig | None = None
+    prevHooks: list[str] | None = Field(
+        None,
+        description='产物生成前的 hook id 列表（拉上游产物/准备 workspace/注入上下文），G-10 M-HOOK-01',
+    )
+    postHooks: list[str] | None = Field(
+        None,
+        description='产物生成后的 hook id 列表（门禁/规范/lint/覆盖率，可阻断），G-10 M-HOOK-01',
+    )
 
 
 class StageId(Enum):

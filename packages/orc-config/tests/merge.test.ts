@@ -268,3 +268,52 @@ describe('mergeAndLock 前置条件与快照锁定', () => {
     await expectConfigError(service.mergeAndLock(mergeInput()), 'INVALID_LIBRARY_REF');
   });
 });
+
+describe('F-1002 精神扩展：humanGate.tier 只严不松（boundary>conditional>auto）', () => {
+  it('tier 取所有层 strictness 最大档（global auto → project boundary = boundary）', async () => {
+    const { service } = await setup({
+      globalCfg: { dev: cfg({ humanGate: { enabled: true, tier: 'auto' } }) },
+    });
+    const snapshot = await service.mergeAndLock(
+      mergeInput({
+        nodes: [projNode(canonicalTemplate(TEAM_ID, TEAM_VERSION, 'active'), 'dev', { config: cfg({ humanGate: { enabled: true, tier: 'boundary' } }) })],
+      }),
+    );
+    expect(snapshot.stageConfigs['dev']!.humanGate!.tier).toBe('boundary');
+  });
+
+  it('上层降严（global boundary → project auto）被拒绝：保持 boundary', async () => {
+    const { service } = await setup({
+      globalCfg: { dev: cfg({ humanGate: { enabled: true, tier: 'boundary' } }) },
+    });
+    const snapshot = await service.mergeAndLock(
+      mergeInput({
+        nodes: [projNode(canonicalTemplate(TEAM_ID, TEAM_VERSION, 'active'), 'dev', { config: cfg({ humanGate: { enabled: true, tier: 'auto' } }) })],
+      }),
+    );
+    expect(snapshot.stageConfigs['dev']!.humanGate!.tier).toBe('boundary'); // 只严不松
+  });
+
+  it('conditional 覆盖 auto（升级），boundary 覆盖 conditional（升级）', async () => {
+    const { service } = await setup({
+      globalCfg: { dev: cfg({ humanGate: { enabled: true, tier: 'auto' } }) },
+      teamCfg: { dev: cfg({ humanGate: { enabled: true, tier: 'conditional' } }) },
+    });
+    const snapshot = await service.mergeAndLock(mergeInput());
+    expect(snapshot.stageConfigs['dev']!.humanGate!.tier).toBe('conditional');
+  });
+
+  it('未配置 tier 的常规字段仍就近覆盖（reviewerRoles project 覆盖 global）', async () => {
+    const { service } = await setup({
+      globalCfg: { dev: cfg({ humanGate: { enabled: true, tier: 'boundary', reviewerRoles: ['pm'] } }) },
+    });
+    const snapshot = await service.mergeAndLock(
+      mergeInput({
+        nodes: [projNode(canonicalTemplate(TEAM_ID, TEAM_VERSION, 'active'), 'dev', { config: cfg({ humanGate: { enabled: true, reviewerRoles: ['tech-lead'] } }) })],
+      }),
+    );
+    const hg = snapshot.stageConfigs['dev']!.humanGate!;
+    expect(hg.tier).toBe('boundary'); // tier 未在 project 层声明 → 保留 global
+    expect(hg.reviewerRoles).toEqual(['tech-lead']); // 常规字段就近覆盖
+  });
+});

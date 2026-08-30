@@ -107,6 +107,15 @@ export class ConfigServiceImpl implements ConfigService {
         refNode?.config?.promptRef ??
         globalNode?.config?.promptRef ??
         libDef.defaultPromptRef;
+      // hook id 列表就近覆盖（G-10 M-HOOK-01：project > team > global；无阶段库默认）
+      const prevHooks =
+        projectNode?.config?.prevHooks ??
+        refNode?.config?.prevHooks ??
+        globalNode?.config?.prevHooks;
+      const postHooks =
+        projectNode?.config?.postHooks ??
+        refNode?.config?.postHooks ??
+        globalNode?.config?.postHooks;
 
       // ---- 门禁只严不松（F-1002：global 底线 → team/引用 → project）----
       const baselineGate = composeGlobalBaselineGate(libDef.defaultGates, globalNode?.config?.gates);
@@ -128,6 +137,8 @@ export class ConfigServiceImpl implements ConfigService {
         ...(promptRef !== undefined ? { promptRef } : {}),
         ...(Object.keys(mergedGates).length > 0 ? { gates: mergedGates } : {}),
         ...(humanGate !== undefined ? { humanGate } : {}),
+        ...(prevHooks !== undefined ? { prevHooks } : {}),
+        ...(postHooks !== undefined ? { postHooks } : {}),
       };
 
       nodes.push({
@@ -145,6 +156,8 @@ export class ConfigServiceImpl implements ConfigService {
         ...(promptRef !== undefined ? { promptRef } : {}),
         gates: Object.keys(mergedGates).length > 0 ? [mergedGates] : [],
         ...(humanGate !== undefined ? { humanGate } : {}),
+        ...(prevHooks !== undefined ? { prevHooks } : {}),
+        ...(postHooks !== undefined ? { postHooks } : {}),
       };
     }
 

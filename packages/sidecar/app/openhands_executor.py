@@ -21,6 +21,17 @@ REST 流程（PoC 已实测）：
 - ``llm_base_url``        ← ``DLC_OPENHANDS_LLM_BASE_URL``（默认 http://host.docker.internal:8787/v1，容器内访问宿主网关）
 - ``llm_api_key``         ← ``DLC_LLM_API_KEY``
 - ``workspace_base``      ← ``DLC_OPENHANDS_WORKSPACE``   （宿主 workspace 根，挂载到 Agent Server 容器 /workspace）
+- ``read_only``           ← ``DLC_WORKSPACE_READONLY=1``  （G-16 沙箱只读开关）
+- ``sandbox_root``        ← ``DLC_SANDBOX_ROOT``          （G-16 可写根，默认 /tmp/dlc-sandbox）
+
+沙箱只读（G-16，WBS 5.6）：AI 默认只读工作区，写文件仅限沙箱
+（``DLC_WORKSPACE_READONLY`` / ``sandbox_root``），防 AI 越权写生产文件。
+``read_only=True`` 时执行体：
+- 对话 prompt 注入「工作区只读，产物写入请走沙箱目录」约束；
+- 把可写根限定到 sandbox_root（默认 /tmp/dlc-sandbox），工作区本体只读；
+- 产物只从沙箱目录收集，且每产物路径强制校验必须在 sandbox_root 内
+  （越权即 OpenHandsError → 契约 FAILED）。
+非 readOnly 时保持原行为（产物从 workspace 收集），不动 OpenHands 真实调用链。
 
 AT-4：不自建锁、不持有跨请求共享状态；AT-6：业务状态 SUCCESS/FAILED 由路由映射 200。
 """
@@ -56,6 +67,10 @@ _DEFAULT_SESSION_KEY = "dlc-dev-key"
 _DEFAULT_LLM_MODEL = "openai/deepseek-v4-pro#oai"  # pro：tool calling 正常；flash 会幻觉不调工具（PoC 实证）
 _DEFAULT_LLM_BASE_URL = "http://host.docker.internal:8787/v1"
 _DEFAULT_WORKSPACE = "openhands-workspace"
+_DEFAULT_SANDBOX_ROOT = "/tmp/dlc-sandbox"  # G-16 沙箱可写根（默认）
+_SANDBOX_ROOT_ENV = "DLC_SANDBOX_ROOT"
+_READONLY_ENV = "DLC_WORKSPACE_READONLY"
+_TRUTHY = {"1", "true", "yes", "on"}
 _POLL_INTERVAL_S = 3
 _MAX_WAIT_S = 600
 
@@ -97,6 +112,8 @@ class OpenHandsExecutor(StageExecutor):
         llm_base_url: str | None = None,
         llm_api_key: str | None = None,
         workspace_base: str | os.PathLike | None = None,
+        sandbox_root: str | os.PathLike | None = None,
+        read_only: bool | None = None,
         client: httpx.Client | None = None,
     ) -> None:
         self.base_url = (
@@ -124,7 +141,19 @@ class OpenHandsExecutor(StageExecutor):
             or os.environ.get("DLC_OPENHANDS_WORKSPACE")
             or _DEFAULT_WORKSPACE
         )
+        # G-16 沙箱只读：readOnly 开启时工作区本体只读，可写根限定到 sandbox_root。
+        self.read_only = self._resolve_read_only(read_only)
+        self.sandbox_root = Path(
+            sandbox_root or os.environ.get(_SANDBOX_ROOT_ENV) or _DEFAULT_SANDBOX_ROOT
+        )
         self._client = client  # 测试注入点
+
+    @staticmethod
+    def _resolve_read_only(read_only: bool | None) -> bool:
+        """构造参数优先，其次 ``DLC_WORKSPACE_READONLY=1``（1/true/yes/on 视为真）。"""
+        if read_only is not None:
+            return read_only
+        return os.environ.get(_READONLY_ENV, "").strip().lower() in _TRUTHY
 
     # ------------------------------------------------------------------
     # StageExecutor.execute（同步）
@@ -140,8 +169,14 @@ class OpenHandsExecutor(StageExecutor):
         if not self.llm_api_key:
             return self._failure("DLC_LLM_API_KEY 未配置，无法调用 LLM", started)
 
-        prompt = self._build_prompt(context)
         workspace_dir = self._ensure_workspace(context.projectId, conversation_id)
+        # G-16 沙箱只读：readOnly 时把可写根限定到 sandbox_root，工作区本体只读。
+        sandbox_dir = (
+            self._ensure_sandbox(context.projectId, conversation_id)
+            if self.read_only
+            else None
+        )
+        prompt = self._build_prompt(context, sandbox_dir=sandbox_dir)
         try:
             cid = self._create_conversation(conversation_id, prompt, workspace_dir)
             self._run(cid)
@@ -152,7 +187,15 @@ class OpenHandsExecutor(StageExecutor):
         if status not in ("finished", "completed"):
             return self._failure(f"OpenHands agent 未完成（execution_status={status}）", started)
 
-        artifacts = self._collect_artifacts(context, workspace_dir, conversation_id)
+        # readOnly：只从沙箱收产物（workspace 只读，产物不得落在工作区）；
+        # 非 readOnly：保持原行为，从 workspace 收。
+        collect_root = sandbox_dir if sandbox_dir is not None else workspace_dir
+        artifacts = self._collect_artifacts(
+            context,
+            collect_root,
+            conversation_id,
+            sandbox_root=self.sandbox_root if sandbox_dir is not None else None,
+        )
         duration_ms = int((time.monotonic() - started) * 1000)
         return StageResult(
             status=Status1.SUCCESS,
@@ -245,7 +288,7 @@ class OpenHandsExecutor(StageExecutor):
     # prompt / workspace / 产物
     # ------------------------------------------------------------------
 
-    def _build_prompt(self, context: StageContext) -> str:
+    def _build_prompt(self, context: StageContext, sandbox_dir: Path | None = None) -> str:
         stage_value = context.stageId.value
         task = _STAGE_TASKS.get(stage_value, _FALLBACK_TASK)
         upstream = (
@@ -253,7 +296,7 @@ class OpenHandsExecutor(StageExecutor):
             or "（无上游产物）"
         )
         goal = context.goalRef or "（未指定）"
-        return (
+        prompt = (
             f"你是 SDLC 平台的「{stage_value}」阶段 AI agent。\n\n"
             f"【阶段任务】\n{task}\n\n"
             f"【项目】\n{context.projectId}\n\n"
@@ -263,6 +306,16 @@ class OpenHandsExecutor(StageExecutor):
             "在当前 workspace 目录中真实完成该阶段的实际工作：创建/编辑产物文件，"
             "用 TerminalTool 执行必要的命令验证，完成后不要删除产物。"
         )
+        # G-16 沙箱只读：注入「工作区只读，产物写入请走沙箱目录」约束。
+        if sandbox_dir is not None:
+            prompt += (
+                "\n\n【沙箱只读约束（G-16）】\n"
+                "当前工作区为只读，禁止修改/删除工作区中的既有文件"
+                "（防 AI 越权写生产文件）。\n"
+                f"所有产物写入必须落在沙箱目录 {sandbox_dir}（宿主可写根），"
+                "不要在工作区中创建或改写文件。"
+            )
+        return prompt
 
     def _ensure_workspace(self, project_id: str, conversation_id: str) -> Path:
         """宿主侧 workspace 目录（挂载到 Agent Server 容器 /workspace/{conversation_id}）。"""
@@ -270,16 +323,42 @@ class OpenHandsExecutor(StageExecutor):
         d.mkdir(parents=True, exist_ok=True)
         return d
 
+    def _ensure_sandbox(self, project_id: str, conversation_id: str) -> Path:
+        """G-16 沙箱可写根（默认 /tmp/dlc-sandbox）：readOnly 模式下产物只允许写到这里。
+
+        执行前校验：沙箱目录必须位于 sandbox_root 内（越权即 OpenHandsError）。
+        """
+        d = self.sandbox_root / conversation_id
+        d.mkdir(parents=True, exist_ok=True)
+        self._assert_within_root(self.sandbox_root, d, "sandbox 目录")
+        return d
+
+    @staticmethod
+    def _assert_within_root(root: Path, path: Path, label: str) -> None:
+        """沙箱只读的路径强制：path 必须位于 root 内（执行前/收产物时双重校验）。"""
+        if not path.resolve().is_relative_to(root.resolve()):
+            raise OpenHandsError(f"{label} {path} 不在可写根 {root} 内（沙箱只读越权）")
+
     def _collect_artifacts(
-        self, context: StageContext, workspace_dir: Path, conversation_id: str
+        self,
+        context: StageContext,
+        collect_root: Path,
+        conversation_id: str,
+        sandbox_root: Path | None = None,
     ) -> list[ArtifactRef]:
-        """收 workspace 里 agent 产出的文件（排除 .git 等元数据），组装 ArtifactRef。"""
+        """收产物（workspace 或沙箱）里的文件（排除 .git 等元数据），组装 ArtifactRef。
+
+        readOnly 时 ``sandbox_root`` 非空：每个产物路径强制校验必须在 sandbox_root 内
+        （防 AI 越权把产物写到工作区外），越权即 OpenHandsError。
+        """
         stage_value = context.stageId.value
         artifacts: list[ArtifactRef] = []
-        for path in sorted(workspace_dir.rglob("*")):
+        for path in sorted(collect_root.rglob("*")):
             if not path.is_file():
                 continue
-            rel = path.relative_to(workspace_dir)
+            if sandbox_root is not None:
+                self._assert_within_root(sandbox_root, path, "产物路径")
+            rel = path.relative_to(collect_root)
             if rel.parts and rel.parts[0] == ".git":
                 continue
             # 过滤编译缓存/隐藏文件/字节码（agent 跑测试产生的垃圾，非产物）

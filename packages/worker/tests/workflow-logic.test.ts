@@ -4,15 +4,18 @@
  * 语义对齐 orc-flow（StageStateMachine / FlowTemplateInterpreter），双实现一致性校验。
  */
 import { describe, expect, it } from 'vitest';
-import type { HumanGateDecision, StageNode, StageResult, StageState } from '@dlc/contracts';
+import type { HumanGateConfig, HumanGateDecision, StageNode, StageResult, StageState } from '@dlc/contracts';
 import {
   applyDecision,
+  buildResumeCheckpoint,
   bumpVersion,
   createInitialState,
   isAllTerminal,
+  isGatePending,
   isReady,
   nextStatus,
   retryState,
+  shouldHumanGate,
   startState,
   topoOrder,
 } from '../src/workflow-logic.js';
@@ -151,8 +154,9 @@ describe('nextStatus（状态转移纯函数）', () => {
     expect(s.prevStatus).toBe('in-progress');
   });
 
-  it('NEEDS_REVIEW → needs-review（prevStatus=in-progress）', () => {
-    const s = nextStatus(running, result('NEEDS_REVIEW'), false);
+  it('NEEDS_REVIEW（shouldHumanGate 判定 true）→ needs-review（prevStatus=in-progress）', () => {
+    // 三档判定已上移 shouldHumanGate：NEEDS_REVIEW 任何档都拦 → 判定结果为 true。
+    const s = nextStatus(running, result('NEEDS_REVIEW'), true);
     expect(s.status).toBe('needs-review');
     expect(s.prevStatus).toBe('in-progress');
   });
@@ -187,6 +191,47 @@ describe('nextStatus（状态转移纯函数）', () => {
     const s = nextStatus(running, result('FAILED'), false);
     expect(s.status).toBe('failed');
     expect(s.failure?.code).toBe('EXEC_FAILED');
+  });
+});
+
+describe('shouldHumanGate（人工 Gate 三档判定，对齐 @dlc/contracts shouldRequestHumanGate）', () => {
+  const boundary: HumanGateConfig = { enabled: true, tier: 'boundary' };
+  const conditional: HumanGateConfig = { enabled: true, tier: 'conditional' };
+  const auto: HumanGateConfig = { enabled: true, tier: 'auto' };
+
+  it('NEEDS_REVIEW 任何档都拦（工具主动上报优先）', () => {
+    expect(shouldHumanGate('NEEDS_REVIEW', auto, 'dev', 't')).toBe(true);
+    expect(shouldHumanGate('NEEDS_REVIEW', { enabled: false }, 'dev', 't')).toBe(true);
+  });
+
+  it('enabled=false 且非 NEEDS_REVIEW → 不拦', () => {
+    expect(shouldHumanGate('SUCCESS', { enabled: false }, 'dev', 't')).toBe(false);
+    expect(shouldHumanGate('SUCCESS', undefined, 'dev', 't')).toBe(false);
+  });
+
+  it('boundary 档（默认）enabled 即强制人工', () => {
+    expect(shouldHumanGate('SUCCESS', boundary, 'dev', 't')).toBe(true);
+    expect(shouldHumanGate('SUCCESS', { enabled: true }, 'dev', 't')).toBe(true); // 未标 tier 默认 boundary
+  });
+
+  it('conditional 档仅高危出口（blocking 或 test-case-review）才拦', () => {
+    expect(shouldHumanGate('SUCCESS', conditional, 'dev', 't')).toBe(false);
+    expect(shouldHumanGate('SUCCESS', { ...conditional, blocking: true }, 'dev', 't')).toBe(true);
+    expect(shouldHumanGate('SUCCESS', conditional, 'test-case-review', 't')).toBe(true);
+  });
+
+  it('auto 档仅 10% 抽检兜底（确定性采样）', () => {
+    // 暴力找命中种子（10% 命中率，1000 候选必有）
+    let hitSeed = '';
+    for (let i = 0; i < 1000; i += 1) {
+      if (shouldHumanGate('SUCCESS', auto, 'dev', `seed-${i}`)) {
+        hitSeed = `seed-${i}`;
+        break;
+      }
+    }
+    expect(hitSeed).not.toBe('');
+    expect(shouldHumanGate('SUCCESS', auto, 'dev', hitSeed)).toBe(true);
+    expect(shouldHumanGate('SUCCESS', auto, 'dev', hitSeed)).toBe(true); // 确定性：同种子恒定
   });
 });
 
@@ -262,5 +307,61 @@ describe('isAllTerminal / bumpVersion', () => {
     expect(bumpVersion('v1')).toBe('v2');
     expect(bumpVersion('v3.2')).toBe('v3.3');
     expect(bumpVersion('abc')).toBe('abc.1');
+  });
+});
+
+// ===========================================================================
+// G-18 断点续跑（buildResumeCheckpoint）/ G-09 挂起等人工（isGatePending）
+// ===========================================================================
+
+describe('isGatePending（G-09 挂起等人工批准 = pending_gate 语义）', () => {
+  it('needs-review / back-to-spec-pending = 挂起等人工；其余状态不是', () => {
+    expect(isGatePending('needs-review')).toBe(true);
+    expect(isGatePending('back-to-spec-pending')).toBe(true);
+    for (const s of ['pending', 'in-progress', 'done', 'skipped', 'blocked', 'failed'] as const) {
+      expect(isGatePending(s)).toBe(false);
+    }
+  });
+});
+
+describe('buildResumeCheckpoint（G-18 断点推导）', () => {
+  it('done→completedStages；needs-review→needsReviewStages；in-progress→inFlightStage', () => {
+    const stages: Record<string, StageState> = {
+      a: stage({ status: 'done' }),
+      b: stage({ status: 'needs-review' }),
+      c: stage({ status: 'in-progress' }),
+      d: stage({ status: 'pending' }),
+    };
+    expect(buildResumeCheckpoint('wf-1', 'proj-1', ['a', 'b', 'c', 'd'], stages)).toEqual({
+      workflowId: 'wf-1',
+      projectId: 'proj-1',
+      completedStages: ['a'],
+      inFlightStage: 'c',
+      needsReviewStages: ['b'],
+      terminal: false,
+    });
+  });
+
+  it('skipped 计入 completedStages；back-to-spec-pending 计入 needsReviewStages', () => {
+    const stages: Record<string, StageState> = {
+      a: stage({ status: 'skipped' }),
+      b: stage({ status: 'back-to-spec-pending' }),
+    };
+    const cp = buildResumeCheckpoint('wf-2', 'proj-2', ['a', 'b'], stages);
+    expect(cp.completedStages).toEqual(['a']);
+    expect(cp.needsReviewStages).toEqual(['b']);
+    expect(cp.terminal).toBe(false);
+  });
+
+  it('全终态 → terminal=true、无挂起/进行中', () => {
+    const stages: Record<string, StageState> = {
+      a: stage({ status: 'done' }),
+      b: stage({ status: 'blocked' }),
+    };
+    const cp = buildResumeCheckpoint('wf-3', 'proj-3', ['a', 'b'], stages);
+    expect(cp.terminal).toBe(true);
+    expect(cp.completedStages).toEqual(['a']); // blocked 非「已完成」，留给 getPipeline 全量视图
+    expect(cp.inFlightStage).toBeUndefined();
+    expect(cp.needsReviewStages).toEqual([]);
   });
 });

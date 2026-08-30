@@ -2,8 +2,8 @@
  * @dlc/contracts-internal — 编排层内部接缝（服务接口）冻结 v1
  *
  * 定位：这是 5 个编排模块（M-ORC-01~05）+ 观测横切（M-XCUT-01）+ 工具层接入（M-TOOL-01）
- *       之间的**内部服务接口契约**，与 @dlc/contracts 的**数据契约**（20 schema + 生成类型）
- *       是两个面：
+ *       + 质量档案（M-QA-01，WBS 4.4）之间的**内部服务接口契约**，与 @dlc/contracts 的
+ *       **数据契约**（20 schema + 生成类型）是两个面：
  *         - @dlc/contracts            = 数据契约（跨语言边界：TS↔Python、L1 ajv 校验）
  *         - @dlc/contracts-internal   = 服务接缝（纯 TS 类型，仅供编排层模块间依赖注入）
  *
@@ -17,9 +17,11 @@
  * 依赖方向（ADR-002/003/004/005，单向无环）：
  *   M-ORC-01(orc-flow) ──注入──▶ GateChain(02) / HITLOrchestrator(03) / ArtifactStore(04)
  *        │                        / ConfigService(05) / ToolExecutor(TOOL) / Observability(XCUT)
+ *        │                        / QualityArchive(M-QA-01，旁路：BHS+成败记录+双周汇总)
  *   M-ORC-02(orc-gate) ──注入──▶ ArtifactStore(04) / Observability(XCUT)
  *   M-ORC-03(orc-human) ──注入──▶ ArtifactStore(04) / Observability(XCUT)
  *   M-ORC-04(orc-artifact) / M-ORC-05(orc-config) / M-XCUT-01(observability) = 叶子，无编排内依赖
+ *   M-QA-01(quality-archive) = 叶子，无编排内依赖；学习对象是规则不是 AI 自身（L2 轻量版）
  *
  * 命名约定：接口 = 模块职责名；运行时消息类型（补 schema 缺口）= 显式 interface。
  */
@@ -285,4 +287,82 @@ export interface ToolExecutor {
   executeStage(ctx: StageContext, cfg: StageConfig): Promise<StageResult>;
   /** 边车健康检查（GET /v1/health，含 modelTemplate 断言） */
   health(): Promise<ToolHealth>;
+}
+
+// ===========================================================================
+// M-QA-01 质量档案 —— 产物质量档案（BHS+成败记录）+ 轻量学习闭环（双周汇总）输入；
+// 学习对象是规则不是 AI 自身（L2 轻量版，WBS 4.4）
+// 接口清单：recordArtifactQuality（append-only，旁路）/ summarizeSince（双周汇总）
+// 注意：本接缝是**旁路**（append-only，失败不阻断主流程，与 audit()/emit() 同风格）；
+//       BHS 由调用方算好传入（bhsScore 可选），完整公式对齐 observability/computeBhsFromEvents
+// ===========================================================================
+
+/** 单条产物质量记录（append-only；阶段终态时由编排层写入） */
+export interface ArtifactQualityEntry {
+  projectId: string;
+  stageId: string;
+  artifactId: string;
+  traceId: string;
+  /** 阶段终态：done=成功 / blocked=门禁拦截 / failed=执行失败 */
+  outcome: 'done' | 'blocked' | 'failed';
+  /** BHS 行为健康分 0-100（调用方算好传入；可选） */
+  bhsScore?: number;
+  failureCode?: string;
+  reason?: string;
+  tokens?: number;
+  retries?: number;
+  timestamp: string;
+}
+
+/** 单阶段质量聚合（双周汇总的最小单元） */
+export interface StageQualityAggregate {
+  done: number;
+  blocked: number;
+  failed: number;
+  avgBhs?: number;
+}
+
+/** 质量汇总（学习闭环输入：双周汇总 → 人工批准 → 改规则/提示词） */
+export interface QualitySummary {
+  since: string;
+  byStage: Record<string, StageQualityAggregate>;
+  totalSamples: number;
+  avgBhs?: number;
+  /** 优化建议候选（学习闭环输入：双周汇总→人工批准→改规则/提示词） */
+  suggestions: string[];
+}
+
+export interface QualityArchive {
+  /** 记录一次产物质量（BHS + 成败记录）；append-only，旁路失败不阻断主流程 */
+  recordArtifactQuality(entry: ArtifactQualityEntry): Promise<void>;
+  /** 双周汇总：按阶段聚合成败 + BHS 均值 + 优化建议候选 */
+  summarizeSince(since: string): Promise<QualitySummary>;
+}
+
+// ===========================================================================
+// M-HOOK-01 阶段 hook 执行 —— StageConfig.prevHooks / postHooks 的运行时执行器
+// 接口清单：runHooks（按 phase 统一调度执行，任一 hook 不 ok → 可阻断）
+// 注意：本接缝是编排层侧的结构化接口（与 plugin-runtime 的 Cordis Service 解耦）；
+//       plugin-runtime 的 DefaultHookRuntime（seams/hook-runtime）结构上实现本接口。
+//       编排层（orc-flow）只 import 本接口，不 import plugin-runtime 实现（AT-1）。
+// ===========================================================================
+
+/** 一次 hook 批量执行结果：ok=零违规；violations=违规明细（hookId: 说明）。 */
+export interface HookRunResult {
+  ok: boolean;
+  violations: string[];
+}
+
+export interface HookRuntime {
+  /**
+   * 按 phase 执行该阶段下已注册的全部 hook 并汇总 violations：
+   * - 'pre' = 产物生成前（拉上游产物/准备 workspace/注入上下文）；
+   * - 'post' = 产物生成后（门禁/规范/lint/覆盖率，可阻断）。
+   * 任一 hook 产生 violations → ok=false（编排层据此阻断，StageResult.status='GATE_BLOCKED'）。
+   */
+  runHooks(
+    phase: 'pre' | 'post',
+    stageId: string,
+    input: { artifacts: string[]; source?: string },
+  ): Promise<HookRunResult>;
 }

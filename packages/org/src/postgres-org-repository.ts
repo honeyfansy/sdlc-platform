@@ -9,6 +9,10 @@ import { readFileSync } from 'node:fs';
 import pg from 'pg';
 import type {
   ApprovalRepository,
+  ApprovalTicket,
+  ApprovalTicketDecision,
+  ApprovalTicketListFilter,
+  ApprovalTicketRepository,
   OrgRepository,
   RequirementListFilter,
   RequirementRepository,
@@ -18,6 +22,7 @@ import type {
   TemplateRepository,
   UserRepository,
 } from './org-repository.js';
+import { ApprovalTicketStateError } from './org-repository.js';
 import type {
   ApprovalLog,
   Requirement,
@@ -305,6 +310,7 @@ interface RequirementRow {
   owner_id: string;
   priority: string | null;
   due_date: string | null;
+  max_impact: boolean | null;
   lifecycle: Requirement['lifecycle'];
   current_stage: string | null;
   template_ref_id: string;
@@ -324,6 +330,7 @@ function rowToRequirement(row: RequirementRow): Requirement {
     ownerId: row.owner_id,
     ...(row.priority != null ? { priority: row.priority } : {}),
     ...(row.due_date != null ? { dueDate: row.due_date } : {}),
+    ...(row.max_impact != null ? { maxImpact: row.max_impact } : {}),
     lifecycle: row.lifecycle,
     ...(row.current_stage != null ? { currentStage: row.current_stage } : {}),
     templateRefId: row.template_ref_id,
@@ -335,7 +342,7 @@ function rowToRequirement(row: RequirementRow): Requirement {
 }
 
 const REQUIREMENT_COLUMNS =
-  'id, project_id, title, description, team_id, owner_id, priority, due_date, lifecycle, current_stage, template_ref_id, template_ref_version, created_by, created_at, updated_at';
+  'id, project_id, title, description, team_id, owner_id, priority, due_date, max_impact, lifecycle, current_stage, template_ref_id, template_ref_version, created_by, created_at, updated_at';
 
 class PostgresRequirementRepository {
   constructor(private readonly pool: pg.Pool) {}
@@ -343,9 +350,9 @@ class PostgresRequirementRepository {
   async save(req: Requirement): Promise<void> {
     await this.pool.query(
       `INSERT INTO requirement
-         (id, project_id, title, description, team_id, owner_id, priority, due_date, lifecycle,
-          current_stage, template_ref_id, template_ref_version, created_by, created_at, updated_at)
-       VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14,$15)
+         (id, project_id, title, description, team_id, owner_id, priority, due_date, max_impact,
+          lifecycle, current_stage, template_ref_id, template_ref_version, created_by, created_at, updated_at)
+       VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14,$15,$16)
        ON CONFLICT (id) DO UPDATE SET
          project_id           = EXCLUDED.project_id,
          title                = EXCLUDED.title,
@@ -354,6 +361,7 @@ class PostgresRequirementRepository {
          owner_id             = EXCLUDED.owner_id,
          priority             = EXCLUDED.priority,
          due_date             = EXCLUDED.due_date,
+         max_impact           = EXCLUDED.max_impact,
          lifecycle            = EXCLUDED.lifecycle,
          current_stage        = EXCLUDED.current_stage,
          template_ref_id      = EXCLUDED.template_ref_id,
@@ -369,6 +377,7 @@ class PostgresRequirementRepository {
         req.ownerId,
         req.priority ?? null,
         req.dueDate ?? null,
+        req.maxImpact ?? null,
         req.lifecycle,
         req.currentStage ?? null,
         req.templateRefId,
@@ -541,6 +550,139 @@ class PostgresApprovalRepository implements ApprovalRepository {
 }
 
 // ===========================================================================
+// ApprovalTicket（G-15 高危操作审批单：待批队列 + 异步审批 + 审计记录）
+// ===========================================================================
+
+interface ApprovalTicketRow {
+  id: string;
+  requirement_id: string;
+  operation: string;
+  risk: ApprovalTicket['risk'];
+  description: string;
+  status: ApprovalTicket['status'];
+  requester_id: string;
+  approver_ids: string[];
+  decision: ApprovalTicket['decision'] | null;
+  comment: string | null;
+  created_at: Date | null;
+  decided_at: Date | null;
+}
+
+const APPROVAL_TICKET_COLUMNS =
+  'id, requirement_id, operation, risk, description, status, requester_id, approver_ids, decision, comment, created_at, decided_at';
+
+function rowToApprovalTicket(row: ApprovalTicketRow): ApprovalTicket {
+  return {
+    id: row.id,
+    requirementId: row.requirement_id,
+    operation: row.operation,
+    risk: row.risk,
+    description: row.description,
+    status: row.status,
+    requesterId: row.requester_id,
+    approverIds: row.approver_ids,
+    ...(row.decision != null ? { decision: row.decision } : {}),
+    ...(row.comment != null ? { comment: row.comment } : {}),
+    ...(iso(row.created_at) !== undefined ? { createdAt: iso(row.created_at) } : {}),
+    ...(iso(row.decided_at) !== undefined ? { decidedAt: iso(row.decided_at) } : {}),
+  };
+}
+
+class PostgresApprovalTicketRepository implements ApprovalTicketRepository {
+  constructor(private readonly pool: pg.Pool) {}
+
+  async save(ticket: ApprovalTicket): Promise<void> {
+    await this.pool.query(
+      `INSERT INTO approval_ticket
+         (id, requirement_id, operation, risk, description, status, requester_id,
+          approver_ids, decision, comment, created_at, decided_at)
+       VALUES ($1,$2,$3,$4,$5,$6,$7,$8::jsonb,$9,$10,$11,$12)
+       ON CONFLICT (id) DO UPDATE SET
+         requirement_id = EXCLUDED.requirement_id,
+         operation      = EXCLUDED.operation,
+         risk           = EXCLUDED.risk,
+         description    = EXCLUDED.description,
+         status         = EXCLUDED.status,
+         requester_id   = EXCLUDED.requester_id,
+         approver_ids   = EXCLUDED.approver_ids,
+         decision       = EXCLUDED.decision,
+         comment        = EXCLUDED.comment,
+         decided_at     = EXCLUDED.decided_at`,
+      [
+        ticket.id,
+        ticket.requirementId,
+        ticket.operation,
+        ticket.risk,
+        ticket.description,
+        ticket.status,
+        ticket.requesterId,
+        JSON.stringify(ticket.approverIds),
+        ticket.decision ?? null,
+        ticket.comment ?? null,
+        ticket.createdAt ?? null,
+        ticket.decidedAt ?? null,
+      ],
+    );
+  }
+
+  async get(id: string): Promise<ApprovalTicket | undefined> {
+    const { rows } = await this.pool.query<ApprovalTicketRow>(
+      `SELECT ${APPROVAL_TICKET_COLUMNS} FROM approval_ticket WHERE id = $1`,
+      [id],
+    );
+    return rows[0] === undefined ? undefined : rowToApprovalTicket(rows[0]);
+  }
+
+  async list(filter: ApprovalTicketListFilter = {}): Promise<ApprovalTicket[]> {
+    const clauses: string[] = [];
+    const params: unknown[] = [];
+    if (filter.status !== undefined) {
+      params.push(filter.status);
+      clauses.push(`status = $${params.length}`);
+    }
+    if (filter.requirementId !== undefined) {
+      params.push(filter.requirementId);
+      clauses.push(`requirement_id = $${params.length}`);
+    }
+    if (filter.approverId !== undefined) {
+      params.push(JSON.stringify([filter.approverId]));
+      clauses.push(`approver_ids @> $${params.length}::jsonb`);
+    }
+    const where = clauses.length ? `WHERE ${clauses.join(' AND ')}` : '';
+    // 待批在前，其余按创建时间倒序（与 InMemory 实现同序）
+    const { rows } = await this.pool.query<ApprovalTicketRow>(
+      `SELECT ${APPROVAL_TICKET_COLUMNS} FROM approval_ticket ${where}
+       ORDER BY (status = 'pending') DESC, created_at DESC`,
+      params,
+    );
+    return rows.map(rowToApprovalTicket);
+  }
+
+  async decide(id: string, decision: ApprovalTicketDecision): Promise<ApprovalTicket> {
+    // 原子裁决：仅 pending 命中更新（状态机在 SQL 侧保证，避免读-改-写竞态）
+    const { rows } = await this.pool.query<ApprovalTicketRow>(
+      `UPDATE approval_ticket
+          SET status = $2, decision = $3, comment = $4, decided_at = $5
+        WHERE id = $1 AND status = 'pending'
+        RETURNING ${APPROVAL_TICKET_COLUMNS}`,
+      [
+        id,
+        decision.decision === 'approve' ? 'approved' : 'rejected',
+        decision.decision,
+        decision.comment?.trim() || null,
+        new Date().toISOString(),
+      ],
+    );
+    if (rows[0] !== undefined) return rowToApprovalTicket(rows[0]);
+    // 未命中：不存在 vs 已终态 分流（路由层已预检 404，这里兜底）
+    const existing = await this.get(id);
+    if (existing === undefined) throw new Error(`审批单不存在: ${id}`);
+    const done = existing.status === 'approved' ? '已通过' : '已驳回';
+    throw new ApprovalTicketStateError(`审批单 ${id} ${done}，不可重复裁决`);
+  }
+}
+
+// ===========================================================================
 // RequirementTemplate
 // ===========================================================================
 
@@ -627,6 +769,7 @@ export class PostgresOrgRepository implements OrgRepository {
   readonly stageAssignments: StageAssignmentRepository;
   readonly approvals: ApprovalRepository;
   readonly templates: TemplateRepository;
+  readonly approvalTickets: ApprovalTicketRepository;
 
   private readonly pool: pg.Pool;
   private readonly ownsPool: boolean;
@@ -651,6 +794,7 @@ export class PostgresOrgRepository implements OrgRepository {
     this.stageAssignments = new PostgresStageAssignmentRepository(this.pool);
     this.approvals = new PostgresApprovalRepository(this.pool);
     this.templates = new PostgresTemplateRepository(this.pool);
+    this.approvalTickets = new PostgresApprovalTicketRepository(this.pool);
   }
 
   /** 幂等建表入口（组合根启动时调用）。 */

@@ -6,6 +6,8 @@
  */
 import type {
   ApprovalLog,
+  ApprovalTicket,
+  ApprovalTicketDecision,
   Requirement,
   RequirementTemplate,
   StageAssignment,
@@ -17,6 +19,8 @@ import type {
 // 下游（inmemory/postgres/api）需要这些数据模型类型，从本模块 re-export 统一入口。
 export type {
   ApprovalLog,
+  ApprovalTicket,
+  ApprovalTicketDecision,
   Requirement,
   RequirementTemplate,
   RequirementTemplateStage,
@@ -106,6 +110,39 @@ export interface TemplateRepository {
 }
 
 // ===========================================================================
+// 高危操作审批单（G-15，WBS 7.2/5.6：待批队列 + 异步审批 + 审计记录）
+// ===========================================================================
+
+export interface ApprovalTicketListFilter {
+  /** 按状态过滤（待批队列 = { status: 'pending' }） */
+  status?: ApprovalTicket['status'];
+  /** 按需求过滤 */
+  requirementId?: string;
+  /** 待我审批：approverIds 包含该审批人 */
+  approverId?: string;
+}
+
+export interface ApprovalTicketRepository {
+  save(ticket: ApprovalTicket): Promise<void>;
+  get(id: string): Promise<ApprovalTicket | undefined>;
+  list(filter?: ApprovalTicketListFilter): Promise<ApprovalTicket[]>;
+  /**
+   * 异步审批：仅 status='pending' 可裁决（approve → approved / reject → rejected），
+   * 写入 decision/comment/decidedAt 并返回更新后的审批单；
+   * 终态再裁决抛 ApprovalTicketStateError，不存在抛 Error（路由层已预检 404）。
+   */
+  decide(id: string, decision: ApprovalTicketDecision): Promise<ApprovalTicket>;
+}
+
+/** 审批单状态机冲突（非 pending 裁决；终态不可变更）。 */
+export class ApprovalTicketStateError extends Error {
+  constructor(message: string) {
+    super(message);
+    this.name = 'ApprovalTicketStateError';
+  }
+}
+
+// ===========================================================================
 // 聚合（组合根一次注入）
 // ===========================================================================
 
@@ -117,4 +154,5 @@ export interface OrgRepository {
   stageAssignments: StageAssignmentRepository;
   approvals: ApprovalRepository;
   templates: TemplateRepository;
+  approvalTickets: ApprovalTicketRepository;
 }

@@ -21,6 +21,11 @@ export interface JsonlSink {
   append(events: TraceEvent[]): Promise<void>;
   /** 读取某 traceId 的全部已持久化事件（跨月份分区合并） */
   readTrace(traceId: string): Promise<TraceEvent[]>;
+  /**
+   * G-06 度量看板 v1：读取全部已持久化事件（跨 trace / 跨月份分区；无事件 → []）。
+   * 只读聚合层（metrics.ts）的持久化输入源，度量汇总用。
+   */
+  readAll(): Promise<TraceEvent[]>;
   /** 冲刷（保证已 append 数据落盘） */
   flush(): Promise<void>;
   /**
@@ -53,6 +58,12 @@ export function traceFileRelPath(traceId: string, month: string): string {
   // TODO(seams): TraceEvent 无 projectId 字段，目录按 traceId 分区（spec 允许 projectId or traceId）。
   const seg = sanitizePathSegment(traceId);
   return path.join(seg, month, `trace-${seg}.jsonl`);
+}
+
+/** 从 `trace-{sanitizedTraceId}.jsonl` 文件名还原（净化后）traceId；非法文件名 → 空串。 */
+function traceIdOfFileName(fileName: string): string {
+  const match = /^trace-(.+)\.jsonl$/.exec(fileName);
+  return match?.[1] ?? '';
 }
 
 export class FileJsonlSink implements JsonlSink {
@@ -125,6 +136,47 @@ export class FileJsonlSink implements JsonlSink {
     // append 均 await 完成，无内部缓冲；保留该方法满足 JsonlSink 契约
   }
 
+  /** G-06 度量看板 v1：递归扫描事件目录，读取全部 trace-*.jsonl 事实文件。 */
+  async readAll(): Promise<TraceEvent[]> {
+    const out: TraceEvent[] = [];
+    const walk = async (dir: string): Promise<void> => {
+      let entries: Dirent[];
+      try {
+        entries = await readdir(dir, { withFileTypes: true });
+      } catch {
+        return; // 目录不存在 → 无事件
+      }
+      for (const entry of entries) {
+        const full = path.join(dir, entry.name);
+        if (entry.isDirectory()) {
+          await walk(full);
+          continue;
+        }
+        if (!entry.isFile() || !entry.name.startsWith('trace-') || !entry.name.endsWith('.jsonl')) {
+          continue;
+        }
+        let content: string;
+        try {
+          content = await readFile(full, 'utf8');
+        } catch {
+          continue; // 文件不可读跳过（事实文件仍保留原文）
+        }
+        this.rememberWritten(traceIdOfFileName(entry.name), full);
+        for (const line of content.split('\n')) {
+          const trimmed = line.trim();
+          if (!trimmed) continue;
+          try {
+            out.push(JSON.parse(trimmed) as TraceEvent);
+          } catch {
+            // 坏行跳过（事实文件仍保留原文）
+          }
+        }
+      }
+    };
+    await walk(this.dir);
+    return out;
+  }
+
   traceStoreRef(traceId: string, latestEvent?: TraceEvent): string | undefined {
     const written = this.written.get(traceId);
     if (written && written.size > 0) return [...written].sort().at(-1);
@@ -156,6 +208,10 @@ export class MemoryJsonlSink implements JsonlSink {
 
   async readTrace(traceId: string): Promise<TraceEvent[]> {
     return [...(this.store.get(traceId) ?? [])];
+  }
+
+  async readAll(): Promise<TraceEvent[]> {
+    return [...this.store.values()].flat();
   }
 
   async flush(): Promise<void> {

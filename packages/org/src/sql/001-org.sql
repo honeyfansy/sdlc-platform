@@ -1,4 +1,4 @@
--- 001-org.sql — 组织与需求管理域 5 张表（应用层业务域，DDL 真源）
+-- 001-org.sql — 组织与需求管理域 6 张表（应用层业务域，DDL 真源）
 --
 -- 用法：
 --   1) 运行时：`ensureOrgSchema(pool)`（src/postgres-org-repository.ts）幂等执行本文件。
@@ -11,6 +11,8 @@
 --   - requirement.project_id 唯一：需求即项目，一个需求跑一条流程。
 --   - requirement.lifecycle = draft/active/done/archived/cancelled；current_stage 表示进行到哪个阶段。
 --   - requirement_stage_assignment：owner_ids/approver_ids 存 jsonb（多人），approver_ids 空数组 = 不审批。
+--   - approval_ticket（G-15）：高危操作审批单，status = pending/approved/rejected 单向流转，
+--     终态判定由仓储层 decide 保证（仅 pending 可裁决）；approver_ids 存 jsonb（多人，RACI 的 A 角色）。
 CREATE TABLE IF NOT EXISTS sys_user (
   id                text        NOT NULL,
   username          text,
@@ -58,6 +60,7 @@ CREATE TABLE IF NOT EXISTS requirement (
   owner_id             text        NOT NULL,
   priority             text,
   due_date             text,
+  max_impact           boolean,
   lifecycle            text        NOT NULL,
   current_stage        text,
   template_ref_id      text        NOT NULL,
@@ -109,4 +112,24 @@ CREATE TABLE IF NOT EXISTS requirement_template (
   updated_at timestamptz,
   PRIMARY KEY (id),
   UNIQUE (code, version)
+);
+
+-- 高危操作审批单（G-15，WBS 7.2/5.6）：AI 产物合并/发布/删除、依赖源变更等异步审批 + 审计记录。
+-- 整单即审计记录：requester_id（发起人）/ approver_ids（RACI 的 A 角色，jsonb 多人）/
+-- decision（approve/reject）/ comment / decided_at（裁决时间）留痕。
+-- 状态机（仓储层保证）：仅 status='pending' 可裁决；approve → approved、reject → rejected，终态不可再裁决。
+CREATE TABLE IF NOT EXISTS approval_ticket (
+  id             text        NOT NULL,
+  requirement_id text        NOT NULL,
+  operation      text        NOT NULL,
+  risk           text        NOT NULL,
+  description    text        NOT NULL,
+  status         text        NOT NULL,
+  requester_id   text        NOT NULL,
+  approver_ids   jsonb       NOT NULL,
+  decision       text,
+  comment        text,
+  created_at     timestamptz,
+  decided_at     timestamptz,
+  PRIMARY KEY (id)
 );

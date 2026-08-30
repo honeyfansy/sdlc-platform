@@ -8,6 +8,7 @@
  *   - L3 模式可 shadow→block 升级、不可回退（block→shadow 降严被拒绝），evaluatorRef 就近覆盖。
  */
 import type { GateConfig, HumanGateConfig } from '@dlc/contracts';
+import { HUMAN_GATE_TIER_STRICTNESS, type HumanGateTier } from '@dlc/contracts';
 import { ConfigError } from './errors.js';
 
 const MODE_STRICTNESS: Record<'shadow' | 'block', number> = { shadow: 0, block: 1 };
@@ -102,19 +103,34 @@ export function strictMergeGates(
 }
 
 /**
- * 人工把关配置合并：就近覆盖（layers 按 global→team→project 顺序，后者优先），
+ * 人工把关配置合并：常规字段就近覆盖（layers 按 global→team→project 顺序，后者优先），
  * undefined 字段透传不做覆盖。
- * TODO(seams)：F-1002 只严不松是否应覆盖 humanGate（如禁止上层关闭全局默认开启的人工节点）
- * 契约未定义；当前按常规配置就近覆盖处理（见 REPORT.md）。
+ *
+ * 例外：`tier`（三档分级）走「只严不松」——取所有层 strictness 最大档
+ * （boundary > conditional > auto），上层（project/team）不能把全局底线降严
+ * （与 F-1002 门禁只严不松同精神；auto=仅抽检 < conditional=高危出口 < boundary=边界必验）。
  */
 export function mergeHumanGate(
   layers: readonly (HumanGateConfig | undefined)[],
 ): HumanGateConfig | undefined {
   const out: Partial<HumanGateConfig> = {};
   let has = false;
+  let tier: HumanGateTier | undefined;
   for (const layer of layers) {
     if (!layer) continue;
     for (const key of Object.keys(layer) as (keyof HumanGateConfig)[]) {
+      if (key === 'tier') {
+        // tier 只严不松：取 strictness 最大档（上层不可降严）。
+        const candidate = layer.tier;
+        if (
+          candidate !== undefined &&
+          (tier === undefined || HUMAN_GATE_TIER_STRICTNESS[candidate] > HUMAN_GATE_TIER_STRICTNESS[tier])
+        ) {
+          tier = candidate;
+        }
+        has = true;
+        continue;
+      }
       const value = layer[key];
       if (value !== undefined) {
         (out as Record<keyof HumanGateConfig, unknown>)[key] = value;
@@ -122,5 +138,6 @@ export function mergeHumanGate(
       }
     }
   }
+  if (tier !== undefined) out.tier = tier;
   return has ? (out as HumanGateConfig) : undefined;
 }

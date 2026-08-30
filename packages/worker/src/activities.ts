@@ -16,6 +16,7 @@
  *     （Temporal Signal 零资源挂起；pipeline.json 记 needs-review + prevStatus）。
  */
 import type { StageConfig, StageContext, StageResult, TraceEvent } from '@dlc/contracts';
+import { shouldRequestHumanGate } from '@dlc/contracts';
 import type {
   ArtifactStore,
   GateChain,
@@ -68,7 +69,21 @@ export async function executeStageActivity(
   const { toolExecutor, gateChain, hitlOrchestrator, observability } = getActivityDeps();
 
   // 1) 边车执行（ToolExecutor，M-TOOL-01）。
-  const result = await toolExecutor.executeStage(ctx, cfg);
+  //    G-09 长任务心跳探活（MVP，WBS 4.2）：真实长任务心跳由 Temporal 承载 —— activity 内
+  //    调 `activityContext.heartbeat(payload)` 周期上报，服务端据此判定 activity 存活/超时；
+  //    此处 MVP **不引入真定时器阻塞**，改用「执行前后各发一条 tool-call / status=heartbeat
+  //    观测事件 + 记录 durationMs」，用观测事件流表达「任务还活着」，供 dashboard 探活。
+  const heartbeatStartedAt = Date.now();
+  await emit(observability, ctx, 'tool-call', 'heartbeat', { phase: 'start' });
+  let result: StageResult;
+  try {
+    result = await toolExecutor.executeStage(ctx, cfg);
+  } finally {
+    await emit(observability, ctx, 'tool-call', 'heartbeat', {
+      phase: 'end',
+      metrics: { durationMs: Date.now() - heartbeatStartedAt },
+    });
+  }
 
   // 2) 产物门禁（L1/L2/L3，GateChain 唯一汇聚点；FAILED 不进门禁）。
   let gateReport = result.gateReport;
@@ -92,8 +107,13 @@ export async function executeStageActivity(
     return { ...result, status: 'GATE_BLOCKED', gateReport };
   }
 
-  // 3) 人工把关登记：工具 NEEDS_REVIEW 或 StageConfig.humanGate 开启。
-  const needsHuman = result.status === 'NEEDS_REVIEW' || cfg.humanGate?.enabled === true;
+  // 3) 人工把关登记：按三档 tier 判定（契约#4 auto/conditional/boundary，WBS 4.3）。
+  const needsHuman = shouldRequestHumanGate({
+    resultStatus: result.status,
+    humanGate: cfg.humanGate,
+    stageId: ctx.stageId,
+    traceId: ctx.traceId,
+  });
   if (needsHuman) {
     const artifactId = result.artifacts[0]?.artifactId ?? `${ctx.projectId}:${ctx.stageId}`;
     try {
@@ -126,7 +146,7 @@ export async function executeStageActivity(
 async function emit(
   observability: Observability,
   ctx: StageContext,
-  type: 'gate' | 'human-gate' | 'stage-end',
+  type: 'gate' | 'human-gate' | 'stage-end' | 'tool-call',
   status: string,
   extra?: Record<string, unknown>,
 ): Promise<void> {

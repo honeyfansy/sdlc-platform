@@ -33,6 +33,28 @@ from generated import (  # noqa: E402,F401
     Status1,
     Type,
 )
+from pydantic import BaseModel
+
+
+class SandboxConfig(BaseModel):
+    """G-16 沙箱只读配置（sidecar 本地可选字段，**非** generated.py 契约）。
+
+    语义（WBS 5.6）：AI 执行默认只读工作区，写文件仅限沙箱
+    （``DLC_WORKSPACE_READONLY=1`` / ``sandboxRoot``），防 AI 越权写生产文件。
+
+    - ``readOnly``：AI 执行工作区是否只读。默认 False（保持 executor 原行为）；
+      True 时执行体把可写根限定到 sandboxRoot，工作区本体只读。
+      也可用环境变量 ``DLC_WORKSPACE_READONLY=1`` 开启（构造参数优先）。
+    - ``sandboxRoot``：可写根（沙箱）目录，产物只允许落在此目录下。
+      默认 ``/tmp/dlc-sandbox``，可用环境变量 ``DLC_SANDBOX_ROOT`` 覆盖。
+
+    与 TS 侧 ``workspace.readOnly`` / ``sandboxRoot`` 字段一一对应（本包为 Python 侧
+    等价声明，不改 contracts schema）。
+    """
+
+    readOnly: bool = False
+    sandboxRoot: str = "/tmp/dlc-sandbox"
+
 
 __all__ = [
     "ArtifactRef",
@@ -43,6 +65,7 @@ __all__ = [
     "L21",
     "MetaHeader",
     "Metrics",
+    "SandboxConfig",
     "StageConfig",
     "StageContext",
     "StageResult",

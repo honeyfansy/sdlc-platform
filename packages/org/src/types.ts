@@ -69,6 +69,8 @@ export interface Requirement {
   priority?: string;
   /** 期望日期 YYYY-MM-DD */
   dueDate?: string;
+  /** MAXIMUM IMPACT 高影响需求标注（WBS 4.4：大需求重点标出） */
+  maxImpact?: boolean;
   lifecycle: RequirementLifecycle;
   /** 当前阶段 key（active 时表示进行到哪个阶段；draft 时为空） */
   currentStage?: string;
@@ -127,4 +129,50 @@ export interface RequirementTemplate {
   enabled: boolean;
   createdAt?: string;
   updatedAt?: string;
+}
+
+// ===========================================================================
+// G-15 高危操作审批单（WBS 7.2/5.6：待批队列 + 异步审批 + 审计记录）
+// ===========================================================================
+
+/** 高危操作风险等级：high（高风险）/ critical（致命风险，如删除生产数据） */
+export type ApprovalTicketRisk = 'high' | 'critical';
+
+/** 审批单状态：pending（待批）→ approved / rejected（终态），单向流转不可回退 */
+export type ApprovalTicketStatus = 'pending' | 'approved' | 'rejected';
+
+/**
+ * 高危操作审批单：AI 产物合并/发布/删除、依赖源变更等高风险操作需人工异步审批。
+ *
+ * 语义（MVP，G-15 / WBS 7.2/5.6）：
+ *  - 创建即 pending，进入待批队列；审批异步进行，不阻塞流程执行（区别于阶段全票确认）；
+ *  - 任一审批人裁决即定案（decision 单值）：approve → approved，reject → rejected；
+ *  - 终态不可再裁决（状态机由仓储层 decide 保证，见 ApprovalTicketStateError）；
+ *  - 整单即审计记录：requesterId（发起人）/ approverIds（RACI 的 A 角色）/ decision / decidedAt 留痕。
+ */
+export interface ApprovalTicket {
+  id: string;
+  requirementId: string;
+  /** 高危操作（如 merge-artifact / publish-artifact / delete-artifact / change-dependency-source） */
+  operation: string;
+  risk: ApprovalTicketRisk;
+  description: string;
+  status: ApprovalTicketStatus;
+  /** 发起人（需执行高危操作的工程师） */
+  requesterId: string;
+  /** 审批人（可多人；RACI 审批角色写入处，MVP 任一裁决定案） */
+  approverIds: string[];
+  /** 裁决结果（status 为 approved/rejected 时有值） */
+  decision?: 'approve' | 'reject';
+  /** 裁决意见（拒绝时建议填原因） */
+  comment?: string;
+  createdAt?: string;
+  decidedAt?: string;
+}
+
+/** 审批裁决入参（POST /api/v1/approval-tickets/:id/decide 的 body） */
+export interface ApprovalTicketDecision {
+  approverId: string;
+  decision: 'approve' | 'reject';
+  comment?: string;
 }

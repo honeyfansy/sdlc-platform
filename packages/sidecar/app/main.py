@@ -1,8 +1,10 @@
-"""FastAPI 应用入口（M-TOOL-01 HTTP 契约：I-20/21/22）。
+"""FastAPI 应用入口（M-TOOL-01 HTTP 契约：I-20/21/22 + G-14 工具链 L1 桥接）。
 
 - POST /v1/stages/run        请求 = StageContext + StageConfig，响应 = StageResult + conversationId
 - POST /v1/stages/{id}/confirm  动作级确认（ConfirmationPolicy，MVP 桩 → ack）
 - GET  /v1/health            健康检查（ok/modelTemplate/version，modelTemplate 读 DLC_MODEL_TEMPLATE）
+- POST /v1/gate/l1           G-14：L1 门禁封装为流水线 stage（失败仅标记 passed=false，WBS 4.8）
+- POST /v1/gate/pr-report    G-14：AI 预检报告 Markdown，供流水线贴 PR 评论区（WBS 4.8）
 
 HTTP 语义（AT-6）：StageResult.status 的 SUCCESS/FAILED/GATE_BLOCKED/NEEDS_REVIEW
 均为业务状态，一律 HTTP 200；仅请求体 schema 校验失败返回 422
@@ -16,12 +18,13 @@ import os
 from datetime import datetime, timezone
 
 from fastapi import FastAPI
-from pydantic import AwareDatetime, BaseModel
+from pydantic import AwareDatetime, BaseModel, Field
 
 from . import __version__
 from ._contracts import StageConfig, StageContext, StageResult
 from .conversation import generate_conversation_id
 from .executor import get_executor
+from .gate import build_pr_report, run_l1_check, summarize_l1
 
 logger = logging.getLogger(__name__)
 
@@ -72,6 +75,36 @@ class HealthResponse(BaseModel):
     ok: bool
     modelTemplate: str | None
     version: str
+
+
+class GateL1Request(BaseModel):
+    """POST /v1/gate/l1 请求体：流水线 stage 调用的 L1 门禁输入（G-14，WBS 4.8）。
+
+    零契约变更：artifacts 为产物 dict 列表（每项含 metaHeader），metaHeader 为流水线级
+    头信息（可选，透传进报告）。stageId 必填——缺失由 FastAPI 映射 422。
+    """
+
+    stageId: str
+    artifacts: list[dict] = Field(default_factory=list)
+    metaHeader: dict | None = None
+
+
+class GateL1Response(BaseModel):
+    """POST /v1/gate/l1 响应：L1 判定（passed/violations）+ 一句话摘要 report。"""
+
+    passed: bool
+    violations: list[str]
+    report: str
+
+
+class GatePrReportRequest(GateL1Request):
+    """POST /v1/gate/pr-report 请求体（与 L1 同构，G-14）。"""
+
+
+class GatePrReportResponse(BaseModel):
+    """POST /v1/gate/pr-report 响应：AI 预检报告 Markdown（贴 PR 评论区用）。"""
+
+    markdown: str
 
 
 # --------------------------------------------------------------------------
@@ -143,6 +176,45 @@ def health() -> HealthResponse:
         modelTemplate=model_template,
         version=__version__,
     )
+
+
+@app.post(
+    "/v1/gate/l1",
+    response_model=GateL1Response,
+    summary="L1 脚本级门禁（G-14：门禁封装为流水线 stage，WBS 4.8）",
+)
+def gate_l1(payload: GateL1Request) -> GateL1Response:
+    """L1 门禁封装为流水线 stage：MVP 确定性检查（metaHeader 四字段 + contractVersion 主版本兼容）。
+
+    失败仅标记（passed=false + violations + report），不阻断——是否阻断由流水线
+    stage 配置决定（「门禁封装为流水线 stage：失败仅标记或条件阻断」的最小落地）。
+    """
+    passed, violations = run_l1_check(payload.stageId, payload.artifacts)
+    report = summarize_l1(payload.stageId, len(payload.artifacts), passed, violations)
+    logger.info(
+        "gate/l1 stage=%s artifacts=%d passed=%s violations=%d",
+        payload.stageId,
+        len(payload.artifacts),
+        passed,
+        len(violations),
+    )
+    return GateL1Response(passed=passed, violations=violations, report=report)
+
+
+@app.post(
+    "/v1/gate/pr-report",
+    response_model=GatePrReportResponse,
+    summary="AI 预检报告 Markdown（G-14：PR 评论预检报告，WBS 4.8）",
+)
+def gate_pr_report(payload: GatePrReportRequest) -> GatePrReportResponse:
+    """生成「AI 预检报告」Markdown（含 stageId、产物数、L1 通过/违规清单、
+    结论「可作人工 PR 评审参考」），供流水线贴到 PR 评论区。
+
+    实际贴 PR 由流水线/上层完成——本端点只产出 markdown（L1 桥接的
+    「PR 评论贴预检报告」落地，报告作为人工评审参考）。
+    """
+    markdown = build_pr_report(payload.stageId, payload.artifacts, payload.metaHeader)
+    return GatePrReportResponse(markdown=markdown)
 
 
 if __name__ == "__main__":  # 便捷本地启动：python -m app.main

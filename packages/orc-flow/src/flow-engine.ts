@@ -16,14 +16,17 @@
  *  - 真实 Temporal 不接（留给集成阶段）：用内存 workflow 注册表模拟 workflow/activity 语义。
  */
 import type {
+  ArtifactQualityEntry,
   ArtifactStore,
   ConfigService,
   FlowEngine,
   GateChain,
   HITLOrchestrator,
+  HookRuntime,
   Observability,
   PauseCommand,
   ProjectTemplateSnapshot,
+  QualityArchive,
   RetryStageSignal,
   StartWorkflowRequest,
   StartWorkflowResult,
@@ -43,6 +46,7 @@ import type {
   TemplateRef,
   TraceEvent,
 } from '@dlc/contracts';
+import { shouldRequestHumanGate } from '@dlc/contracts';
 import { createHash } from 'node:crypto';
 import { DEFAULT_TEMPLATE } from './default-template.js';
 import {
@@ -90,6 +94,20 @@ export interface FlowEngineOptions {
    * （审计旁路，与观测 emit() 同风格）。
    */
   auditRepository?: AuditRepository;
+  /**
+   * 可选：产物质量档案（M-QA-01，WBS 4.4：质量档案 + 学习闭环输入）。
+   * 缺省 undefined = 不记录（向后兼容，现有用例零改动）。注入后每个阶段终态
+   * （done/blocked/failed）append 一条质量记录（BHS + 成败）；写入失败只记日志
+   * 不阻断主流程（质量档案是**旁路**，append-only，与 audit()/emit() 同风格）。
+   */
+  qualityArchive?: QualityArchive;
+  /**
+   * 可选：阶段 hook 执行器（M-HOOK-01，StageConfig.prevHooks / postHooks 的运行时执行）。
+   * 缺省 undefined = 不执行 hook（向后兼容，现有用例零改动）。注入后 runStage 在
+   * 产物生成前跑 pre hooks、生成后跑 post hooks；任一 hook 不 ok → 阻断
+   * （StageResult.status='GATE_BLOCKED'，failure.code=HOOK_PRE_BLOCKED / HOOK_POST_BLOCKED）。
+   */
+  hookRuntime?: HookRuntime;
 }
 
 /** 运行中的 workflow 内存注册表（P1 模拟 Temporal workflow；集成阶段换真实执行体）。 */
@@ -125,6 +143,8 @@ export class FlowEngineImpl implements FlowEngine {
   private readonly now: () => string;
   private readonly pipelineStateStore: PipelineStateStore | undefined;
   private readonly auditRepository: AuditRepository | undefined;
+  private readonly qualityArchive: QualityArchive | undefined;
+  private readonly hookRuntime: HookRuntime | undefined;
   private readonly maxRollbacks: number;
 
   constructor(options: FlowEngineOptions) {
@@ -139,6 +159,8 @@ export class FlowEngineImpl implements FlowEngine {
     this.now = options.now ?? (() => new Date().toISOString());
     this.pipelineStateStore = options.pipelineStateStore;
     this.auditRepository = options.auditRepository;
+    this.qualityArchive = options.qualityArchive;
+    this.hookRuntime = options.hookRuntime;
     this.maxRollbacks = options.maxRollbacks ?? 3;
   }
 
@@ -334,6 +356,15 @@ export class FlowEngineImpl implements FlowEngine {
     return regeneratePipeline(runtime.projectId, runtime.templateRef, runtime.stages);
   }
 
+  /**
+   * 只读：返回快照的合并后 StageConfig（含 humanGate.tier 三档，G-04 契约批次），
+   * 供控制面展示每个阶段的人工把关档位（auto/conditional/boundary）。未启动项目 → 抛 WorkflowNotFoundError。
+   */
+  getStageConfigs(projectId: string): Record<string, StageConfig> {
+    const runtime = this.requireWorkflow(projectId);
+    return runtime.snapshot.stageConfigs;
+  }
+
   /** 运行中 workflow 列表（调试/观测）。 */
   listRunningWorkflows(): string[] {
     return [...this.workflows.keys()];
@@ -431,7 +462,7 @@ export class FlowEngineImpl implements FlowEngine {
     });
   }
 
-  /** 执行单个阶段：状态机置 in-progress → 执行（ToolExecutor）→ 门禁 → 人工/完成落态。 */
+  /** 执行单个阶段：状态机置 in-progress → pre hooks → 执行（ToolExecutor）→ post hooks → 门禁 → 人工/完成落态。 */
   private async runStage(
     runtime: WorkflowRuntime,
     stageId: string,
@@ -456,8 +487,60 @@ export class FlowEngineImpl implements FlowEngine {
     const ctx = this.buildStageContext(runtime, stageId);
     await this.emit(runtime, 'stage-start', stageId, 'in-progress', { reason });
 
+    // M-HOOK-01：产物生成前跑 pre hooks（StageConfig.prevHooks）；任一不 ok → 阻断，不进入执行体。
+    const preBlocked = await this.runPreHooks(stageId, ctx, cfg);
+    if (preBlocked !== null) {
+      await this.applyResult(runtime, stageId, ctx, cfg, preBlocked);
+      return;
+    }
+
     const result = await this.toolExecutor.executeStage(ctx, cfg);
-    await this.applyResult(runtime, stageId, ctx, cfg, result);
+
+    // M-HOOK-01：产物生成后跑 post hooks（StageConfig.postHooks）；任一不 ok → 阻断（可回退/打回）。
+    const postBlocked = await this.runPostHooks(stageId, ctx, cfg, result);
+    await this.applyResult(runtime, stageId, ctx, cfg, postBlocked ?? result);
+  }
+
+  /** pre hooks：产物生成前执行；任一 hook 不 ok → 返回 GATE_BLOCKED 结果（null = 放行）。 */
+  private async runPreHooks(
+    stageId: string,
+    ctx: StageContext,
+    cfg: StageConfig,
+  ): Promise<StageResult | null> {
+    if (this.hookRuntime === undefined || !cfg.prevHooks || cfg.prevHooks.length === 0) {
+      return null;
+    }
+    const artifacts = ctx.stageInputs.map((a) => a.uri);
+    const res = await this.hookRuntime.runHooks('pre', stageId, { artifacts });
+    if (res.ok) return null;
+    return {
+      status: 'GATE_BLOCKED',
+      artifacts: [],
+      metrics: { tokens: 0, durationMs: 0, retries: 0 },
+      failure: { code: 'HOOK_PRE_BLOCKED', reason: res.violations.join('; '), retryable: true },
+    };
+  }
+
+  /** post hooks：产物生成后执行；任一 hook 不 ok → 返回 GATE_BLOCKED 结果（null = 放行）。 */
+  private async runPostHooks(
+    stageId: string,
+    ctx: StageContext,
+    cfg: StageConfig,
+    result: StageResult,
+  ): Promise<StageResult | null> {
+    // 工具已失败/需人工/已被门禁拦 → 不再跑 post hooks（避免对失败产物做 lint/覆盖率门禁）。
+    if (result.status !== 'SUCCESS') return null;
+    if (this.hookRuntime === undefined || !cfg.postHooks || cfg.postHooks.length === 0) {
+      return null;
+    }
+    const artifacts = result.artifacts.map((a) => a.uri);
+    const res = await this.hookRuntime.runHooks('post', stageId, { artifacts });
+    if (res.ok) return null;
+    return {
+      ...result,
+      status: 'GATE_BLOCKED',
+      failure: { code: 'HOOK_POST_BLOCKED', reason: res.violations.join('; '), retryable: true },
+    };
   }
 
   /** 执行结果落态：FAILED / GATE_BLOCKED / NEEDS_REVIEW(或 humanGate 开启) / SUCCESS。 */
@@ -486,6 +569,7 @@ export class FlowEngineImpl implements FlowEngine {
       runtime.stages[stageId] = this.machine.fail(state, failure, now);
       await this.emit(runtime, 'stage-end', stageId, 'failed');
       await this.persist(runtime); // failed 落态快照外置
+      await this.recordQuality(runtime, stageId, ctx, cfg, result, 'failed');
       return;
     }
 
@@ -512,11 +596,19 @@ export class FlowEngineImpl implements FlowEngine {
         reason: failure.reason,
       });
       await this.persist(runtime); // blocked 落态快照外置
+      await this.recordQuality(runtime, stageId, ctx, cfg, result, 'blocked');
       return;
     }
 
-    // 3) 人工把关：工具 NEEDS_REVIEW 或 StageConfig.humanGate 开启 → 挂起等待裁决。
-    const needsHuman = result.status === 'NEEDS_REVIEW' || cfg.humanGate?.enabled === true;
+    // 3) 人工把关：按三档 tier 判定（契约#4 auto/conditional/boundary，WBS 4.3）。
+    //    - boundary（默认）→ enabled 即强制人工；conditional → 高危出口才拦；
+    //    - auto → 仅工具 NEEDS_REVIEW + 10% 抽检兜底（确定性 traceId 采样）。
+    const needsHuman = shouldRequestHumanGate({
+      resultStatus: result.status,
+      humanGate: cfg.humanGate,
+      stageId,
+      traceId: ctx.traceId,
+    });
     if (needsHuman) {
       // 先记录本轮产物（审查对象），再进入 needs-review（prevStatus 记录在状态机内）。
       const stored = await this.storeArtifacts(runtime, stageId, result.artifacts);
@@ -543,6 +635,33 @@ export class FlowEngineImpl implements FlowEngine {
     }
 
     // 4) 成功：记录产物（版本以产物库 head 为准）→ done。
+    // G-13 no-blind-merge（WBS 4.5）：配置了门禁的阶段（cfg.gates.length > 0）在 promote/merge
+    // 落 done 前，门禁结论必须明确且已被审阅（decision 为 pass/flag；block 已在第 2 步拦截）。
+    // 门禁缺失（gateReport 缺失）或结论不明（decision 非 pass/flag，如 undefined 异常）
+    // → 禁止"不看结果直接合并"，不落 done，改 blocked（failure.code=NO_BLIND_MERGE），
+    // 等 retry-stage 重跑出明确门禁结论 / 人工介入。无门禁阶段（cfg.gates.length === 0）不受影响。
+    // 语义与 @dlc/orc-gate 导出的 requireReviewedGate 一致（AT-1 叶子边界，此处内联同语义）。
+    if (cfg.gates.length > 0 && !requireReviewedGate(gateReport)) {
+      const failure: NonNullable<StageState['failure']> = {
+        code: 'NO_BLIND_MERGE',
+        reason: '门禁结果缺失/未审阅，禁止直接合并（promote/merge 前必须确认门禁结论 pass/flag）',
+        retryable: true,
+        attempts: 1,
+      };
+      runtime.stages[stageId] = this.machine.block(state, failure, now);
+      await this.emit(runtime, 'gate', stageId, 'blocked', { decidedBy: gateReport?.decidedBy });
+      await this.emit(runtime, 'stage-end', stageId, 'blocked');
+      await this.audit(runtime, {
+        action: 'stage-blocked',
+        actor: 'system',
+        stageId,
+        reason: failure.reason,
+      });
+      await this.persist(runtime); // NO_BLIND_MERGE blocked 落态快照外置
+      await this.recordQuality(runtime, stageId, ctx, cfg, result, 'blocked');
+      return;
+    }
+
     const stored = await this.storeArtifacts(runtime, stageId, result.artifacts);
     const withArtifacts: StageState = { ...state, artifacts: stored };
     runtime.stages[stageId] = this.machine.complete(withArtifacts, now);
@@ -551,6 +670,7 @@ export class FlowEngineImpl implements FlowEngine {
     });
     await this.audit(runtime, { action: 'stage-done', actor: 'system', stageId });
     await this.persist(runtime); // done 落态快照外置
+    await this.recordQuality(runtime, stageId, ctx, cfg, result, 'done');
   }
 
   /** 记录产物引用：以产物库 head + 上轮快照为版本基准，保证版本单调不减（Claim Check；内容写入在集成阶段由边车完成）。 */
@@ -652,6 +772,55 @@ export class FlowEngineImpl implements FlowEngine {
   }
 
   /**
+   * 质量档案旁路（append-only，M-QA-01 WBS 4.4 学习闭环输入）：阶段终态
+   * （done/blocked/failed）记录一次产物质量（BHS + 成败记录）。与 audit()/emit() 同风格——
+   * **质量档案故障响亮记日志但不抛**，不阻断主流程；缺省无仓储 = no-op（向后兼容）。
+   * BHS 用内联简化计算（computeQualityBhs，与 @dlc/quality-archive 导出语义一致；
+   * orc-flow 不 import quality-archive 实现——AT-1 叶子边界）。
+   */
+  private async recordQuality(
+    runtime: WorkflowRuntime,
+    stageId: string,
+    ctx: StageContext,
+    _cfg: StageConfig,
+    result: StageResult,
+    outcome: ArtifactQualityEntry['outcome'],
+  ): Promise<void> {
+    if (this.qualityArchive === undefined) return;
+    const artifacts =
+      result.artifacts.length > 0
+        ? result.artifacts
+        : [{ artifactId: `${runtime.projectId}:${stageId}` }];
+    const failureCode =
+      result.failure?.code ??
+      (outcome === 'blocked' ? 'GATE_BLOCKED' : outcome === 'failed' ? 'EXEC_FAILED' : undefined);
+    try {
+      for (const a of artifacts) {
+        await this.qualityArchive.recordArtifactQuality({
+          projectId: runtime.projectId,
+          stageId,
+          artifactId: a.artifactId,
+          traceId: ctx.traceId,
+          outcome,
+          bhsScore: computeQualityBhs(result.metrics.retries, result.metrics.tokens),
+          failureCode,
+          reason: result.failure?.reason,
+          tokens: result.metrics.tokens,
+          retries: result.metrics.retries,
+          timestamp: this.now(),
+        });
+      }
+    } catch (err) {
+      // 质量档案旁路：故障响亮记日志，不阻断状态转移主流程（与 audit()/emit() 同风格）。
+      console.error(
+        `[quality-archive] 质量档案写入失败（stage=${stageId} outcome=${outcome} project=${runtime.projectId}）: ${
+          err instanceof Error ? err.message : String(err)
+        }`,
+      );
+    }
+  }
+
+  /**
    * 状态快照外置投影：每次状态变更后调用，把最新 PipelineJson（regeneratePipeline 纯函数
    * 由 stages 单真相生成）写入注入的 PipelineStateStore。
    * - 缺省无 store = no-op（向后兼容，现有行为零变化）；
@@ -670,6 +839,18 @@ export class FlowEngineImpl implements FlowEngine {
 /** 生成 32 位十六进制 traceId（确定性，契约 schema traceId 要求 ^[0-9a-fA-F]{32}$）。 */
 function traceIdFor(workflowId: string, stageId: string | undefined): string {
   return createHash('sha256').update(`${workflowId}:${stageId ?? ''}`).digest('hex').slice(0, 32);
+}
+
+/**
+ * G-13 No blind merge 断言（WBS 4.5）：promote/merge 前门禁结论必须明确且已被审阅。
+ * - report 存在且 decision 为 'pass'（放行）或 'flag'（标记风险但放行）→ true，可落 done；
+ * - report 缺失或 decision 非 pass/flag（未经门禁 / 结论不明如 undefined 等异常）→ false，禁止盲合并。
+ * block 结论已由 applyResult 第 2 步（GATE_BLOCKED）提前拦截，此处只放行 pass/flag。
+ * 与 @dlc/orc-gate 导出的 requireReviewedGate 同语义；orc-flow 受 AT-1 约束
+ * （只 import @dlc/contracts + @dlc/contracts-internal），故在此内联同语义实现。
+ */
+function requireReviewedGate(report: GateReport | undefined): boolean {
+  return report !== undefined && (report.decision === 'pass' || report.decision === 'flag');
 }
 
 /** 组装 StageState.failure（FAILED/GATE_BLOCKED/执行失败统一入口）。 */
@@ -695,4 +876,18 @@ function toFailure(
     };
   }
   return { code: fallbackCode, reason: fallbackCode, retryable: false, attempts: 1 };
+}
+
+/**
+ * 简化 BHS（Rb=retries, T=tokens）—— 与 @dlc/quality-archive 导出的 computeQualityBhs
+ * 语义一致（tokenBaseline=0、tokensPerUnit=1000）：
+ *   BHS = clamp(100 - retries×20 - max(0, ceil(tokens/1000))×2, 0, 100)
+ * 完整公式（Rf 语义回退 / Rh 幻觉回退 / S 冗余步数）需事件流，集成阶段对齐
+ * observability/computeBhsFromEvents。orc-flow 不 import quality-archive 实现
+ * （AT-1 叶子边界），故在此内联简化计算（调用方 quality-archive 有同语义导出，可复核）。
+ */
+function computeQualityBhs(retries: number, tokens: number): number {
+  const retryPenalty = retries * 20;
+  const tokenPenalty = Math.max(0, Math.ceil(tokens / 1000)) * 2;
+  return Math.max(0, Math.min(100, 100 - retryPenalty - tokenPenalty));
 }

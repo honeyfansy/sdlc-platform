@@ -9,7 +9,10 @@
  *    门禁（GateChain）+ 人工把关（HITL），I/O 密集全在 activity。
  *  - **Signal = 人工把关 / 干预**：submitDecision / retryStage / pauseStage / resumeStage；
  *    needs-review 用 `condition()` 挂起（零资源挂起，可等数天）。
- *  - **Query = 只读观测**：getPipeline（当前 PipelineJson）、isRunning。
+ *  - **Query = 只读观测**：getPipeline（当前 PipelineJson）、isRunning；
+ *    G-18 断点续跑显式观测点 getResumeCheckpoint —— 断点续跑底座 = Temporal durable
+ *    execution（workflow 状态在 history 快照，重启自动从最后 event 继续），本 Query 从
+ *    stages 内存态推导「断点在哪、续跑从哪开始」，供 dashboard/控制面查询。
  *
  * 确定性红线（workflow sandbox）：
  *  - 本文件 + workflow-logic.ts 不 import 任何有 I/O 的模块；时间用 `workflowNow()`（sandbox 时钟）。
@@ -55,16 +58,20 @@ function hash32hex(input: string): string {
 import {
   applyDecision,
   buildPipelineJson,
+  buildResumeCheckpoint,
   createInitialState,
   failState,
   isAllTerminal,
   isReady,
   nextStatus,
   retryState,
+  shouldHumanGate,
   startState,
   topoOrder,
   workflowNow,
+  type ResumeCheckpoint,
 } from './workflow-logic.js';
+export type { ResumeCheckpoint } from './workflow-logic.js';
 
 // ---------------------------------------------------------------------------
 // 类型 / 常量
@@ -122,6 +129,16 @@ export const getPipelineQuery = defineQuery<PipelineJson>('getPipeline');
 /** workflow 是否仍在运行（存在非终态阶段）。 */
 export const isRunningQuery = defineQuery<boolean>('isRunning');
 
+/**
+ * G-18 断点续跑显式观测点（Query）。
+ * 断点续跑底座 = Temporal durable execution：workflow 状态（stages/paused/decided）全部在
+ * temporal history 快照中，进程崩溃/重启后自动从最后一次 event 继续，无需手动持久化断点；
+ * 本 Query 是**显式断点观测点**：从 stages 内存态推导「已完成（done/skipped）/ 进行中
+ * （in-progress）/ 挂起等人工（needs-review/back-to-spec-pending）」，供 dashboard/控制面
+ * 查询「断点在哪、续跑从哪开始」。
+ */
+export const getResumeCheckpointQuery = defineQuery<ResumeCheckpoint>('getResumeCheckpoint');
+
 // ---------------------------------------------------------------------------
 // Workflow 主体
 // ---------------------------------------------------------------------------
@@ -142,6 +159,8 @@ export const isRunningQuery = defineQuery<boolean>('isRunning');
  */
 export async function sdlcPipelineWorkflow(input: PipelineWorkflowInput): Promise<PipelineJson> {
   const { projectId, snapshot } = input;
+  // G-18：workflowId 供断点观测（确定性，replay 恒定；见 getResumeCheckpoint）。
+  const workflowId = workflowInfo().workflowId;
   // Kahn 拓扑排序 + 环检测（F-1005 #1/#2）；有环 → workflow 直接失败（确定性错误）。
   const orderedStageIds = topoOrder(snapshot.nodes);
   const nodes = new Map<string, StageNode>(snapshot.nodes.map((n: StageNode) => [n.stageId, n]));
@@ -193,6 +212,10 @@ export async function sdlcPipelineWorkflow(input: PipelineWorkflowInput): Promis
 
   setHandler(getPipelineQuery, () => buildPipelineJson(projectId, snapshot.templateRef, stages));
   setHandler(isRunningQuery, () => !isAllTerminal(stages));
+  // G-18 断点续跑显式观测点：从 stages 内存态推导（纯函数、确定性，见 workflow-logic.ts）。
+  setHandler(getResumeCheckpointQuery, () =>
+    buildResumeCheckpoint(workflowId, projectId, orderedStageIds, stages),
+  );
 
   // ---- 调度循环 ----
   while (!isAllTerminal(stages)) {
@@ -256,7 +279,12 @@ export async function sdlcPipelineWorkflow(input: PipelineWorkflowInput): Promis
       stages[stageId] = nextStatus(
         current,
         result,
-        cfg.humanGate?.enabled === true,
+        shouldHumanGate(
+          result.status,
+          cfg.humanGate,
+          stageId,
+          hash32hex(`${workflowInfo().workflowId}:${stageId}`),
+        ),
       );
     }
   }

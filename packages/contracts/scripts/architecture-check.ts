@@ -57,6 +57,14 @@ const RULE_CONFIG = {
       'tool-client': [CONTRACTS_EXTERNAL, CONTRACTS_INTERNAL],
       // 组织与需求管理域（应用层业务域，叶子包：纯 TS + pg，不依赖任何 @dlc/*）
       org: [],
+      // M-QA-01 质量档案（叶子包）：实现 QualityArchive 接缝（BHS+成败记录+双周汇总）
+      'quality-archive': [CONTRACTS_EXTERNAL, CONTRACTS_INTERNAL],
+      // G-17 度量基线脚本（叶子包）：基线三选一 + Traceability 度量纯函数
+      'baseline-scripts': [CONTRACTS_EXTERNAL],
+      // G-08 prompt 模板库（叶子包）：promptRef → 模板 CRUD
+      'prompt-library': [CONTRACTS_EXTERNAL, CONTRACTS_INTERNAL],
+      // G-01 知识库（叶子包）：条目 CRUD + 检索 + AI 写回 + 导入
+      'knowledge-base': [CONTRACTS_EXTERNAL, CONTRACTS_INTERNAL],
       // Cordis 插件运行时：seam Provider + 编排层装配插件
       'plugin-runtime': [CONTRACTS_EXTERNAL, CONTRACTS_INTERNAL, '@dlc/tool-client', '@dlc/observability', '@dlc/orc-artifact', '@dlc/orc-gate', '@dlc/orc-flow', '@dlc/orc-config', '@dlc/orc-human'],
       // 组合根：api/worker 装配全部编排模块（依赖注入接线，AT-1 唯一放开的出口）
@@ -68,6 +76,9 @@ const RULE_CONFIG = {
         '@dlc/orc-human',
         '@dlc/orc-artifact',
         '@dlc/orc-config',
+        '@dlc/quality-archive',
+        '@dlc/prompt-library',
+        '@dlc/knowledge-base',
         '@dlc/observability',
         '@dlc/tool-client',
         '@dlc/org',
@@ -110,9 +121,10 @@ const RULE_CONFIG = {
     ownerPackage: 'orc-flow',
     /** 直写 StageState / 直调状态转移的模式（非属主包命中即旁路） */
     bypassPatterns: [
-      /\b(?:stageState|state|st|entry)\.status\s*=/i,
-      /\b(?:stageState|state|st)\.(?:prevStatus|l3BlockStreak|basedOn|failure)\s*=/i,
-      /\bpipeline(?:Json)?\.stages\s*\[[^\]]*\]\.status\s*=/i,
+      // 负向前瞻 (?!=) 排除 `==`/`===` 比较，只匹配 `=` 赋值（否则 `st.status === 'done'` 被误报为旁路写）。
+      /\b(?:stageState|state|st|entry)\.status\s*=(?!=)/i,
+      /\b(?:stageState|state|st)\.(?:prevStatus|l3BlockStreak|basedOn|failure)\s*=(?!=)/i,
+      /\bpipeline(?:Json)?\.stages\s*\[[^\]]*\]\.status\s*=(?!=)/i,
       /\b(?:setStatus|markDone|markBlocked|markFailed|forceStatus|updateStageState)\s*\(/i,
       /\.(?:transit|transition)\s*\(/i,
     ],

@@ -12,6 +12,8 @@
  *   POST /api/v1/stages/:stageId/retry         → flowEngine.retryStage（I-26，body=RetryStageSignal）
  *   POST /api/v1/artifacts                     → artifactStore.put（MVP 测试写入入口，返回存储后 ArtifactRef）
  *   GET  /api/v1/artifacts/:artifactId         → artifactStore.resolve（I-27；查不到 → 404）
+ *   GET  /api/v1/metrics/summary|bhs|gates|failure-modes → G-06 度量看板 v1 只读聚合（metrics-routes.ts）
+ *   GET/POST /api/v1/prompts（含 by-stage/:stageId、:id）→ G-20 模板库（prompt-routes.ts，WBS 3.6/5.4）
  *
  * AT-5/AT-6 映射：
  *  - 业务状态（SUCCESS/FAILED/GATE_BLOCKED/NEEDS_REVIEW 及 StageState 7 态）一律 200 业务体
@@ -41,9 +43,15 @@ import {
   submitDecisionBodySchema,
 } from './schemas.js';
 import type { OrgRepository } from '@dlc/org';
+import type { PromptLibrary } from '@dlc/prompt-library';
+import type { KnowledgeLibrary } from '@dlc/knowledge-base';
 import { registerOrgRoutes } from './org-routes.js';
 import { registerDingtalkRoutes } from './dingtalk.js';
 import { registerDingtalkSyncRoutes } from './dingtalk-sync.js';
+import { registerMetricsRoutes } from './metrics-routes.js';
+import { registerPromptRoutes } from './prompt-routes.js';
+import { registerKnowledgeRoutes } from './knowledge-routes.js';
+import { registerApprovalRoutes } from './approval-routes.js';
 
 /** 路由注入的装配结果（来自 compose.assemble()）。 */
 export interface AppDeps {
@@ -52,6 +60,10 @@ export interface AppDeps {
   configService: ConfigService;
   observability: Observability;
   org: OrgRepository;
+  /** prompt 模板库（G-08 / WBS 3.6：promptRef → 模板 CRUD）。 */
+  promptLibrary: PromptLibrary;
+  /** 知识库（G-01 / WBS 3.3：条目 CRUD + 检索 + 写回 + 导入）。 */
+  knowledgeLibrary: KnowledgeLibrary;
   /** 审计仓储（Postgres 时供日志查询；测试无 pool 时 undefined）。 */
   auditRepository?: AuditRepository;
 }
@@ -98,6 +110,12 @@ export function buildApp(deps: AppDeps, options: BuildAppOptions = {}): FastifyI
     '/api/v1/projects/:projectId/running',
     { schema: { params: paramsSchema('projectId') } },
     async (request) => ({ running: deps.flowEngine.isRunning(request.params.projectId) }),
+  );
+
+  app.get<{ Params: { projectId: string } }>(
+    '/api/v1/projects/:projectId/stage-configs',
+    { schema: { params: paramsSchema('projectId') } },
+    async (request) => deps.flowEngine.getStageConfigs(request.params.projectId),
   );
 
   // =========================================================================
@@ -165,6 +183,30 @@ export function buildApp(deps: AppDeps, options: BuildAppOptions = {}): FastifyI
   registerOrgRoutes(app, { org: deps.org, flowEngine: deps.flowEngine });
   registerDingtalkRoutes(app, { org: deps.org });
   registerDingtalkSyncRoutes(app, { org: deps.org });
+
+  // =========================================================================
+  // G-06 度量看板 v1（只读聚合：summary / bhs / gates / failure-modes）
+  // =========================================================================
+
+  registerMetricsRoutes(app, { observability: deps.observability });
+
+  // =========================================================================
+  // G-20 prompt 模板库（WBS 3.6/5.4：list / by-stage / get / save）
+  // =========================================================================
+
+  registerPromptRoutes(app, { promptLibrary: deps.promptLibrary });
+
+  // =========================================================================
+  // G-01/G-21 知识库 + 知识导入（WBS 3.3/5.1.1：CRUD / search / write-back / import）
+  // =========================================================================
+
+  registerKnowledgeRoutes(app, { knowledgeLibrary: deps.knowledgeLibrary });
+
+  // =========================================================================
+  // G-15 高危操作审批单（WBS 7.2/5.6：待批队列 + 异步审批 + 审计）
+  // =========================================================================
+
+  registerApprovalRoutes(app, { org: deps.org });
 
   // =========================================================================
   // 观测 / 日志排查（观测诊断 + 最近审计记录）

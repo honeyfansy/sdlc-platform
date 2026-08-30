@@ -26,7 +26,7 @@ import type {
   TraceEvent,
 } from '@dlc/contracts';
 import type { ActivityDeps } from '../src/activities.js';
-import { getPipelineQuery, type sdlcPipelineWorkflow } from '../src/workflows.js';
+import { getPipelineQuery, getResumeCheckpointQuery, type ResumeCheckpoint, type sdlcPipelineWorkflow } from '../src/workflows.js';
 import type { PipelineJson } from '@dlc/contracts';
 
 export const TASK_QUEUE = 'test-queue';
@@ -268,6 +268,24 @@ export async function waitForPipeline(
     if (predicate(last)) return last;
     if (Date.now() > deadline) {
       throw new Error(`waitForPipeline 超时（${timeoutMs}ms），最后值: ${JSON.stringify(last)}`);
+    }
+    await sleep(50);
+  }
+}
+
+/** 轮询 getResumeCheckpoint Query 直到 predicate 满足（默认 15s 超时，G-18）。 */
+export async function waitForCheckpoint(
+  handle: WorkflowHandle<typeof sdlcPipelineWorkflow>,
+  predicate: (c: ResumeCheckpoint) => boolean,
+  timeoutMs = 15_000,
+): Promise<ResumeCheckpoint> {
+  const deadline = Date.now() + timeoutMs;
+  let last!: ResumeCheckpoint;
+  for (;;) {
+    last = await handle.query(getResumeCheckpointQuery);
+    if (predicate(last)) return last;
+    if (Date.now() > deadline) {
+      throw new Error(`waitForCheckpoint 超时（${timeoutMs}ms），最后值: ${JSON.stringify(last)}`);
     }
     await sleep(50);
   }

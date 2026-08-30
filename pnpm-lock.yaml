@@ -35,6 +35,9 @@ importers:
       '@dlc/contracts-internal':
         specifier: workspace:^
         version: link:../contracts-internal
+      '@dlc/knowledge-base':
+        specifier: workspace:^
+        version: link:../knowledge-base
       '@dlc/observability':
         specifier: workspace:^
         version: link:../observability
@@ -56,6 +59,12 @@ importers:
       '@dlc/org':
         specifier: workspace:^
         version: link:../org
+      '@dlc/prompt-library':
+        specifier: workspace:^
+        version: link:../prompt-library
+      '@dlc/quality-archive':
+        specifier: workspace:^
+        version: link:../quality-archive
       '@dlc/tool-client':
         specifier: workspace:^
         version: link:../tool-client
@@ -66,6 +75,22 @@ importers:
         specifier: ^8.23.0
         version: 8.23.0
     devDependencies:
+      '@types/pg':
+        specifier: ^8.23.1
+        version: 8.23.1
+      typescript:
+        specifier: ^5.9.3
+        version: 5.9.3
+
+  packages/baseline-scripts:
+    dependencies:
+      '@dlc/contracts':
+        specifier: workspace:^
+        version: link:../contracts
+    devDependencies:
+      '@types/node':
+        specifier: ^24.13.3
+        version: 24.13.3
       '@types/pg':
         specifier: ^8.23.1
         version: 8.23.1
@@ -101,6 +126,28 @@ importers:
       typescript:
         specifier: ^5.9.3
         version: 5.9.3
+
+  packages/knowledge-base:
+    dependencies:
+      '@dlc/contracts':
+        specifier: workspace:^
+        version: link:../contracts
+      '@dlc/contracts-internal':
+        specifier: workspace:^
+        version: link:../contracts-internal
+    devDependencies:
+      '@types/node':
+        specifier: ^24.13.3
+        version: 24.13.3
+      '@types/pg':
+        specifier: ^8.23.1
+        version: 8.23.1
+      typescript:
+        specifier: ^5.9.3
+        version: 5.9.3
+      vitest:
+        specifier: ^4.1.11
+        version: 4.1.11(@types/node@24.13.3)(vite@8.2.2)
 
   packages/observability:
     dependencies:
@@ -307,6 +354,47 @@ importers:
       vitest:
         specifier: ^4.1.11
         version: 4.1.11(@types/node@24.13.3)(vite@8.2.2)
+
+  packages/prompt-library:
+    dependencies:
+      '@dlc/contracts':
+        specifier: workspace:^
+        version: link:../contracts
+      '@dlc/contracts-internal':
+        specifier: workspace:^
+        version: link:../contracts-internal
+    devDependencies:
+      '@types/node':
+        specifier: ^24.13.3
+        version: 24.13.3
+      '@types/pg':
+        specifier: ^8.23.1
+        version: 8.23.1
+      typescript:
+        specifier: ^5.9.3
+        version: 5.9.3
+
+  packages/quality-archive:
+    dependencies:
+      '@dlc/contracts':
+        specifier: workspace:*
+        version: link:../contracts
+      '@dlc/contracts-internal':
+        specifier: workspace:*
+        version: link:../contracts-internal
+      pg:
+        specifier: ^8.23.0
+        version: 8.23.0
+    devDependencies:
+      '@types/node':
+        specifier: ^24.13.3
+        version: 24.13.3
+      '@types/pg':
+        specifier: ^8.23.1
+        version: 8.23.1
+      typescript:
+        specifier: ^5.9.3
+        version: 5.9.3
 
   packages/tool-client:
     dependencies:

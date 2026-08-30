@@ -57,9 +57,29 @@ export default defineConfig({
       component: './Config',
     },
     {
+      name: 'Prompt 模板库',
+      path: '/prompts',
+      component: './Prompts',
+    },
+    {
+      name: '知识库',
+      path: '/knowledge',
+      component: './Knowledge',
+    },
+    {
+      name: '高危审批单',
+      path: '/approval-tickets',
+      component: './ApprovalTickets',
+    },
+    {
       name: '观测/日志',
       path: '/observability',
       component: './Observability',
+    },
+    {
+      name: '度量看板',
+      path: '/metrics',
+      component: './Metrics',
     },
     {
       path: '/login',

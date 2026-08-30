@@ -13,13 +13,12 @@ export default function Config() {
       <Alert
         type="info"
         showIcon
-        message="待后端配置 API 就绪"
+        message="配置 API 部分就绪"
         description={
           <>
-            配置管理 HTTP API 尚未在 @dlc/api 暴露（当前仅提供
-            health / pipeline / running / start / decisions / retry / artifacts
-            共 7 类路由）。ConfigService 的能力（三层合并、F-1005 校验、F-1004
-            版本化发布）属于编排层内部接缝，前端暂不可调用。
+            prompt 模板库已可在「/prompts」页管理（G-20，模板 id 即 StageConfig.promptRef
+            引用目标）；FlowTemplate 三层合并 / F-1005 校验 / F-1004 版本化发布 API 仍待接入
+            （ConfigService 能力属于编排层内部接缝，前端暂不可调用）。
           </>
         }
         style={{ marginBottom: 16 }}

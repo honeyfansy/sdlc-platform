@@ -8,6 +8,11 @@
   "additionalProperties": false,
   "properties": {
     "enabled": { "type": "boolean" },
+    "tier": {
+      "type": "string",
+      "enum": ["auto", "conditional", "boundary"],
+      "description": "人工 Gate 三档分级（WBS 4.3）：auto 自动（仅预设规则常规出口+10%抽检兜底）、conditional 条件暂停（高危出口）、boundary 边界必验（AI 产物首次进生产强制人工）"
+    },
     "reviewerRoles": { "type": "array", "items": { "type": "string" } },
     "nodes": {
       "type": "array",

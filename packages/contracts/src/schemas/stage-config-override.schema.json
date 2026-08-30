@@ -9,6 +9,16 @@
     "artifactTypes": { "type": "array", "items": { "type": "string" } },
     "gates": { "$ref": "gate-config.schema.json" },
     "promptRef": { "type": "string" },
-    "humanGate": { "$ref": "human-gate-config.schema.json" }
+    "humanGate": { "$ref": "human-gate-config.schema.json" },
+    "prevHooks": {
+      "type": "array",
+      "items": { "type": "string" },
+      "description": "产物生成前的 hook id 列表（拉上游产物/准备 workspace/注入上下文），G-10 M-HOOK-01"
+    },
+    "postHooks": {
+      "type": "array",
+      "items": { "type": "string" },
+      "description": "产物生成后的 hook id 列表（门禁/规范/lint/覆盖率，可阻断），G-10 M-HOOK-01"
+    }
   }
 }

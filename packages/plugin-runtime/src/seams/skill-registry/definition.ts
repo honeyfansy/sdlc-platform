@@ -6,20 +6,29 @@
  * 通过 `inject: ['skills']` 依赖就绪后使用。替换 Provider = patch 里换一行 name，
  * Definition 与 Consumer 零改动。
  *
- * ── 回答「一个需求既有前端又有后台，开发 agent 怎么要求」─────────────────────
- * 标准答案：**组合多个 skill**（前端 skill + 后台 skill 并存），而不是定制一个
- * 「前端+后台全栈 skill」。定制合并会组合爆炸：N 个独立维度 → 2^N 种定制组合，
- * 每新增一个维度都要新增一批合并 skill，不可维护；组合则是「按需声明 + 拼装」，
- * N 个维度最多 N 个基础 skill。
+ * ── G-10a：StageHandler 按 skill 路由（stage → skill → handler 分派）─────────
+ * 注册表预置 SK-01~SK-07 真实 skill 实体（对应 WBS/CLAUDE.md 的 7 个子 Skill），
+ * 每个 skill 映射一个 SDLC 阶段（`stage` 字段）：SK-01 requirements-skill
+ * （stage='req'）→ SK-02 architecture-skill（'arch'）→ SK-03 development-skill
+ * （'dev'）→ SK-04 testing-skill（'test'）→ SK-05 documentation-skill（'doc'）；
+ * SK-06 orchestration-skill / SK-07 monitoring-skill 是跨阶段层 skill（stage='*'，
+ * 不绑定单一阶段，随行每个 stage 的编排与监控）。
  *
+ * 路由语义：StageHandler 拿到一个 stageId 后，经 `ctx.skills.resolveByStage(stageId)`
+ * 取回「该 stage 对应的 skill」——stage 专属 skill（exact 命中）+ 跨阶段层 skill
+ * （stage='*' 的编排/监控随行），再按 skill.agent 找到执行体、按 lintRules /
+ * testFramework / coverageFloor 挂门禁、按 artifactTypes 校验产物。
+ *
+ * 边界声明：**本 seam 只提供 skill 注册表真实化（注册 + 解析 + 列出）**。
+ * orc-flow / worker 侧的真正路由接线（消费 StageConfig.agent + 分派执行、执行
+ * skill 定义的 lint/测试/产物门禁）属 G-10 后续，不在本 seam。
+ *
+ * ── 保留的「组合」语义（与按 stage 路由并存）────────────────────────────────
  * skill = 可插拔能力包：agent（执行体）+ 规范（lintRules）+ 单测框架 + 工具列表 +
- * 产物类型。一个需求按维度（frontend / backend / ...）声明，开发 agent 经
- * `ctx.skills.resolve(['frontend','backend'])` 取回一组 skill（组合），逐个挂载
- * 能力，而不是从 prompt 里猜「要用什么规范、能调什么工具、产出什么」。
- *
- * 对应业界做法：OpenHands 多 skill 并存（agent 按任务选择组合）、ChatDev
- * skills.allow 列表（白名单声明可用 skill）、Dify 工具列表（按场景勾选工具）——
- * 都是「可插拔能力包的组合」，不是定制合并。
+ * 产物类型。一个需求可按能力维度（如 ['development','testing']）经
+ * `ctx.skills.resolve(dimensions)` 取回一组 skill（组合），逐个挂载能力。
+ * 两条寻址路径并存：维度组合面向「一个需求挂多个能力包」，stage 路由面向
+ * 「阶段派发执行体」。
  *
  * `providerName(): string`：Provider 自报标识（如 'default-skills'），用于日志与
  * 可追溯性。注：不能叫 `name()` —— vendored cordis 的 `Service` 基类已声明并赋值
@@ -29,17 +38,17 @@
  */
 import { Context, Service } from '@deepseek-ai/cordis'
 
-/** 一个 skill：可插拔能力包（agent + 规范 + 工具 + 产物类型）。 */
+/** 一个 skill：可插拔能力包（agent + 规范 + 工具 + 产物类型），可映射一个 SDLC 阶段。 */
 export interface Skill {
-  /** skill 唯一 id（如 'frontend-web' / 'backend-api'）。 */
+  /** skill 唯一 id（如 'development-skill'）。 */
   id: string
-  /** 人类可读名。 */
+  /** 人类可读名（含 SK 编号，如 'SK-03 Development Skill'）。 */
   name: string
   /**
    * 能力维度（组合的寻址键）：需求按维度声明，每个维度命中一个 skill。
-   * 'fullstack' 是反例标注（定制合并的 skill），不推荐使用。
+   * 维度组合解析 resolve(dimensions) 与按阶段解析 resolveByStage(stageId) 并存。
    */
-  dimensions: ('frontend' | 'backend' | 'fullstack' | string)[]
+  dimensions: string[]
   /** 目标语言（如 'typescript'）；skill 不绑定语言时可缺省。 */
   language?: string
   /** 执行体 provider id（如 'execution:mock'，指向 execution seam 的某个 Provider）。 */
@@ -50,8 +59,19 @@ export interface Skill {
   testFramework?: string
   /** 该 skill 允许调用的工具（如 file_editor / terminal）。 */
   tools: string[]
-  /** 该 skill 可产出的产物类型（如 code / test-report / adr）。 */
+  /** 该 skill 可产出的产物类型（如 code / doc / test-result）。 */
   artifactTypes: string[]
+  /**
+   * 映射的 SDLC 阶段 id（StageHandler 按 skill 路由的寻址键）：
+   * 'req' / 'arch' / 'dev' / 'test' / 'doc' 五阶段各一个 stage 专属 skill；
+   * '*' = 跨阶段层 skill（SK-06 编排 / SK-07 监控，随行每个 stage）。
+   * 不映射阶段的 skill 可缺省（此时只能经 resolve(dimensions) 寻址）。
+   */
+  stage?: string
+  /** 提示词引用（如 'prompt/req'），指向 prompt 注册表里的条目（对应 StageConfig.promptRef）。 */
+  promptRef?: string
+  /** 覆盖率门禁下限（0-100，如 SK-04 的 80）：测试类 skill 驱动 L2 覆盖率 gate。 */
+  coverageFloor?: number
 }
 
 /** 类型化 `ctx.skills` 访问（TS 声明合并）。 */
@@ -61,7 +81,7 @@ declare module '@deepseek-ai/cordis' {
   }
 }
 
-/** SkillRegistry seam 的实现契约：注册 / 解析（组合） / 列出。 */
+/** SkillRegistry seam 的实现契约：注册 / 解析（组合 + 按 stage） / 列出。 */
 export abstract class SkillRegistry extends Service {
   constructor(ctx: Context) {
     super(ctx, 'skills')
@@ -75,12 +95,20 @@ export abstract class SkillRegistry extends Service {
 
   /**
    * 按维度组合解析：把输入维度展开成「每个维度对应的 skill 列表」（按输入维度
-   * 顺序、按 skill id 去重）。例如 resolve(['frontend','backend']) 返回
-   * [frontend-web, backend-api] 两个 skill（组合）——一个需求挂多个 skill，
-   * 不定制全栈 skill。未知维度被忽略（不抛错，供调用方降级）。
+   * 顺序、按 skill id 去重）。例如 resolve(['development','testing']) 返回
+   * [development-skill, testing-skill]（组合）——一个需求挂多个能力包。未知维度
+   * 被忽略（不抛错，供调用方降级）。
    */
   abstract resolve(dimensions: string[]): Skill[]
 
-  /** 列出当前注册的全部 skill（含维度 / agent / 规范 / 工具 / 产物类型）。 */
+  /**
+   * 按 SDLC 阶段解析（StageHandler 路由入口）：返回「该 stage 对应的 skill」——
+   * 先按 stage 精确命中（如 'dev' → development-skill），再追加 stage='*' 的跨阶段
+   * 层 skill（SK-06 编排 / SK-07 监控，随行每个 stage）。未知阶段只返回跨阶段层
+   * skill（或空列表），不抛错，供调用方降级。
+   */
+  abstract resolveByStage(stageId: string): Skill[]
+
+  /** 列出当前注册的全部 skill（含 stage / agent / lintRules / tools / artifactTypes）。 */
   abstract list(): Skill[]
 }

@@ -12,7 +12,7 @@
 | AT-2 | 禁 02/03 侧读配置库 | 静态检查 orc-gate/orc-human：禁 import `@dlc/orc-config`（含相对路径）+ 禁调用配置读取 API（`mergeAndLock/getConfigSnapshot/readConfig…`，含经注入绕过 import 检查的调用面） | — |
 | AT-3 | 禁旁路状态机 | 非 orc-flow 包：禁 import 转移 API 符号（`StageStateMachine/transit`）、禁直写 StageState 字段（`.status =` / `setStatus` / `pipeline.stages[...].status =`） | — |
 | AT-4 | 边车禁自建锁 | 扫描 `sidecar/**/*.py`：`threading.Lock / asyncio.Lock / multiprocessing.Lock / fcntl.flock / GET_LOCK / filelock` 等；行内 `# arch:allow-lock` 显式豁免 | 未来可下沉 ruff/flake8 自定义规则 |
-| AT-5 | 写命令必须带 requestId | 静态：含 `requestId` 属性的写命令 schema 必须列入 `required`；运行时：`assertRequestId()`（32 位十六进制内容哈希，FR-01） | schema 已 required（契约#12） |
+| AT-5 | 写命令必须带 requestId | 静态：含 `requestId` 属性的写命令 schema 必须列入 `required`；运行时：`assertRequestId()`（32 位十六进制内容哈希，FR-01） | schema 已 required（S0 schema #12 CommandEnvelope） |
 | AT-6 | GATE_BLOCKED 走 200 业务体 | 静态：业务状态与 4xx 码同现即违规；契约模块 `http-mapping.ts` 恒 200；单测断言 | 契约#3 修订 5（C1~C5） |
 
 依赖边界矩阵（`RULE_CONFIG.at1`）：所有包可 import `@dlc/contracts`；`orc-*` 编排层包额外允许 `@dlc/contracts-internal`（StageState，仅 01 可写，见 AT-3）；api/worker 为叶子。

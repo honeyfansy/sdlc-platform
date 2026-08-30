@@ -19,6 +19,7 @@
 import type {
   ArtifactRef,
   DependsOn,
+  HumanGateConfig,
   HumanGateDecision,
   PipelineJson,
   StageNode,
@@ -229,14 +230,53 @@ export function startState(state: StageState, now: string): StageState {
 }
 
 /**
+ * 人工 Gate 三档判定（内联纯函数，语义逐一对齐 @dlc/contracts shouldRequestHumanGate）。
+ * sandbox 红线：workflow 文件只 import `@dlc/contracts` 类型（import type），故判定逻辑内联。
+ *
+ * 三档（契约#4 HumanGateConfig.tier，WBS 4.3）：
+ *   - boundary（默认）→ enabled 即强制人工；
+ *   - conditional → 高危出口（blocking 或 test-case-review 节点）才拦；
+ *   - auto → 仅 10% 抽检兜底（确定性 traceId 采样）。
+ * 工具 NEEDS_REVIEW 任何档都拦（工具主动上报优先）。
+ */
+export function shouldHumanGate(
+  resultStatus: StageResult['status'],
+  humanGate: HumanGateConfig | undefined,
+  stageId: string,
+  traceId: string,
+): boolean {
+  if (resultStatus === 'NEEDS_REVIEW') return true;
+  if (humanGate?.enabled !== true) return false;
+  switch (humanGate.tier ?? 'boundary') {
+    case 'auto':
+      return sample10pct(traceId);
+    case 'conditional':
+      return humanGate.blocking === true || stageId === 'test-case-review';
+    case 'boundary':
+    default:
+      return true;
+  }
+}
+
+/** auto 档 10% 抽检确定性采样（FNV-1a 取模，同一种子恒定；与 contracts sampleHumanGate 对齐）。 */
+function sample10pct(seed: string): boolean {
+  let h = 2166136261 >>> 0; // FNV-1a offset basis
+  for (let i = 0; i < seed.length; i += 1) {
+    h ^= seed.charCodeAt(i);
+    h = Math.imul(h, 16777619) >>> 0;
+  }
+  return (h % 1000) / 1000 < 0.1;
+}
+
+/**
  * 执行结果落态（纯函数）：FAILED→failed / GATE_BLOCKED(或 gateReport.block)→blocked /
- * NEEDS_REVIEW(或 humanGate 开启)→needs-review（记录 prevStatus='in-progress'）/ SUCCESS→done。
+ * needsHuman（shouldHumanGate 判定）→needs-review（记录 prevStatus='in-progress'）/ SUCCESS→done。
  * GATE_BLOCKED 与 FAILED 严格分离（QC-05），均不触发自动重试。
  */
 export function nextStatus(
   state: StageState,
   result: StageResult,
-  humanGateEnabled: boolean,
+  needsHuman: boolean,
 ): StageState {
   const now = workflowNow();
   const gateReport = result.gateReport;
@@ -263,8 +303,7 @@ export function nextStatus(
     };
   }
 
-  // 3) 人工把关：工具 NEEDS_REVIEW 或 StageConfig.humanGate 开启 → 挂起等 submitDecision Signal。
-  const needsHuman = result.status === 'NEEDS_REVIEW' || humanGateEnabled === true;
+  // 3) 人工把关：shouldHumanGate 三档判定通过 → 挂起等 submitDecision Signal。
   if (needsHuman) {
     return {
       ...state,
@@ -368,6 +407,69 @@ export function isStageTerminal(state: StageState): boolean {
 /** 全部阶段是否终态（workflow 返回条件）。 */
 export function isAllTerminal(stages: Readonly<Record<string, StageState>>): boolean {
   return Object.values(stages).every(isStageTerminal);
+}
+
+// ===========================================================================
+// G-09 挂起等人工（pending_gate 语义）/ G-18 断点续跑（显式观测点）
+// ===========================================================================
+
+/**
+ * G-09 挂起等人工批准判定（WBS 4.2 pending_gate 语义映射，零契约变更）：
+ *  - needs-review / back-to-spec-pending = 「挂起等人工批准」（对应 .status=pending_gate 语义）；
+ *  - 挂起是「等人」不是「死等」：无需反复查问，由 submitDecision Signal 唤醒
+ *    （workflow 内 condition() 零资源挂起，可等数天，见 workflows.ts waitForDecision）。
+ */
+export function isGatePending(status: StageState['status']): boolean {
+  return status === 'needs-review' || status === 'back-to-spec-pending';
+}
+
+/**
+ * G-18 断点续跑显式观测点（Query 载荷）：
+ * 断点底座 = Temporal durable execution —— workflow 全部状态（stages/paused/decided）都在
+ * temporal history 快照，崩溃/重启自动从最后 event 继续，无需手动持久化断点；
+ * 本结构是控制面/dashboard 查询「断点在哪、续跑从哪开始」的显式视图。
+ */
+export interface ResumeCheckpoint {
+  workflowId: string;
+  projectId: string;
+  /** 已完成的阶段（done/skipped，按拓扑序）—— 续跑时无需重跑。 */
+  completedStages: string[];
+  /** 进行中的阶段（顺序调度下至多一个；仅 activity 执行期间存在）。 */
+  inFlightStage?: string;
+  /** 挂起等人工批准的阶段（needs-review/back-to-spec-pending）—— 等 submitDecision Signal 唤醒。 */
+  needsReviewStages: string[];
+  /** workflow 是否已全部终态（true = 无断点可续）。 */
+  terminal: boolean;
+}
+
+/**
+ * 从 stages 内存态推导断点（纯函数、确定性；workflow Query 侧调用，见 workflows.ts）。
+ * failed/blocked 亦为终态但非「已完成」，保留在 getPipeline 全量视图，不在此重复。
+ */
+export function buildResumeCheckpoint(
+  workflowId: string,
+  projectId: string,
+  orderedStageIds: readonly string[],
+  stages: Readonly<Record<string, StageState>>,
+): ResumeCheckpoint {
+  const completedStages: string[] = [];
+  const needsReviewStages: string[] = [];
+  let inFlightStage: string | undefined;
+  for (const stageId of orderedStageIds) {
+    const st = stages[stageId];
+    if (st === undefined) continue;
+    if (st.status === 'done' || st.status === 'skipped') completedStages.push(stageId);
+    else if (st.status === 'in-progress') inFlightStage ??= stageId;
+    else if (isGatePending(st.status)) needsReviewStages.push(stageId);
+  }
+  return {
+    workflowId,
+    projectId,
+    completedStages,
+    inFlightStage,
+    needsReviewStages,
+    terminal: isAllTerminal(stages),
+  };
 }
 
 /** 重生成 pipeline.json 快照（纯函数；stages 为运行时单真相，契约#2）。 */

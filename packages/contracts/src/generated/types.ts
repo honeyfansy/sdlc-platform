@@ -97,6 +97,14 @@ export interface StageConfigOverride {
   gates?: GateConfig;
   promptRef?: string;
   humanGate?: HumanGateConfig;
+  /**
+   * 产物生成前的 hook id 列表（拉上游产物/准备 workspace/注入上下文），G-10 M-HOOK-01
+   */
+  prevHooks?: string[];
+  /**
+   * 产物生成后的 hook id 列表（门禁/规范/lint/覆盖率，可阻断），G-10 M-HOOK-01
+   */
+  postHooks?: string[];
 }
 /**
  * 契约#3 门禁配置（L1/L2/L3）
@@ -118,6 +126,10 @@ export interface GateConfig {
  */
 export interface HumanGateConfig {
   enabled: boolean;
+  /**
+   * 人工 Gate 三档分级（WBS 4.3）：auto 自动（仅预设规则常规出口+10%抽检兜底）、conditional 条件暂停（高危出口）、boundary 边界必验（AI 产物首次进生产强制人工）
+   */
+  tier?: 'auto' | 'conditional' | 'boundary';
   reviewerRoles?: string[];
   nodes?: ('dev-verify' | 'doc-archive' | 'test-case-review')[];
   timeoutPolicy?: {

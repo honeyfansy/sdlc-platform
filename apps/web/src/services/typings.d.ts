@@ -131,6 +131,41 @@ export interface RunningResult {
   running: boolean;
 }
 
+/** GET /api/v1/projects/:projectId/stage-configs → Record<stageId, StageConfig>（G-04 契约批次） */
+export type StageConfigsResult = Record<string, StageConfig>;
+
+/** 契约#1 执行单元配置（人工把关三档 tier 在此，WBS 4.3） */
+export interface StageConfig {
+  templateRef: TemplateRef;
+  promptRef?: string;
+  agent?: string;
+  prevHooks?: string[];
+  postHooks?: string[];
+  gates: GateConfig[];
+  humanGate?: HumanGateConfig;
+}
+
+/** 契约#4 人工把关配置（StageConfig 内嵌） */
+export interface HumanGateConfig {
+  enabled: boolean;
+  /** 人工 Gate 三档分级：auto 自动 / conditional 条件暂停 / boundary 边界必验 */
+  tier?: 'auto' | 'conditional' | 'boundary';
+  reviewerRoles?: string[];
+  nodes?: ('dev-verify' | 'doc-archive' | 'test-case-review')[];
+  timeoutPolicy?: {
+    after: number;
+    action: 'escalate' | 'auto-pass' | 'auto-block';
+  };
+  blocking?: boolean;
+}
+
+/** 契约#3 门禁配置（L1/L2/L3） */
+export interface GateConfig {
+  l1?: { schema?: string };
+  l2?: { rules?: string[] };
+  l3?: { evaluatorRef: string; mode: 'shadow' | 'block' };
+}
+
 /** 审批决策值（契约#4 HumanGateDecision.decision） */
 export type HumanDecisionValue = 'approve' | 'reject' | 'request-changes';
 
