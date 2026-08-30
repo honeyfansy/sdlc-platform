@@ -40,6 +40,9 @@
     "@dlc/observability": "workspace:^",
     "@dlc/orc-artifact": "workspace:^",
     "@dlc/orc-gate": "workspace:^",
+    "@dlc/orc-flow": "workspace:^",
+    "@dlc/orc-config": "workspace:^",
+    "@dlc/orc-human": "workspace:^",
     "js-yaml": "^4.1.0"
   },
   "devDependencies": {

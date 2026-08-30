@@ -1,0 +1,16 @@
+# flow-engine patch：把 4 个 seam（execution/telemetry/artifactStorage/gateL3）的真实 Provider
+# 与编排层装配插件（flow-engine-provider）组合成完整闭环 —— 证明 FlowEngine 可经 Cordis ctx
+# 装配、且换任一 seam Provider 即可换执行体/观测/存储/门禁。
+- insert:
+    - id: execution-provider
+      name: '../src/seams/execution/provider-mock.ts'
+    - id: telemetry-provider
+      name: '../src/seams/telemetry/provider-observability.ts'
+    - id: artifact-storage-provider
+      name: '../src/seams/artifact-storage/provider-artifact-store.ts'
+    - id: gate-l3-provider
+      name: '../src/seams/gate-l3/provider-l3.ts'
+    - id: flow-engine-provider
+      name: '../src/seams/flow-engine/provider.ts'
+    - id: flow-engine-consumer
+      name: '../src/seams/flow-engine/consumer.ts'

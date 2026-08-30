@@ -27,7 +27,7 @@ const DEP_RULES = {
   'orc-artifact': ['contracts', 'contracts-internal'],
   'orc-config': ['contracts', 'contracts-internal'],
   'org': [], // 组织与需求管理域（应用层业务域，叶子包：纯 TS + pg，不依赖任何 @dlc/*）
-  'plugin-runtime': ['contracts', 'contracts-internal', 'tool-client', 'observability', 'orc-artifact', 'orc-gate'], // Cordis 插件运行时：seam Provider 接真实实现（执行体/观测/产物/门禁）
+  'plugin-runtime': ['contracts', 'contracts-internal', 'tool-client', 'observability', 'orc-artifact', 'orc-gate', 'orc-flow', 'orc-config', 'orc-human'], // Cordis 插件运行时：seam Provider + 编排层装配插件
   'tool-client': ['contracts', 'contracts-internal'], // M-TOOL-01 边车 HTTP 客户端共享包（叶子：只依赖数据契约 + 接缝类型）
   api: ['contracts', 'contracts-internal', 'orc-flow', 'orc-gate', 'orc-human', 'orc-artifact', 'orc-config', 'observability', 'tool-client', 'org'], // 组合根：依赖注入接线所有编排模块
   worker: ['contracts', 'contracts-internal', 'orc-flow', 'orc-gate', 'orc-human', 'orc-artifact', 'orc-config', 'observability', 'tool-client', 'org'], // 组合根：Temporal worker 装配

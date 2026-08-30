@@ -270,9 +270,18 @@ importers:
       '@dlc/orc-artifact':
         specifier: workspace:^
         version: link:../orc-artifact
+      '@dlc/orc-config':
+        specifier: workspace:^
+        version: link:../orc-config
+      '@dlc/orc-flow':
+        specifier: workspace:^
+        version: link:../orc-flow
       '@dlc/orc-gate':
         specifier: workspace:^
         version: link:../orc-gate
+      '@dlc/orc-human':
+        specifier: workspace:^
+        version: link:../orc-human
       '@dlc/tool-client':
         specifier: workspace:^
         version: link:../tool-client

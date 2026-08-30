@@ -57,8 +57,8 @@ const RULE_CONFIG = {
       'tool-client': [CONTRACTS_EXTERNAL, CONTRACTS_INTERNAL],
       // 组织与需求管理域（应用层业务域，叶子包：纯 TS + pg，不依赖任何 @dlc/*）
       org: [],
-      // Cordis 插件运行时：seam Provider 接真实实现（执行体/观测/产物/门禁）
-      'plugin-runtime': [CONTRACTS_EXTERNAL, CONTRACTS_INTERNAL, '@dlc/tool-client', '@dlc/observability', '@dlc/orc-artifact', '@dlc/orc-gate'],
+      // Cordis 插件运行时：seam Provider + 编排层装配插件
+      'plugin-runtime': [CONTRACTS_EXTERNAL, CONTRACTS_INTERNAL, '@dlc/tool-client', '@dlc/observability', '@dlc/orc-artifact', '@dlc/orc-gate', '@dlc/orc-flow', '@dlc/orc-config', '@dlc/orc-human'],
       // 组合根：api/worker 装配全部编排模块（依赖注入接线，AT-1 唯一放开的出口）
       api: [
         CONTRACTS_EXTERNAL,
