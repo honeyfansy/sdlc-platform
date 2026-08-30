@@ -25,10 +25,11 @@ conversationId 以 `StageRunResponse(StageResult)` 超集字段返回（编排�
 - `MockExecutor` —— **确定性产出**：sha256(规范序列化输入) 推导 artifacts/metrics/generated_at，
   同请求两次响应体完全一致；默认 SUCCESS。测试接缝 `DLC_MOCK_RESULT_STATUS`
   （SUCCESS/FAILED/GATE_BLOCKED/NEEDS_REVIEW）供集成验证四值业务状态。
-- `OpenHandsExecutor` —— 真实 OpenHands SDK v1.43.1 **接口桩**：本阶段不 import openhands，
-  调用抛 `NotImplementedError`，接入留到集成阶段。
-- `LlmExecutor` —— 真实 AI 执行体（`app/llm_executor.py`）：调 LLM 生成阶段产物并落盘，
-  `DLC_EXECUTOR=llm` 启用（详见第 6 节）。
+- `OpenHandsExecutor` —— **主执行体**（`app/openhands_executor.py`）：经 Agent Server REST API 驱动
+  OpenHands agent（沙箱 + FileEditorTool/TerminalTool 多步工具 + 事件流 + hooks 门禁），
+  真实读写文件。`DLC_EXECUTOR=openhands` 启用（详见第 7 节）。
+- `LlmExecutor` —— **fallback 执行体**（`app/llm_executor.py`）：轻量文本生成（不起沙箱，快且省），
+  调 LLM 生成阶段产物并落盘。`DLC_EXECUTOR=llm` 启用（详见第 6 节）。
 - `get_executor()` 工厂：`DLC_EXECUTOR=mock|llm|openhands`（默认 mock，每次调用读环境变量；
   `get_executor(name)` 可显式覆盖）。
 
@@ -181,7 +182,7 @@ checksum 为 sha256("")）；提示词加入"简明扼要 300 字内"约束后�
 
 1. **内容注入/质量优化**：当前仅把 LLM 正文当产物，不做契约字段注入、不校验产物质量；MVP 按任务约定不追求质量。
 2. **提示词版本化（F-1003）**：`_STAGE_TASKS`/模板硬编码在代码里，应引入提示词版本化（对齐 templateRef/promptRef）。
-3. **OpenHands 完整接入**：`OpenHandsExecutor` 仍为桩（不 import openhands），真实 SDK 接入留集成阶段。
+3. ~~OpenHands 完整接入~~：**已完成（2026-08-30）**——经 Agent Server REST 驱动（方案 B），见第 7 节。
 4. **max_tokens 自适应**：网关 2048 completion 硬顶下长任务仍可能空产物（已折叠 FAILED）；后续可按模型
    路由/任务类型自适应提示词长度或请求参数；若网关放开上限可移除"300 字内"约束换取更完整产物。
 5. **token 治理**：`DLC_LLM_API_KEY` 为明文 env；生产建议接密钥管理（编排层注入），本包只从 env/构造参数读取。
@@ -189,8 +190,8 @@ checksum 为 sha256("")）；提示词加入"简明扼要 300 字内"约束后�
 ## 7. Issues / 遗留
 
 - **无阻塞 issue**。以下为集成阶段注意事项：
-  1. `OpenHandsExecutor` 为桩：真实 SDK v1.43.1 接入需在集成阶段引入 `openhands` 依赖并实现会话续跑
-     （conversation_id 已作为续跑锚点就绪）。
+  1. `OpenHandsExecutor` 已接 Agent Server REST（2026-08-30，方案 B）：真实沙箱 + 多步工具调用；
+     默认模型 `deepseek-v4-pro#oai`（flash 会幻觉不调工具）；会话续跑锚点 = conversation_id。
   2. `/v1/stages/{id}/confirm` 为 MVP 桩：ConfirmationPolicy 的二次确认规则、幂等记录（AT-5 requestId）
      由编排层/集成阶段补全；当前仅 ack。
   3. `DLC_MOCK_RESULT_STATUS` / `DLC_EXECUTOR` 为测试接缝环境变量，生产部署默认 mock 执行器；
