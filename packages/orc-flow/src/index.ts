@@ -42,6 +42,18 @@ export {
   ensureProjectSnapshotSchema,
   type PostgresPipelineStateStoreOptions,
 } from './postgres-pipeline-state-store.js';
+// 审计日志（第四步，N-08 审计要求）：append-only 审计链（内存 MVP / Postgres 真实落库 + 幂等建表）。
+export {
+  InMemoryAuditRepository,
+  type AuditAction,
+  type AuditRecord,
+  type AuditRepository,
+} from './audit-repository.js';
+export {
+  PostgresAuditRepository,
+  ensureAuditLogSchema,
+  type PostgresAuditRepositoryOptions,
+} from './postgres-audit-repository.js';
 // SK-04 测试环节（B2）：档位分类 / 承诺登记 / 双时点调度 / L1 检查（见 src/sk04/README.md）。
 export * from './sk04/index.js';
 export {

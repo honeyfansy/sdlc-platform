@@ -55,6 +55,7 @@ import { regeneratePipeline } from './pipeline-regenerator.js';
 import { bumpVersion, compareVersions, StageStateMachine } from './state-machine.js';
 import { buildExecutionPlan, isStageReady, type ExecutionPlan } from './template-interpreter.js';
 import type { PipelineStateStore } from './pipeline-state-store.js';
+import type { AuditRecord, AuditRepository } from './audit-repository.js';
 
 /** 引擎构造注入项（除 6 个服务接口外，含可覆写的 namespace / 模板解析 / 时钟，便于测试与多租户）。 */
 export interface FlowEngineOptions {
@@ -76,6 +77,13 @@ export interface FlowEngineOptions {
    * 都外置最新 PipelineJson 快照（投影，非执行源；断点续跑仍归 Temporal）。
    */
   pipelineStateStore?: PipelineStateStore;
+  /**
+   * 可选：审计日志仓储（append-only，真实 DB 接线第四步，N-08 审计要求，audit_log）。
+   * 缺省 undefined = 不审计（向后兼容，现有用例零改动）。注入后关键动作
+   * （启动/落态/决策/重跑/暂停）append 审计记录；append 失败只记日志不阻断主流程
+   * （审计旁路，与观测 emit() 同风格）。
+   */
+  auditRepository?: AuditRepository;
 }
 
 /** 运行中的 workflow 内存注册表（P1 模拟 Temporal workflow；集成阶段换真实执行体）。 */
@@ -108,6 +116,7 @@ export class FlowEngineImpl implements FlowEngine {
   private readonly observability: Observability;
   private readonly now: () => string;
   private readonly pipelineStateStore: PipelineStateStore | undefined;
+  private readonly auditRepository: AuditRepository | undefined;
 
   constructor(options: FlowEngineOptions) {
     this.namespace = options.namespace ?? DEFAULT_NAMESPACE;
@@ -120,6 +129,7 @@ export class FlowEngineImpl implements FlowEngine {
     this.observability = options.observability;
     this.now = options.now ?? (() => new Date().toISOString());
     this.pipelineStateStore = options.pipelineStateStore;
+    this.auditRepository = options.auditRepository;
   }
 
   // =========================================================================
@@ -168,6 +178,7 @@ export class FlowEngineImpl implements FlowEngine {
       startedAt: now,
     };
     this.workflows.set(workflowId, runtime);
+    await this.audit(runtime, { action: 'workflow-start', actor: 'system' });
     // 初始快照（全部 pending/skipped）落库：start 即外置，控制面可立即看到项目已启动。
     await this.persist(runtime);
 
@@ -190,6 +201,13 @@ export class FlowEngineImpl implements FlowEngine {
       );
     }
     runtime.processedRequests.add(signal.requestId);
+    await this.audit(runtime, {
+      action: 'retry-stage',
+      actor: 'system',
+      stageId: signal.stageId,
+      requestId: signal.requestId,
+      reason: signal.reason,
+    });
 
     runtime.stages[signal.stageId] = this.machine.retry(stage, signal.reason, this.now());
     await this.runStage(runtime, signal.stageId, signal.reason);
@@ -208,6 +226,14 @@ export class FlowEngineImpl implements FlowEngine {
       );
     }
     runtime.processedRequests.add(input.requestId);
+    await this.audit(runtime, {
+      action: input.decision.decision,
+      actor: input.decision.reviewer,
+      stageId: input.stageId,
+      requestId: input.requestId,
+      decision: input.decision.decision,
+      reason: input.decision.comment,
+    });
 
     const now = this.now();
     switch (input.decision.decision) {
@@ -258,6 +284,12 @@ export class FlowEngineImpl implements FlowEngine {
       runtime.pausedStages.delete(cmd.stageId);
     }
     await this.emit(runtime, 'stage-end', cmd.stageId, cmd.action, { reason: cmd.reason });
+    await this.audit(runtime, {
+      action: cmd.action,
+      actor: 'system',
+      stageId: cmd.stageId,
+      reason: cmd.reason,
+    });
     await this.persist(runtime); // 暂停/恢复后刷新快照（paused 为引擎内存态，StageState 无该列，快照内容不变）
   }
 
@@ -390,13 +422,16 @@ export class FlowEngineImpl implements FlowEngine {
         traceId: ctx.traceId,
       }));
     if (result.status === 'GATE_BLOCKED' || gateReport.decision === 'block') {
-      runtime.stages[stageId] = this.machine.block(
-        state,
-        toFailure(result.failure, gateReport, 'GATE_BLOCKED'),
-        now,
-      );
+      const failure = toFailure(result.failure, gateReport, 'GATE_BLOCKED');
+      runtime.stages[stageId] = this.machine.block(state, failure, now);
       await this.emit(runtime, 'gate', stageId, 'blocked', { decidedBy: gateReport.decidedBy });
       await this.emit(runtime, 'stage-end', stageId, 'blocked');
+      await this.audit(runtime, {
+        action: 'stage-blocked',
+        actor: 'system',
+        stageId,
+        reason: failure.reason,
+      });
       await this.persist(runtime); // blocked 落态快照外置
       return;
     }
@@ -435,6 +470,7 @@ export class FlowEngineImpl implements FlowEngine {
     await this.emit(runtime, 'stage-end', stageId, 'done', {
       artifactCount: stored.length,
     });
+    await this.audit(runtime, { action: 'stage-done', actor: 'system', stageId });
     await this.persist(runtime); // done 落态快照外置
   }
 
@@ -502,6 +538,33 @@ export class FlowEngineImpl implements FlowEngine {
       ...(extra as Partial<TraceEvent>),
     };
     await this.observability.emit(event);
+  }
+
+  /**
+   * 审计旁路（append-only）：关键动作 append 一条审计记录（actor/action/decision/reason/
+   * requestId/timestamp），与观测 emit() 同风格——**审计故障响亮记日志但不抛**，不阻断主流程；
+   * 缺省无仓储 = no-op（向后兼容）。timestamp 用引擎时钟 this.now()（跨实例对齐确定性测试）。
+   * projectId 自动取 runtime，调用方只需提供其余字段。
+   */
+  private async audit(
+    runtime: WorkflowRuntime,
+    input: Omit<AuditRecord, 'projectId' | 'timestamp'>,
+  ): Promise<void> {
+    if (this.auditRepository === undefined) return;
+    try {
+      await this.auditRepository.append({
+        projectId: runtime.projectId,
+        timestamp: this.now(),
+        ...input,
+      });
+    } catch (err) {
+      // 审计旁路：故障响亮记日志，不阻断状态转移主流程（与 emit() 同风格）。
+      console.error(
+        `[audit] 审计写入失败（action=${input.action} project=${runtime.projectId}）: ${
+          err instanceof Error ? err.message : String(err)
+        }`,
+      );
+    }
   }
 
   /**

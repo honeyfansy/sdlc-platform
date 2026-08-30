@@ -202,3 +202,97 @@ $ pnpm arch:check                         # AT-1~AT-6 6/6 PASS（扫描 92 文�
 
 变更集：仅 `packages/orc-flow/**` + `pnpm-lock.yaml`（pg ^8.23.0 / @types/pg ^8.23.1 / @types/node ^24.13.3，
 复用树内既有版本，无新增第三方依赖树）。未触碰任何冻结文件。
+
+---
+
+# 九、真实 DB 接线第四步：audit_log 审计链（关键动作审计接 Postgres，N-08 审计要求）
+
+> 前置：P2 `flow_template`、P5 `artifact_meta`、本包第三步 `project_snapshot` 已落库；本步把
+> 编排层**关键动作审计链**（启动/落态/决策/重跑/暂停）持久化到 `audit_log` 表，
+> 满足 Level 2 Traceability（可追溯性）治理审计要求：谁在什么时间对哪个项目/阶段做了什么动作、
+> 裁决/原因/requestId，**append-only 不可篡改**。
+
+## 9.1 新增文件（packages/orc-flow）
+
+| 文件 | 说明 |
+|---|---|
+| `src/audit-repository.ts` | `AuditAction`（9 值）`AuditRecord` `AuditRepository` 抽象（`append` / `list(filter?)`）+ `InMemoryAuditRepository`（数组 append + 浅拷贝隔离，MVP/单测/无 DB 兜底） |
+| `src/postgres-audit-repository.ts` | `PostgresAuditRepository implements AuditRepository`（构造 `(poolOrConfig)`：注入 Pool / 连接串 / PoolConfig / 无参，`DATABASE_URL` 优先，同前三步）；`ensureAuditLogSchema(pool)` 幂等建表 |
+| `src/sql/001-audit-log.sql` | `audit_log` DDL 真源（运行时读取，build 时 cpSync 到 `dist/sql`，无第二份拷贝） |
+| `tests/audit-repository.test.ts` | InMemory：append/list 往返、append 幂等（两条）、timestamp 升序、projectId/stageId 过滤、记录隔离（5 用例） |
+| `tests/postgres-audit-repository.test.ts` | 真实库：append→list 往返、append 幂等（重复 append 两行，append-only 不覆盖）、**持久化验证（append 后新 Pool 新实例 list 读到）**、ORDER BY timestamp ASC + 同毫秒 id 序、组合过滤、构造注入、env 兜底、建表幂等（8 用例） |
+| `tests/flow-engine-audit.test.ts` | 引擎注入 Postgres 仓储：start→approve→retry 审计链（workflow-start/approve/retry-stage + stage-blocked/stage-done，含 reviewer/decision/reason/requestId 断言）；**审计 append 失败不阻断主流程**（2 用例） |
+
+## 9.2 `audit_log` 表结构（DDL 真源 `src/sql/001-audit-log.sql`）
+
+```sql
+CREATE TABLE IF NOT EXISTS audit_log (
+  id          bigserial    PRIMARY KEY,
+  action      text         NOT NULL,   -- AuditAction：workflow-start/stage-done/stage-blocked/
+                                       -- approve/reject/request-changes/retry-stage/pause/resume
+  actor       text         NOT NULL,   -- 决策类 = decision.reviewer（审查人）；引擎系统动作 = 'system'
+  project_id  text         NOT NULL,
+  stage_id    text,
+  request_id  text,                    -- 命令幂等键（AT-5），审计侧按命令追溯
+  decision    text,                    -- 决策内容（approve/reject/request-changes），仅决策类携带
+  reason      text,                    -- 决策 comment / 门禁拦截摘要 / 重跑原因 / 暂停原因
+  timestamp   timestamptz  NOT NULL    -- 引擎 now()（ISO 字符串），跨实例对齐引擎时钟语义
+);
+CREATE INDEX IF NOT EXISTS audit_log_project_ts_idx ON audit_log (project_id, timestamp);
+CREATE INDEX IF NOT EXISTS audit_log_stage_ts_idx ON audit_log (stage_id, timestamp);
+```
+
+## 9.3 append-only 语义
+
+- `PostgresAuditRepository.append` 为**纯 INSERT**（无 UPDATE/DELETE），一行 = 一条不可变审计事实；
+  `id bigserial` 单调主键，`list` 按 `ORDER BY timestamp ASC, id ASC`（同毫秒内按写入序稳定）。
+- 与观测 TraceEvent（span 树，可聚合可丢弃）职责不同：审计链是**治理审计事实**，必须持久可追溯
+  （Level 2 Traceability 指标；返工/缺陷泄漏度量需要「谁在何时因何放行/打回」的证据链）。
+- `list(filter?: { projectId?; stageId? })`：动态 WHERE + 参数绑定，无过滤 = 全量（按时间序）。
+
+## 9.4 FlowEngineImpl 审计动作点（FlowEngineOptions 新增可选 `auditRepository?: AuditRepository`）
+
+缺省 undefined = 不审计（**向后兼容，现有 142 用例零改动**；接口签名/状态机语义零变更）。
+新增私有 `audit(runtime, input)`：projectId 自动取 runtime，timestamp 用 `this.now()`；
+**append 失败 try/catch 响亮记日志但不抛**（审计旁路，与观测 `emit()` 同风格）。
+
+| 动作点 | 位置 | AuditRecord（action / actor / 关键字段） |
+|---|---|---|
+| 启动 | `start()` workflows.set 后 | `workflow-start` / system |
+| 落态 | `applyResult()` 成功分支 | `stage-done` / system / stageId |
+| 落态 | `applyResult()` 门禁拦截分支 | `stage-blocked` / system / stageId / reason=门禁拦截摘要（toFailure.reason） |
+| 决策 | `submitDecision()` 幂等去重后 | `approve`\|`reject`\|`request-changes` / actor=decision.reviewer / decision=decision.decision / reason=comment / requestId=input.requestId |
+| 重跑 | `retryStage()` 幂等去重后 | `retry-stage` / system / reason=signal.reason / requestId=signal.requestId |
+| 暂停/恢复 | `applyPause()` 状态守卫通过后 | `pause`\|`resume` / system / reason=cmd.reason |
+
+审计时机与幂等：命令类（决策/重跑）在 `processedRequests.add`（AT-5 幂等标记）**之后、状态转移之前**
+append——重复 requestId 不重复入链；决策先于打回重执行落审计，时间序与语义一致。FAILED /
+needs-review 落态不产生审计记录（见 9.5 TODO#1 门禁判定审计待定案）。
+
+## 9.5 遗留 TODO
+
+1. **门禁判定审计待定案**：当前 `stage-blocked` 只覆盖「门禁拦截落态」；门禁**放行判定本身**
+   （GateReport pass/flag、L1/L2/L3 各自结论）是否入审计链未定案——`GateReport` 属 orc-gate(02)
+   产物，落审计需跨模块裁决（集成阶段与 orc-gate 对齐，或仅保留 blocked 落态审计）。
+   FAILED / needs-review 落态同理：本步按 spec 只审 done/blocked，执行失败与人工挂起是否
+   需审计由集成阶段按可追溯性指标细化。
+2. **审计与 Temporal 事件历史对账**：audit_log（治理审计事实）与 Temporal 事件历史（执行重放依据）
+   职责分离；待 Temporal 真实接线后需对账方案：以 requestId/traceId 关联，审计链只记关键动作、
+   执行细节归 Temporal，避免双写冗余（集成阶段定案）。
+3. **CommandEnvelope 全量接入**：本步审计字段（requestId/action/actor/decision/reason）取自
+   `SubmitDecisionInput`/`RetryStageSignal`/`PauseCommand`；FR-01 `CommandEnvelope`（含 traceId/
+   payload）的 HTTP 层封装与审计侧 traceId 关联在 api 组合根接线时补齐。
+
+## 9.6 验证（真实输出）
+
+```
+$ pnpm --dir packages/orc-flow test        # 14 文件 157 用例全绿（142 存量 + 15 新增）
+$ pnpm --dir packages/orc-flow lint       # eslint 零错误
+$ pnpm --dir packages/orc-flow build      # tsc + cpSync dist/sql（001-audit-log.sql 已入 dist/sql）✅
+$ pnpm build / lint / test                # 根 turbo 22/22 全绿
+$ pnpm arch:check                         # AT-1~AT-6 6/6 PASS（扫描 94 文件）
+```
+
+变更集：仅 `packages/orc-flow/**`（src + tests + REPORT.md），无 lockfile 变更（pg 为既有依赖）。
+未触碰任何冻结文件（contracts / contracts-internal / eslint.config.js / turbo.json / 根 package.json /
+pnpm-workspace.yaml）。
