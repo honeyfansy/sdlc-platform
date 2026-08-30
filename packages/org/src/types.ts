@@ -16,9 +16,13 @@ export type TeamRole = 'lead' | 'member';
 /** 需求生命周期：draft(新建未启动) → active(进行中，看 currentStage) → done → archived；cancelled 异常终态 */
 export type RequirementLifecycle = 'draft' | 'active' | 'done' | 'archived' | 'cancelled';
 
-/** 用户（钉钉-ready：钉钉字段可空，本地账号兜底） */
+/** 用户（自用户体系 + 钉钉-ready：本地账号有 username/passwordHash，钉钉账号有 unionId） */
 export interface User {
   id: string;
+  /** 本地账号登录名（唯一；钉钉账号为空） */
+  username?: string;
+  /** 本地账号密码哈希（scrypt salt:hash；钉钉账号为空） */
+  passwordHash?: string;
   /** 钉钉 unionId（跨应用唯一；本地账号为空） */
   dingtalkUnionId?: string;
   /** 钉钉企业内 userId（本地账号为空） */

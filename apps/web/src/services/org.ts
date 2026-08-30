@@ -75,11 +75,12 @@ export interface CreateRequirementInput {
 // 认证
 // ===========================================================================
 
-export function login(name: string): Promise<User> {
-  return dlcRequest<User>('/api/v1/auth/login', {
-    method: 'POST',
-    data: { name },
-  });
+export function register(input: { username: string; password: string; name?: string }): Promise<User> {
+  return dlcRequest<User>('/api/v1/auth/register', { method: 'POST', data: input });
+}
+
+export function login(input: { username: string; password: string }): Promise<User> {
+  return dlcRequest<User>('/api/v1/auth/login', { method: 'POST', data: input });
 }
 
 // ===========================================================================

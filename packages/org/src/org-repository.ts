@@ -34,6 +34,7 @@ export interface UserRepository {
   save(user: User): Promise<void>;
   get(id: string): Promise<User | undefined>;
   getByUnionId(unionId: string): Promise<User | undefined>;
+  getByUsername(username: string): Promise<User | undefined>;
   list(): Promise<User[]>;
 }
 

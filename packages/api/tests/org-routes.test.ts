@@ -17,12 +17,16 @@ describe('org 审批闭环', () => {
     const runtime = await assemble({ toolExecutor: new MockToolExecutor() });
     app = buildApp(runtime);
 
-    const login = async (name: string): Promise<string> => {
-      const r = await app.inject({ method: 'POST', url: '/api/v1/auth/login', payload: { name } });
+    const register = async (username: string): Promise<string> => {
+      const r = await app.inject({
+        method: 'POST',
+        url: '/api/v1/auth/register',
+        payload: { username, password: 'pass123', name: username },
+      });
       return (r.json() as { id: string }).id;
     };
-    u1 = await login('张三');
-    u2 = await login('李四');
+    u1 = await register('zhangsan');
+    u2 = await register('lisi');
 
     const t = await app.inject({
       method: 'POST',

@@ -71,6 +71,8 @@ function iso(d: Date | null | undefined): string | undefined {
 
 interface UserRow {
   id: string;
+  username: string | null;
+  password_hash: string | null;
   dingtalk_union_id: string | null;
   dingtalk_user_id: string | null;
   name: string;
@@ -81,9 +83,14 @@ interface UserRow {
   updated_at: Date | null;
 }
 
+const USER_COLUMNS =
+  'id, username, password_hash, dingtalk_union_id, dingtalk_user_id, name, avatar, auth_source, status, created_at, updated_at';
+
 function rowToUser(row: UserRow): User {
   return {
     id: row.id,
+    ...(row.username != null ? { username: row.username } : {}),
+    ...(row.password_hash != null ? { passwordHash: row.password_hash } : {}),
     ...(row.dingtalk_union_id != null ? { dingtalkUnionId: row.dingtalk_union_id } : {}),
     ...(row.dingtalk_user_id != null ? { dingtalkUserId: row.dingtalk_user_id } : {}),
     name: row.name,
@@ -101,9 +108,11 @@ class PostgresUserRepository implements UserRepository {
   async save(user: User): Promise<void> {
     await this.pool.query(
       `INSERT INTO sys_user
-         (id, dingtalk_union_id, dingtalk_user_id, name, avatar, auth_source, status, created_at, updated_at)
-       VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9)
+         (id, username, password_hash, dingtalk_union_id, dingtalk_user_id, name, avatar, auth_source, status, created_at, updated_at)
+       VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11)
        ON CONFLICT (id) DO UPDATE SET
+         username          = EXCLUDED.username,
+         password_hash     = EXCLUDED.password_hash,
          dingtalk_union_id = EXCLUDED.dingtalk_union_id,
          dingtalk_user_id  = EXCLUDED.dingtalk_user_id,
          name              = EXCLUDED.name,
@@ -113,6 +122,8 @@ class PostgresUserRepository implements UserRepository {
          updated_at        = EXCLUDED.updated_at`,
       [
         user.id,
+        user.username ?? null,
+        user.passwordHash ?? null,
         user.dingtalkUnionId ?? null,
         user.dingtalkUserId ?? null,
         user.name,
@@ -127,8 +138,7 @@ class PostgresUserRepository implements UserRepository {
 
   async get(id: string): Promise<User | undefined> {
     const { rows } = await this.pool.query<UserRow>(
-      `SELECT id, dingtalk_union_id, dingtalk_user_id, name, avatar, auth_source, status, created_at, updated_at
-       FROM sys_user WHERE id = $1`,
+      `SELECT ${USER_COLUMNS} FROM sys_user WHERE id = $1`,
       [id],
     );
     return rows[0] === undefined ? undefined : rowToUser(rows[0]);
@@ -136,17 +146,23 @@ class PostgresUserRepository implements UserRepository {
 
   async getByUnionId(unionId: string): Promise<User | undefined> {
     const { rows } = await this.pool.query<UserRow>(
-      `SELECT id, dingtalk_union_id, dingtalk_user_id, name, avatar, auth_source, status, created_at, updated_at
-       FROM sys_user WHERE dingtalk_union_id = $1`,
+      `SELECT ${USER_COLUMNS} FROM sys_user WHERE dingtalk_union_id = $1`,
       [unionId],
+    );
+    return rows[0] === undefined ? undefined : rowToUser(rows[0]);
+  }
+
+  async getByUsername(username: string): Promise<User | undefined> {
+    const { rows } = await this.pool.query<UserRow>(
+      `SELECT ${USER_COLUMNS} FROM sys_user WHERE username = $1`,
+      [username],
     );
     return rows[0] === undefined ? undefined : rowToUser(rows[0]);
   }
 
   async list(): Promise<User[]> {
     const { rows } = await this.pool.query<UserRow>(
-      `SELECT id, dingtalk_union_id, dingtalk_user_id, name, avatar, auth_source, status, created_at, updated_at
-       FROM sys_user ORDER BY created_at`,
+      `SELECT ${USER_COLUMNS} FROM sys_user ORDER BY created_at`,
     );
     return rows.map(rowToUser);
   }

@@ -43,6 +43,7 @@ import {
 import type { OrgRepository } from '@dlc/org';
 import { registerOrgRoutes } from './org-routes.js';
 import { registerDingtalkRoutes } from './dingtalk.js';
+import { registerDingtalkSyncRoutes } from './dingtalk-sync.js';
 
 /** 路由注入的装配结果（来自 compose.assemble()）。 */
 export interface AppDeps {
@@ -161,6 +162,7 @@ export function buildApp(deps: AppDeps, options: BuildAppOptions = {}): FastifyI
 
   registerOrgRoutes(app, { org: deps.org, flowEngine: deps.flowEngine });
   registerDingtalkRoutes(app, { org: deps.org });
+  registerDingtalkSyncRoutes(app, { org: deps.org });
 
   // =========================================================================
   // 统一错误映射（AT-6：业务状态不进这里；这里只处理协议/校验/领域冲突）

@@ -13,6 +13,8 @@
 --   - requirement_stage_assignment：owner_ids/approver_ids 存 jsonb（多人），approver_ids 空数组 = 不审批。
 CREATE TABLE IF NOT EXISTS sys_user (
   id                text        NOT NULL,
+  username          text,
+  password_hash     text,
   dingtalk_union_id text,
   dingtalk_user_id  text,
   name              text        NOT NULL,
@@ -22,7 +24,8 @@ CREATE TABLE IF NOT EXISTS sys_user (
   created_at        timestamptz,
   updated_at        timestamptz,
   PRIMARY KEY (id),
-  UNIQUE (dingtalk_union_id)
+  UNIQUE (dingtalk_union_id),
+  UNIQUE (username)
 );
 
 CREATE TABLE IF NOT EXISTS team (

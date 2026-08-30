@@ -12,8 +12,10 @@ import type {
   RequirementTemplate,
   StageAssignment,
   Team,
+  User,
 } from '@dlc/org';
 import type { FlowEngineImpl } from '@dlc/orc-flow';
+import { hashPassword, verifyPassword } from './password.js';
 
 /** 组织域资源不存在（应用层 404，经 app.ts 统一错误映射）。 */
 class OrgNotFoundError extends Error {
@@ -90,15 +92,44 @@ export function registerOrgRoutes(app: FastifyInstance, deps: OrgRoutesDeps): vo
   // 认证（本地登录兜底 + 钉钉-ready）
   // =========================================================================
 
-  app.post('/api/v1/auth/login', async (request) => {
-    const body = (request.body ?? {}) as { name?: string };
-    const name = requireString(body.name, 'name');
-    let user = (await org.users.list()).find((u) => u.authSource === 'local' && u.name === name);
-    if (user === undefined) {
-      user = { id: uuid(), name, authSource: 'local', status: 'active', createdAt: now(), updatedAt: now() };
-      await org.users.save(user);
+  app.post('/api/v1/auth/register', async (request) => {
+    const body = (request.body ?? {}) as { username?: string; password?: string; name?: string };
+    const username = requireString(body.username, 'username');
+    const password = requireString(body.password, 'password');
+    if (password.length < 6) {
+      throw Object.assign(new Error('密码至少 6 位'), { statusCode: 400 });
     }
-    return user;
+    if ((await org.users.getByUsername(username)) !== undefined) {
+      throw new OrgConflictError(`用户名已存在: ${username}`);
+    }
+    const user: User = {
+      id: uuid(),
+      username,
+      passwordHash: hashPassword(password),
+      name: body.name?.trim() || username,
+      authSource: 'local',
+      status: 'active',
+      createdAt: now(),
+      updatedAt: now(),
+    };
+    await org.users.save(user);
+    const { passwordHash: _ph, ...safe } = user;
+    return safe;
+  });
+
+  app.post('/api/v1/auth/login', async (request) => {
+    const body = (request.body ?? {}) as { username?: string; password?: string };
+    const username = requireString(body.username, 'username');
+    const password = requireString(body.password, 'password');
+    const user = await org.users.getByUsername(username);
+    if (user === undefined || user.passwordHash === undefined || !verifyPassword(password, user.passwordHash)) {
+      throw Object.assign(new Error('用户名或密码错误'), { statusCode: 401 });
+    }
+    if (user.status !== 'active') {
+      throw Object.assign(new Error('账号已停用'), { statusCode: 401 });
+    }
+    const { passwordHash: _ph, ...safe } = user;
+    return safe;
   });
 
   app.get('/api/v1/auth/me', async (request) => {
@@ -106,7 +137,8 @@ export function registerOrgRoutes(app: FastifyInstance, deps: OrgRoutesDeps): vo
     if (userId === undefined) throw Object.assign(new Error('未登录'), { statusCode: 401 });
     const user = await org.users.get(userId);
     if (user === undefined) throw new OrgNotFoundError(`用户不存在: ${userId}`);
-    return user;
+    const { passwordHash: _ph, ...safe } = user;
+    return safe;
   });
 
   // =========================================================================

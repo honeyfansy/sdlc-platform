@@ -1,0 +1,229 @@
+/**
+ * @dlc/api — 钉钉通讯录同步骨架（读环境变量，配置就绪即用）。
+ *
+ * 流程（企业自建应用 access_token + 通讯录只读权限）：
+ *   POST /api/v1/auth/dingtalk/sync → 拿企业 access_token（gettoken）→
+ *   拉部门（topapi/v2/department/listsub，dept_id=1 起）→ 逐部门拉用户
+ *   （topapi/v2/user/list，cursor 0 / size 100）→ upsert 到 @dlc/org 仓储：
+ *   用户按 dingtalkUnionId 幂等、部门按 code=dept_id 幂等、成员按 teamId+userId 幂等。
+ *
+ * 配置（全部走 env，不落库、不写死）：
+ *   DINGTALK_APP_KEY / DINGTALK_APP_SECRET
+ * 未配置时端点返回 503 + 明确提示（不静默失败）。
+ *
+ * 说明：
+ *  - 与 dingtalk.ts（登录）相互独立、不 import 它，避免耦合；只共享同一组
+ *    DINGTALK_* 环境变量约定。
+ *  - 分页（result.has_more / next_cursor）与部门多级递归留后续迭代，本骨架
+ *    每部门只拉第一页。
+ */
+import type { FastifyInstance } from 'fastify';
+import type { OrgRepository, Team, TeamMember, User } from '@dlc/org';
+
+function env(name: string): string | undefined {
+  const v = process.env[name];
+  return v && v.trim() !== '' ? v.trim() : undefined;
+}
+
+function config(): { appKey: string; appSecret: string } | undefined {
+  const appKey = env('DINGTALK_APP_KEY');
+  const appSecret = env('DINGTALK_APP_SECRET');
+  if (!appKey || !appSecret) return undefined;
+  return { appKey, appSecret };
+}
+
+function uuid(): string {
+  return crypto.randomUUID();
+}
+
+function now(): string {
+  return new Date().toISOString();
+}
+
+/** 钉钉开放平台调用失败（HTTP 非 2xx 或 errcode 明确非 0）→ 统一 502。 */
+function dingtalkError(message: string): Error {
+  return Object.assign(new Error(message), { statusCode: 502 });
+}
+
+/** 钉钉 API 业务失败判定（errcode 缺失时按成功宽松处理，只信明确的非 0）。 */
+function apiFailed(body: { errcode?: number }, res: { ok: boolean }): boolean {
+  return !res.ok || (typeof body.errcode === 'number' && body.errcode !== 0);
+}
+
+/** 拿企业 access_token（gettoken，钉钉旧版 oapi 开放 API）。 */
+async function fetchDingtalkToken(cfg: { appKey: string; appSecret: string }): Promise<string> {
+  const url =
+    `https://oapi.dingtalk.com/gettoken?appkey=${encodeURIComponent(cfg.appKey)}` +
+    `&appsecret=${encodeURIComponent(cfg.appSecret)}`;
+  const res = await fetch(url, { method: 'POST' });
+  const body = (await res.json()) as { errcode?: number; errmsg?: string; access_token?: string };
+  if (apiFailed(body, res) || !body.access_token) {
+    throw dingtalkError(`钉钉拿 access_token 失败: ${body.errmsg ?? res.status}`);
+  }
+  return body.access_token;
+}
+
+interface DingtalkDept {
+  dept_id: number;
+  name: string;
+}
+
+/** 拉根部门（dept_id=1）下全部子部门（listsub）。 */
+async function fetchDepartments(token: string): Promise<DingtalkDept[]> {
+  const res = await fetch(
+    `https://oapi.dingtalk.com/topapi/v2/department/listsub?access_token=${encodeURIComponent(token)}`,
+    {
+      method: 'POST',
+      headers: { 'content-type': 'application/json' },
+      body: JSON.stringify({ dept_id: 1 }),
+    },
+  );
+  const body = (await res.json()) as {
+    errcode?: number;
+    errmsg?: string;
+    result?: Array<{ dept_id?: number; name?: string }>;
+  };
+  if (apiFailed(body, res) || !Array.isArray(body.result)) {
+    throw dingtalkError(`钉钉拉部门失败: ${body.errmsg ?? res.status}`);
+  }
+  return body.result
+    .filter((d): d is { dept_id: number; name: string } => typeof d.dept_id === 'number' && typeof d.name === 'string')
+    .map((d) => ({ dept_id: d.dept_id, name: d.name }));
+}
+
+interface DingtalkUser {
+  unionid: string;
+  name: string;
+  avatar?: string;
+  userid?: string;
+}
+
+/** 拉某个部门的用户（第一页；has_more / next_cursor 分页留后续迭代）。 */
+async function fetchDeptUsers(token: string, deptId: number): Promise<DingtalkUser[]> {
+  const res = await fetch(
+    `https://oapi.dingtalk.com/topapi/v2/user/list?access_token=${encodeURIComponent(token)}`,
+    {
+      method: 'POST',
+      headers: { 'content-type': 'application/json' },
+      body: JSON.stringify({ dept_id: deptId, cursor: 0, size: 100 }),
+    },
+  );
+  const body = (await res.json()) as {
+    errcode?: number;
+    errmsg?: string;
+    result?: { list?: Array<{ unionid?: string; name?: string; avatar?: string; userid?: string }> };
+  };
+  if (apiFailed(body, res) || !Array.isArray(body.result?.list)) {
+    throw dingtalkError(`钉钉拉部门用户失败: ${body.errmsg ?? res.status}`);
+  }
+  return body.result.list
+    .filter(
+      (u): u is { unionid: string; name: string; avatar?: string; userid?: string } =>
+        typeof u.unionid === 'string' && typeof u.name === 'string',
+    )
+    .map((u) => ({
+      unionid: u.unionid,
+      name: u.name,
+      ...(u.avatar ? { avatar: u.avatar } : {}),
+      ...(u.userid ? { userid: u.userid } : {}),
+    }));
+}
+
+/** upsert 用户：按 dingtalkUnionId 查，存在则跳过（幂等），否则新建。 */
+async function upsertUser(
+  org: OrgRepository,
+  info: DingtalkUser,
+): Promise<{ user: User; created: boolean }> {
+  const existing = await org.users.getByUnionId(info.unionid);
+  if (existing) return { user: existing, created: false };
+  const user: User = {
+    id: uuid(),
+    dingtalkUnionId: info.unionid,
+    ...(info.userid ? { dingtalkUserId: info.userid } : {}),
+    name: info.name,
+    ...(info.avatar ? { avatar: info.avatar } : {}),
+    authSource: 'dingtalk',
+    status: 'active',
+    createdAt: now(),
+    updatedAt: now(),
+  };
+  await org.users.save(user);
+  return { user, created: true };
+}
+
+/** upsert 部门：按 code=String(dept_id) 查，存在则跳过（幂等），否则新建。 */
+async function upsertTeam(
+  org: OrgRepository,
+  dept: DingtalkDept,
+): Promise<{ team: Team; created: boolean }> {
+  const code = String(dept.dept_id);
+  const existing = await org.teams.getByCode(code);
+  if (existing) return { team: existing, created: false };
+  const team: Team = {
+    id: uuid(),
+    code,
+    name: dept.name,
+    createdAt: now(),
+    updatedAt: now(),
+  };
+  await org.teams.save(team);
+  return { team, created: true };
+}
+
+/** upsert 成员：部门内 (teamId, userId) 已存在则跳过（幂等），否则新建（role=member）。 */
+async function upsertMember(org: OrgRepository, teamId: string, userId: string): Promise<boolean> {
+  const existing = (await org.members.listByTeam(teamId)).some((m) => m.userId === userId);
+  if (existing) return false;
+  const member: TeamMember = { id: uuid(), teamId, userId, role: 'member', createdAt: now() };
+  await org.members.save(member);
+  return true;
+}
+
+/** 同步统计（本次实际新建数；已存在跳过不计数，故二次同步全 0）。 */
+export interface DingtalkSyncStats {
+  syncedUsers: number;
+  syncedTeams: number;
+  syncedMembers: number;
+}
+
+/** 执行一次通讯录全量同步（幂等 upsert，返回本次新建统计）。 */
+async function runDingtalkSync(org: OrgRepository, cfg: { appKey: string; appSecret: string }): Promise<DingtalkSyncStats> {
+  const token = await fetchDingtalkToken(cfg);
+  const departments = await fetchDepartments(token);
+
+  const stats: DingtalkSyncStats = { syncedUsers: 0, syncedTeams: 0, syncedMembers: 0 };
+
+  for (const dept of departments) {
+    const { team, created: teamCreated } = await upsertTeam(org, dept);
+    if (teamCreated) stats.syncedTeams += 1;
+
+    const users = await fetchDeptUsers(token, dept.dept_id);
+    for (const du of users) {
+      const { user, created: userCreated } = await upsertUser(org, du);
+      if (userCreated) stats.syncedUsers += 1;
+      if (await upsertMember(org, team.id, user.id)) stats.syncedMembers += 1;
+    }
+  }
+
+  return stats;
+}
+
+export interface DingtalkSyncRoutesDeps {
+  org: OrgRepository;
+}
+
+/** 注册钉钉通讯录同步路由（在 buildApp 内调用）。 */
+export function registerDingtalkSyncRoutes(app: FastifyInstance, deps: DingtalkSyncRoutesDeps): void {
+  const { org } = deps;
+
+  app.post('/api/v1/auth/dingtalk/sync', async (_request, reply) => {
+    const cfg = config();
+    if (!cfg) {
+      return reply.code(503).send({
+        ok: false,
+        error: { name: 'ConfigMissing', message: '钉钉未配置（DINGTALK_* 环境变量）' },
+      });
+    }
+    return runDingtalkSync(org, cfg);
+  });
+}

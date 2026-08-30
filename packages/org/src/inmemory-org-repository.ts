@@ -40,6 +40,13 @@ class InMemoryUserRepository implements UserRepository {
     return undefined;
   }
 
+  async getByUsername(username: string): Promise<User | undefined> {
+    for (const u of this.store.values()) {
+      if (u.username === username) return { ...u };
+    }
+    return undefined;
+  }
+
   async list(): Promise<User[]> {
     return [...this.store.values()].map((u) => ({ ...u }));
   }
