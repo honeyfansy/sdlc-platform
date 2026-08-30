@@ -2,15 +2,17 @@
  * M-ORC-04 产物契约库 — ArtifactStore 实现（存）。
  *
  * 语义（契约#2 + PD-04 落地，REPORT.md 有完整记录）：
- *   - Claim Check：内容经 StorageBackend 落外部存储，注册表只存 ArtifactRef（uri/checksum/血缘）。
+ *   - Claim Check：内容经 StorageBackend 落外部存储，元数据只存 ArtifactRef（uri/checksum/血缘）。
  *   - 幂等覆盖写（活动级 at-least-once 配套）：put() 实时计算 sha256，
  *       同 artifactId 且内容 checksum 一致 → 幂等不重写（返回已存 ref）；
  *       内容变化 → 版本递增（v1→v2）并更新 checksum。
  *   - 不可变版本化：版本递增写**新键**（uri 派生规则见 deriveUri），旧版本内容保留（血缘/审计可解析）。
  *   - 血缘元数据：based_on / producedBy / version / stage 在版本递增时保留（调用方覆盖优先）。
  *
+ * 元数据仓储（DB 接线第二步）：构造注入 ArtifactMetadataStore（缺省 InMemoryArtifactMetadataStore，
+ * 向后兼容；注入 PostgresArtifactMetadataStore 即持久化，重启不丢）。内容仍走 StorageBackend。
+ *
  * 已知限制（MVP，见 REPORT.md）：
- *   - 注册表为进程内 Map（单进程）；内容经后端落盘。元数据持久化/DB 索引留集成阶段。
  *   - 并发写同一 artifactId 无锁（Temporal 活动级串行 / 集成阶段 DB 租约）。
  *   - 删除只移除当前版本内容键，历史版本键成为孤儿（Phase6 对账 job 属主 M-ORC-04）。
  */
@@ -21,6 +23,7 @@ import type {
   ArtifactResolveResult,
   ArtifactStore,
 } from '@dlc/contracts-internal';
+import { InMemoryArtifactMetadataStore, type ArtifactMetadataStore } from './artifact-metadata.js';
 import { sha256, toBuffer } from './checksum.js';
 import { ArtifactChecksumError, ArtifactVersionError } from './errors.js';
 import type { StorageBackend } from './storage.js';
@@ -65,10 +68,15 @@ export function deriveUri(currentUri: string, oldVersion: string, newVersion: st
 }
 
 export class ArtifactStoreImpl implements ArtifactStore {
-  /** artifactId → 最新已提交 ArtifactRef（MVP 进程内注册表；内容在 StorageBackend） */
-  private readonly registry = new Map<string, ArtifactRef>();
+  /** artifactId → 最新已提交 ArtifactRef（元数据仓储：缺省进程内 Map；可注入 Postgres 持久化） */
+  private readonly metadata: ArtifactMetadataStore;
 
-  constructor(private readonly storage: StorageBackend) {}
+  constructor(
+    private readonly storage: StorageBackend,
+    metadata?: ArtifactMetadataStore,
+  ) {
+    this.metadata = metadata ?? new InMemoryArtifactMetadataStore();
+  }
 
   async put(input: ArtifactPutInput): Promise<ArtifactRef> {
     const { ref, content } = input;
@@ -82,7 +90,7 @@ export class ArtifactStoreImpl implements ArtifactStore {
     }
     const checksum = sha256(content);
 
-    const stored = this.registry.get(ref.artifactId);
+    const stored = await this.metadata.get(ref.artifactId);
     // 幂等（活动级 at-least-once 重放）：同 artifactId 且内容一致 → 不重写，返回已存 ref
     if (stored !== undefined && stored.checksum === checksum) {
       return stored;
@@ -105,7 +113,7 @@ export class ArtifactStoreImpl implements ArtifactStore {
         },
       };
       await this.storage.put(uri, toBuffer(content));
-      this.registry.set(ref.artifactId, next);
+      await this.metadata.set(ref.artifactId, next);
       return next;
     }
 
@@ -116,7 +124,7 @@ export class ArtifactStoreImpl implements ArtifactStore {
       uri: fillVersionPlaceholder(ref.uri, ref.version),
     };
     await this.storage.put(first.uri, toBuffer(content));
-    this.registry.set(ref.artifactId, first);
+    await this.metadata.set(ref.artifactId, first);
     return first;
   }
 
@@ -135,7 +143,7 @@ export class ArtifactStoreImpl implements ArtifactStore {
 
   /** head 以 artifactId 定位，返回该产物的**最新**记录（exists/checksum/version）；只查元数据，不触后端 */
   async head(ref: ArtifactRef): Promise<ArtifactHeadResult> {
-    const stored = this.registry.get(ref.artifactId);
+    const stored = await this.metadata.get(ref.artifactId);
     if (stored === undefined) {
       return { exists: false };
     }
@@ -144,11 +152,11 @@ export class ArtifactStoreImpl implements ArtifactStore {
 
   /** delete 以 artifactId 定位，删除最新记录并移除其内容键；不存在则静默成功（幂等） */
   async delete(ref: ArtifactRef): Promise<void> {
-    const stored = this.registry.get(ref.artifactId);
+    const stored = await this.metadata.get(ref.artifactId);
     if (stored === undefined) {
       return;
     }
     await this.storage.delete(stored.uri);
-    this.registry.delete(ref.artifactId);
+    await this.metadata.delete(ref.artifactId);
   }
 }
