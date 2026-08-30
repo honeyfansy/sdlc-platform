@@ -57,5 +57,20 @@ services:
       retries: 6
       start_period: 60s               # 首次含 schema 迁移 + server 启动
 
+  # OpenHands Agent Server（工具层执行体：沙箱 + 多步工具调用 + 事件流 + hooks 门禁）
+  # 边车用 httpx 调其 REST API（创建 conversation + run + 轮询 + 收产物），不 import openhands.sdk
+  agent-server:
+    image: ${OPENHANDS_IMAGE:-ghcr.io/openhands/agent-canvas:latest}
+    container_name: dlc-agent-server
+    restart: always
+    environment:
+      OH_SESSION_API_KEYS_0: ${OPENHANDS_API_KEY:-dlc-dev-key}   # V1 认证 env（OH 前缀；V0 SESSION_API_KEY 已废弃）
+      OPENHANDS_SUPPRESS_BANNER: "1"
+    ports:
+      - "127.0.0.1:${OPENHANDS_PORT:-8080}:8000"   # REST API；边车经此创建/驱动 conversation
+    volumes:
+      - ${OPENHANDS_WORKSPACE:-./openhands-workspace}:/workspace   # 宿主 workspace 挂载；产物落这里
+    command: --backend-only           # 仅后端，不起前端 UI
+
 volumes:
   dlc_postgres_data:
