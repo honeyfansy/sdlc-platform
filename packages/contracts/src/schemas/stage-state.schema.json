@@ -9,7 +9,7 @@
   "properties": {
     "status": {
       "type": "string",
-      "enum": ["pending", "in-progress", "needs-review", "done", "blocked", "failed", "skipped"]
+      "enum": ["pending", "in-progress", "needs-review", "done", "blocked", "failed", "skipped", "back-to-spec-pending"]
     },
     "prevStatus": { "type": "string", "enum": ["pending", "in-progress"] },
     "mode": { "type": "string", "enum": ["ai", "manual", "skip"] },

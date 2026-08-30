@@ -70,6 +70,7 @@ export function kindOfEvent(type: TraceEvent['type']): EventSpanKind {
     case 'gate':
       return 'gate';
     case 'human-gate':
+    case 'back-to-spec':
       return 'human-gate';
     case 'tool-call':
       return 'tool-call';

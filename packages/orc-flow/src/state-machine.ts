@@ -121,6 +121,29 @@ export class StageStateMachine {
     };
   }
 
+  /** in-progress → back-to-spec-pending（不可重试失败，挂起提请人工，Spec 修订人拍板）。 */
+  backToSpec(state: StageState, failure: NonNullable<StageState['failure']>, now: string): StageState {
+    assertStatus(state, 'in-progress', 'backToSpec');
+    return {
+      ...state,
+      status: 'back-to-spec-pending',
+      failure: { ...failure, attempts: failure.attempts ?? 1 },
+      updatedAt: now,
+    };
+  }
+
+  /** back-to-spec-pending → in-progress（Spec 修订人拍板回流重做）。 */
+  resumeBackToSpec(state: StageState, now: string): StageState {
+    assertStatus(state, 'back-to-spec-pending', 'resumeBackToSpec');
+    return { ...state, status: 'in-progress', updatedAt: now };
+  }
+
+  /** back-to-spec-pending → failed（Spec 修订人拍板终止）。 */
+  terminateBackToSpec(state: StageState, now: string): StageState {
+    assertStatus(state, 'back-to-spec-pending', 'terminateBackToSpec');
+    return { ...state, status: 'failed', updatedAt: now };
+  }
+
   /** in-progress → blocked（门禁拦截 GATE_BLOCKED；与 FAILED 严格分离 QC-05）。attempts 归一。 */
   block(state: StageState, failure: NonNullable<StageState['failure']>, now: string): StageState {
     assertStatus(state, 'in-progress', 'block');

@@ -179,7 +179,15 @@ export interface TemplateRef {
  * 契约#2 阶段状态（pipeline.json 内，编排层内部）
  */
 export interface StageState {
-  status: 'pending' | 'in-progress' | 'needs-review' | 'done' | 'blocked' | 'failed' | 'skipped';
+  status:
+    | 'pending'
+    | 'in-progress'
+    | 'needs-review'
+    | 'done'
+    | 'blocked'
+    | 'failed'
+    | 'skipped'
+    | 'back-to-spec-pending';
   prevStatus?: 'pending' | 'in-progress';
   mode: 'ai' | 'manual' | 'skip';
   artifacts: ArtifactRef[];
@@ -245,7 +253,7 @@ export interface TraceEvent {
   traceId: string;
   spanId: string;
   parentSpanId?: string;
-  type: 'stage-start' | 'stage-end' | 'gate' | 'human-gate' | 'tool-call';
+  type: 'stage-start' | 'stage-end' | 'gate' | 'human-gate' | 'tool-call' | 'back-to-spec';
   stageId?: string;
   status?: string;
   channel?: 'orchestration' | 'sidecar';

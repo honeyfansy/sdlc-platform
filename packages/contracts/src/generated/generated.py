@@ -303,6 +303,7 @@ class Status2(Enum):
     BLOCKED = 'blocked'
     FAILED = 'failed'
     SKIPPED = 'skipped'
+    BACK_TO_SPEC_PENDING = 'back-to-spec-pending'
 
 
 class PrevStatus(Enum):
@@ -335,6 +336,7 @@ class Type1(Enum):
     GATE = 'gate'
     HUMAN_GATE = 'human-gate'
     TOOL_CALL = 'tool-call'
+    BACK_TO_SPEC = 'back-to-spec'
 
 
 class Channel(Enum):

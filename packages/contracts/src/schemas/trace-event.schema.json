@@ -10,7 +10,7 @@
     "traceId": { "type": "string" },
     "spanId": { "type": "string" },
     "parentSpanId": { "type": "string" },
-    "type": { "type": "string", "enum": ["stage-start", "stage-end", "gate", "human-gate", "tool-call"] },
+    "type": { "type": "string", "enum": ["stage-start", "stage-end", "gate", "human-gate", "tool-call", "back-to-spec"] },
     "stageId": { "type": "string" },
     "status": { "type": "string" },
     "channel": { "type": "string", "enum": ["orchestration", "sidecar"] },

@@ -16,7 +16,8 @@
  * 架构红线：
  * - 只 import @dlc/contracts + @dlc/contracts-internal（AT-1）；不读配置库（AT-2）
  * - 只产 GateReport 判定，绝不写 StageState（AT-3）；GATE_BLOCKED 由编排层/HTTP 映射（AT-6）
- * - 依赖注入：ArtifactStore（存 evidence）+ Observability（gate 事件）+ L3Evaluator（默认 Mock）
+ * - 依赖注入：ArtifactStore（存 evidence）+ Observability（gate 事件）+ L3Evaluator（默认 Mock）；
+ *   可选 L3RuleSet → RuleBasedL3Evaluator（LLM 标志门禁：只标记不阻断，规则集版本化，WBS 7.1）
  */
 
 import { randomUUID } from 'node:crypto';
@@ -34,6 +35,8 @@ import type { CoverageSummary } from './coverage-gate.js';
 import { runL1 } from './l1.js';
 import { driftCheck as evaluateDrift, runL2 } from './l2.js';
 import { MockEvaluator, writeL3Evidence } from './l3.js';
+import { RuleBasedL3Evaluator } from './l3-rules.js';
+import type { L3RuleSet } from './l3-rules.js';
 import { mergeBasedOn, mergeGateConfigs } from './merge-config.js';
 import type { L2CoverageRuleInput, L3Evaluation, L3EvaluationInput, L3Evaluator } from './types.js';
 
@@ -42,8 +45,10 @@ export interface GateChainDeps {
   artifactStore: ArtifactStore;
   /** 观测（gate 事件，异步旁路不阻塞主流程） */
   observability: Observability;
-  /** L3 评估器（缺省 MockEvaluator，确定性） */
+  /** L3 评估器（缺省：注入 l3RuleSet 时用 RuleBasedL3Evaluator，否则 MockEvaluator，确定性） */
   l3Evaluator?: L3Evaluator;
+  /** 可选：L3 规则集注入 → 构造 RuleBasedL3Evaluator（LLM 标志门禁：只标记不阻断，规则集版本化） */
+  l3RuleSet?: L3RuleSet;
 }
 
 /** GateReport.l2 附加覆盖率汇总（冻结契约无该字段，附加输出供 pipeline.json/Dashboard JSON 消费） */
@@ -57,7 +62,10 @@ export class GateChainImpl implements GateChain {
   constructor(deps: GateChainDeps) {
     this.#store = deps.artifactStore;
     this.#obs = deps.observability;
-    this.#evaluator = deps.l3Evaluator ?? new MockEvaluator();
+    // 缺省行为保持：无 l3Evaluator 且无 l3RuleSet → MockEvaluator；
+    // 注入 l3RuleSet → RuleBasedL3Evaluator（只标记不阻断，人裁决）
+    this.#evaluator =
+      deps.l3Evaluator ?? (deps.l3RuleSet ? new RuleBasedL3Evaluator(deps.l3RuleSet) : new MockEvaluator());
   }
 
   /** 门禁责任链 L1→L2→L3：短路，返回 GateReport（decision/decidedBy/l1/l2/l3/evidenceRef） */

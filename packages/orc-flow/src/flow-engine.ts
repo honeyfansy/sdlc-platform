@@ -231,9 +231,9 @@ export class FlowEngineImpl implements FlowEngine {
     const runtime = this.requireWorkflow(input.projectId);
     const stage = this.requireStage(runtime, input.stageId);
     if (runtime.processedRequests.has(input.requestId)) return; // AT-5 幂等（先于状态守卫）
-    if (stage.status !== 'needs-review') {
+    if (stage.status !== 'needs-review' && stage.status !== 'back-to-spec-pending') {
       throw new StateGuardError(
-        `决策仅对 needs-review 阶段有效，当前 ${input.stageId}=${stage.status}`,
+        `决策仅对 needs-review / back-to-spec-pending 阶段有效，当前 ${input.stageId}=${stage.status}`,
       );
     }
     runtime.processedRequests.add(input.requestId);
@@ -247,6 +247,18 @@ export class FlowEngineImpl implements FlowEngine {
     });
 
     const now = this.now();
+    // back-to-spec-pending：不可重试失败挂起后的 Spec 修订人拍板（approve 回流重做 / 其余终止）。
+    if (stage.status === 'back-to-spec-pending') {
+      if (input.decision.decision === 'approve') {
+        runtime.stages[input.stageId] = this.machine.resumeBackToSpec(stage, now);
+        await this.runStage(runtime, input.stageId, input.decision.comment);
+      } else {
+        runtime.stages[input.stageId] = this.machine.terminateBackToSpec(stage, now);
+      }
+      await this.advance(runtime);
+      await this.persist(runtime);
+      return;
+    }
     switch (input.decision.decision) {
       case 'approve': {
         runtime.stages[input.stageId] = this.machine.approve(stage, now);
@@ -461,11 +473,17 @@ export class FlowEngineImpl implements FlowEngine {
 
     // 1) 执行失败（与门禁拦截严格分离 QC-05）。
     if (result.status === 'FAILED') {
-      runtime.stages[stageId] = this.machine.fail(
-        state,
-        toFailure(result.failure, undefined, 'EXEC_FAILED'),
-        now,
-      );
+      const failure = toFailure(result.failure, undefined, 'EXEC_FAILED');
+      if (failure.retryable === false) {
+        // 不可重试失败 → back-to-spec-pending 挂起提请人工（Spec 修订人拍板），不静默 failed。
+        runtime.stages[stageId] = this.machine.backToSpec(state, failure, now);
+        await this.emit(runtime, 'back-to-spec', stageId, 'back-to-spec-pending', {
+          reason: failure.reason,
+        });
+        await this.persist(runtime);
+        return;
+      }
+      runtime.stages[stageId] = this.machine.fail(state, failure, now);
       await this.emit(runtime, 'stage-end', stageId, 'failed');
       await this.persist(runtime); // failed 落态快照外置
       return;

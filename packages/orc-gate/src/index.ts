@@ -43,6 +43,20 @@ export type {
 export { MockEvaluator, writeL3Evidence, MOCK_MODEL, MOCK_PROMPT_VERSION } from './l3.js';
 export type { L3Evaluator } from './types.js';
 
+// L3 规则集（WBS 7.1 LLM 标志风险：只标记不阻断，规则集版本化演进；
+// 真实 LLM 评估由 plugin-runtime gate-l3 provider-llm 承载，此处是 orc-gate 侧确定性规则集）
+export {
+  L3RuleRegistry,
+  DEFAULT_L3_RULE_REGISTRY,
+  RuleBasedL3Evaluator,
+  createRuleBasedL3Evaluator,
+  L3_RULES_V1,
+  L3_RULES_V1_VERSION,
+  RULE_BASED_MODEL,
+  RULE_BASED_PROMPT_VERSION,
+} from './l3-rules.js';
+export type { L3Rule, L3RuleSet, L3RuleSeverity, L3RuleHit } from './l3-rules.js';
+
 // 配置归并（只严不松 F-1002）
 export { mergeGateConfigs, mergeBasedOn } from './merge-config.js';
 

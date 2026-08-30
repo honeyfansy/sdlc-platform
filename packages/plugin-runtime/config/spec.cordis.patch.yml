@@ -3,18 +3,27 @@
 # Spec 三件套 = 阶段产物（Req / Design / Acceptance）：requirement（需求）、
 # design（设计）、acceptance（验收）是五阶段 SDLC 里每个阶段的声明式产物，
 # 经 basedOn 血缘串成 Req→Design→Acceptance 可追溯链（L2 Traceability 最小闭环）。
-# Provider（memory-specs）注册进 `ctx.specs` 并预置一条 requirement 种子，
-# Consumer（spec-consumer）经 inject 依赖就绪后演示三件套生命周期：
-# create('requirement') → create('design')（basedOn=requirement）→
-# create('acceptance')（basedOn=design）→ 打印血缘链 + list() 各 kind 数量。
 #
-# 真实落地（见 src/seams/spec/definition.ts 文件头「真实落地」段落）：
-#   - grill-me 澄清：requirement 内容经澄清问答收敛为结构化需求（接 orc-human）；
-#   - OpenSpec specs/changes/archive 三区：spec 的真实存储形态（versioned spec
-#     落 archive 供审计）；
-#   - 创建/更新/批准经 orc-config 配置化生命周期 + org 需求（谁有权批准、
-#     哪些 kind 必须成对出现）。本 seam 的 id / basedOn / status 契约不变，
-#     只换 Provider 的存储与写入路径。
+# Provider（versioned-specs，src/seams/spec/provider.ts）实现**三区版本化存储**
+# （对应 OpenSpec specs/ changes/ archive/ 目录布局）+ 三件套模板预置：
+#   - specs/ 区  = 当前有效 spec（每个 spec 一份最新版，status='approved'）；
+#   - changes/ 区 = 变更中 spec（in-progress 草稿，带 changeId，draft → ready）；
+#   - archive/ 区 = 历史版本（每次 update 旧版进 archive，version 递增 v1/v2/...）。
+# 生命周期 = draft（changes/）→ ready（changes/）→ approved（specs/），approve(id)
+# 是草稿进入 specs/ 区的唯一通道（人工批准 = L2「阶段间由人工缝合」）。
+#
+# Consumer（spec-consumer，src/seams/spec/consumer.ts）经 inject 依赖就绪后演示
+# 三区机制：create('requirement')（draft）→ update（旧版进 archive）→ approve
+# （changes→specs）→ listVersions（v1/v2）→ listChanges（待批准草稿）→ 三件套
+# 模板 getTemplate（结构骨架）。
+#
+# 真实落地（见 src/seams/spec/{definition,provider}.ts 文件头「真实落地」段落）：
+#   - spec CRUD 走 api 端点：create/get/update/approve/list 映射到 api 包端点；
+#   - grill-me 澄清接 orc-human 澄清节点：requirement 内容经澄清问答收敛为结构化
+#     需求，澄清回合经 orc-human 人工确认流落进 spec（随 version 可追溯）；
+#   - OpenSpec specs/ changes/ archive/ 三区与本地三区对应：本 patch 的三区 +
+#     version/changeId 与 OpenSpec 目录布局一一对应，落盘即 OpenSpec 目录。
+# 本 seam 的 id / basedOn / status / version 契约不变，只换 Provider 的存储介质。
 #
 # patch 行语法（cordis-plugin-include 方言）：
 #   - 顶层数组 = patch 列表；insert 插根（无 id）或进 group（id 指向 group 行）；

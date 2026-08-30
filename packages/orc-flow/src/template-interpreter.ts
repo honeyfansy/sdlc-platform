@@ -186,6 +186,7 @@ function edgeSatisfied(dep: DependsOn, states: Readonly<Record<string, StageStat
       return { satisfied: false, reason: `上游 ${dep.nodeId} 被阻断（blocked）` };
     case 'in-progress':
     case 'pending':
+    case 'back-to-spec-pending':
       return { satisfied: false, reason: `上游 ${dep.nodeId} 未完成（${upstream.status}）` };
   }
 }
