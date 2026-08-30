@@ -95,7 +95,7 @@ packages/sidecar/
 ## 6. OpenHandsExecutor —— 主执行体（Agent Server REST 驱动）
 
 `app/openhands_executor.py`：经 Agent Server REST API 驱动 OpenHands agent 真实完成阶段任务。
-**完全基于 OpenHands 体系**（2026-08-30 定案），无平行"轻量文本生成"执行体——沙箱隔离、
+**完全基于 OpenHands 体系**，无平行"轻量文本生成"执行体——沙箱隔离、
 多步工具调用、事件流、hooks 门禁、动作级确认是 Level 2 的骨架，不做功能残缺的降级副本。
 
 ### 架构（方案 B：Agent Server REST）
