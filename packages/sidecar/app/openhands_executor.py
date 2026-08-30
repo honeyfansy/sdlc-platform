@@ -282,6 +282,11 @@ class OpenHandsExecutor(StageExecutor):
             rel = path.relative_to(workspace_dir)
             if rel.parts and rel.parts[0] == ".git":
                 continue
+            # 过滤编译缓存/隐藏文件/字节码（agent 跑测试产生的垃圾，非产物）
+            if any(part == "__pycache__" or part.startswith(".") for part in rel.parts):
+                continue
+            if path.suffix in (".pyc", ".pyo"):
+                continue
             content = path.read_bytes()
             digest = hashlib.sha256(content).hexdigest()
             is_code = stage_value in _CODE_STAGES

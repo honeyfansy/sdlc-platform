@@ -1,2 +1,5 @@
 # 部署环境变量：真实 .env 含密码/密钥，绝不提交；.env.example 是模板（可提交）。
 .env
+
+# OpenHands Agent Server 宿主 workspace（compose 挂载点，agent 运行时产物）
+openhands-workspace/
