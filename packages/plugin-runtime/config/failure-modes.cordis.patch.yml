@@ -1,0 +1,31 @@
+# failure-modes patch：在空 profile 根上 insert「失败模式库 + Runbook」seam 的
+# Provider + Consumer（对应 WBS 4.6「失败模式库 + 经验手册（Runbook）」）。
+#
+# 失败模式库 = 附录式经验沉淀：每次排查「为什么会失败」得到的结论（code /
+# reason / mitigation）不随聊天记录蒸发，而是沉淀为可寻址、可累计、可查询的
+# 失败模式（Runbook 语义：先查库，再动手）。Provider（memory-failure-modes）
+# 注册进 `ctx.failureModes` 并预置 2 条种子失败模式（OPENHANDS_STUCK → agent
+# 卡住检查 max_iterations/stuck_detection；GATE_L1_META → 产物缺 metaHeader
+# 补齐 based_on/contractVersion），Consumer（failure-modes-consumer）经 inject
+# 依赖就绪后演示：record 新失败（累加 seen）→ get 回读对策 → list 打印
+# （预置种子 + 新记录，按 seen 降序）。
+#
+# 供排查与 4.4 学习闭环（双周汇总 → 优化建议 → 人工批准 → 改规则）使用：
+# 双周汇总按 seen 排序取 top 失败模式，生成优化建议，人工批准后改规则门禁 /
+# 改 prompt / 改 Provider 配置。真实落地接 observability 的 failure 事件自动
+# record（失败发生时自动沉淀，不靠人工登记），存储从内存 Map 换成持久化
+# （JSON / SQLite / 指标库）——Definition / Consumer 零改动，只换 Provider
+# （见 src/seams/failure-modes/definition.ts 文件头「真实落地」段落）。
+#
+# patch 行语法（cordis-plugin-include 方言）：
+#   - 顶层数组 = patch 列表；insert 插根（无 id）或进 group（id 指向 group 行）；
+#   - 按 id 寻址整值替换 config（不合并）；disabled: true 停用；!!js expr 惰性求值。
+#
+# name 用相对路径（相对根配置文件 config/ 目录解析）：loader 经 file URL 直接
+# import .ts 源码，由 tsx 加载（见 src/boot.ts）。产物形态可换成 dist 下的 .js。
+- insert:
+    - id: failure-modes-provider
+      name: '../src/seams/failure-modes/provider.ts'
+
+    - id: failure-modes-consumer
+      name: '../src/seams/failure-modes/consumer.ts'

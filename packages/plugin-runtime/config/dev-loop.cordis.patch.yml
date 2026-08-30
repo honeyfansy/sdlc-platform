@@ -1,0 +1,28 @@
+# dev-loop patch：在空 profile 根上 insert「AI 小循环」seam 的 Provider + Consumer。
+#
+# WBS 4.4：开发阶段内部的 AI 自我驱动小循环 —— 阶段内部 Implement → 独立 Reviewer →
+# AI Test 三步闭环，失败回流重试（有次数上限），严重失败 Back to Spec（提请人工）。
+#
+# 语义要点（见 src/seams/dev-loop/ 各文件头注释）：
+#   - 失败回流：review / test 任一不通过 → 回到 implement 重新来，iterations + 1；
+#   - 次数上限：maxIterations 防 AI 死循环空转（与 orc-flow maxRollbacks 思想同源）；
+#   - 严重失败：达到上限仍未通过 → 按 backToSpecOn 判定（review-fail / test-fail →
+#     backToSpec=true，回 Spec 提请人工；never → 仅记录失败）；
+#   - 确定性可测：Provider 用构造参数 reviewPass / testPass（缺省 true）做判定，
+#     不用 Math.random（同一输入 → 同一输出）；
+#   - 真实落地：implement 接 execution seam 的 Provider，review 接 gate-l3 的 L3
+#     评估（evaluate 返回 score / risk / flagged）做独立 Reviewer 判定，test 接
+#     测试执行体 / orc-flow 测试阶段（见 provider.ts 末尾「真实落地路径」）。
+#
+# patch 行语法（cordis-plugin-include 方言）：
+#   - 顶层数组 = patch 列表；insert 插根（无 id）或进 group（id 指向 group 行）；
+#   - 按 id 寻址整值替换 config（不合并）；disabled: true 停用；!!js expr 惰性求值。
+#
+# name 用相对路径（相对根配置文件 config/ 目录解析）：loader 经 file URL 直接
+# import .ts 源码，由 tsx 加载（见 src/boot.ts）。产物形态可换成 dist 下的 .js。
+- insert:
+    - id: dev-loop-provider
+      name: '../src/seams/dev-loop/provider.ts'
+
+    - id: dev-loop-consumer
+      name: '../src/seams/dev-loop/consumer.ts'

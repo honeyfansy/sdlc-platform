@@ -1,0 +1,23 @@
+# access-profile patch：在空 profile 根上 insert「阶段接入深度四态」seam 的 Provider + Consumer。
+#
+# 阶段四态 = 接入深度刻度（跳过 / 人工 / AI辅助 / AI主导），对应 WBS 4.2 阶段四态 +
+# 档位阶梯 D0-D3：每个阶段一格标注接入深度，写入 `ctx.accessProfile`，编排层按配置
+# 裁剪运行范围 —— skip 阶段不跑（裁剪出运行范围）、manual 阶段人工（AI 不介入，
+# 人工缝合点）、ai-assisted / ai-driven 阶段 AI 介入（辅助人类决策 / 全权主导 + 人类验证）。
+#
+# 真实落地接 contracts 的 stage-node.mode（@dlc/contracts：StageNode.mode /
+# StageState.mode，现仅 'ai' | 'manual' | 'skip' 三态，需扩为四态
+# 'ai' → 'ai-assisted' | 'ai-driven'）；在此之前本 seam 以运行时数据先跑通四态闭环。
+#
+# patch 行语法（cordis-plugin-include 方言）：
+#   - 顶层数组 = patch 列表；insert 插根（无 id）或进 group（id 指向 group 行）；
+#   - 按 id 寻址整值替换 config（不合并）；disabled: true 停用；!!js expr 惰性求值。
+#
+# name 用相对路径（相对根配置文件 config/ 目录解析）：loader 经 file URL 直接
+# import .ts 源码，由 tsx 加载（见 src/boot.ts）。产物形态可换成 dist 下的 .js。
+- insert:
+    - id: access-profile-provider
+      name: '../src/seams/access-profile/provider.ts'
+
+    - id: access-profile-consumer
+      name: '../src/seams/access-profile/consumer.ts'
