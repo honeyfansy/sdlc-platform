@@ -5,6 +5,7 @@
  * 组合根（@dlc/api）注入真实实现。纯 TS，不跨语言边界。
  */
 import type {
+  ApprovalLog,
   Requirement,
   StageAssignment,
   Team,
@@ -13,7 +14,14 @@ import type {
 } from './types.js';
 
 // 下游（inmemory/postgres/api）需要这些数据模型类型，从本模块 re-export 统一入口。
-export type { Requirement, StageAssignment, Team, TeamMember, User } from './types.js';
+export type {
+  ApprovalLog,
+  Requirement,
+  StageAssignment,
+  Team,
+  TeamMember,
+  User,
+} from './types.js';
 
 // ===========================================================================
 // 用户
@@ -75,6 +83,15 @@ export interface StageAssignmentRepository {
 }
 
 // ===========================================================================
+// 审批记录（每阶段每个审批人一次裁决，全票通过才放行）
+// ===========================================================================
+
+export interface ApprovalRepository {
+  save(log: ApprovalLog): Promise<void>;
+  listByRequirement(requirementId: string): Promise<ApprovalLog[]>;
+}
+
+// ===========================================================================
 // 聚合（组合根一次注入）
 // ===========================================================================
 
@@ -84,4 +101,5 @@ export interface OrgRepository {
   members: TeamMemberRepository;
   requirements: RequirementRepository;
   stageAssignments: StageAssignmentRepository;
+  approvals: ApprovalRepository;
 }

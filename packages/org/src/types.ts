@@ -89,3 +89,17 @@ export interface StageAssignment {
   createdAt?: string;
   updatedAt?: string;
 }
+
+/** 审批决策（对应 flowEngine submitDecision 的 approve/reject/request-changes） */
+export type ApprovalDecision = 'approve' | 'reject' | 'request-changes';
+
+/** 单个审批人的一次裁决（每人每阶段唯一，全票通过才放行） */
+export interface ApprovalLog {
+  id: string;
+  requirementId: string;
+  stageId: string;
+  approverId: string;
+  decision: ApprovalDecision;
+  comment?: string;
+  createdAt?: string;
+}

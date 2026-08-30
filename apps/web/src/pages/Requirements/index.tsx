@@ -3,6 +3,7 @@ import {
   App,
   Button,
   Card,
+  Drawer,
   Form,
   Input,
   Modal,
@@ -17,11 +18,14 @@ import { history } from '@umijs/max';
 import type { ColumnsType } from 'antd/es/table';
 import {
   createRequirement,
+  getApprovals,
   getRequirements,
   getTeamMembers,
   getTeams,
   startRequirement,
+  submitApproval,
   type Requirement,
+  type StageApprovalStatus,
   type StageAssignmentInput,
   type Team,
   type TeamMember,
@@ -54,6 +58,9 @@ export default function Requirements() {
   const [saving, setSaving] = useState(false);
   const [form] = Form.useForm();
   const [stageAssignments, setStageAssignments] = useState<StageAssignmentInput[]>(emptyStages());
+  const [approvalReq, setApprovalReq] = useState<Requirement>();
+  const [approvals, setApprovals] = useState<StageApprovalStatus[]>([]);
+  const [approvalComment, setApprovalComment] = useState('');
 
   useEffect(() => {
     getTeams()
@@ -138,6 +145,39 @@ export default function Requirements() {
     }
   };
 
+  const openApprovals = async (req: Requirement) => {
+    setApprovalReq(req);
+    setApprovalComment('');
+    try {
+      setApprovals(await getApprovals(req.id));
+    } catch {
+      setApprovals([]);
+    }
+  };
+
+  const handleApprove = async (stageId: string, decision: 'approve' | 'request-changes') => {
+    if (!approvalReq || !currentUser) return;
+    try {
+      const result = await submitApproval(approvalReq.id, stageId, {
+        approverId: currentUser.id,
+        decision,
+        comment: approvalComment || undefined,
+      });
+      if (decision === 'approve' && result.allApproved) {
+        message.success('全票通过，已放行到下一阶段');
+      } else if (decision === 'approve') {
+        message.info(`已记录通过，还差 ${result.pending?.length ?? 0} 人`);
+      } else {
+        message.warning('已打回，阶段重新执行');
+      }
+      setApprovals(await getApprovals(approvalReq.id));
+      setApprovalComment('');
+      void loadRequirements(teamId);
+    } catch (err) {
+      message.error(err instanceof Error ? err.message : String(err));
+    }
+  };
+
   const columns: ColumnsType<Requirement> = [
     { title: '标题', dataIndex: 'title', ellipsis: true },
     {
@@ -165,7 +205,7 @@ export default function Requirements() {
     {
       title: '操作',
       key: 'action',
-      width: 150,
+      width: 200,
       render: (_, req) => (
         <Space size={4}>
           <Button size="small" type="primary" onClick={() => void handleStart(req)}>
@@ -177,6 +217,11 @@ export default function Requirements() {
           >
             看板
           </Button>
+          {req.lifecycle === 'active' && req.currentStage && (
+            <Button size="small" onClick={() => void openApprovals(req)}>
+              审批
+            </Button>
+          )}
         </Space>
       ),
     },
@@ -307,6 +352,79 @@ export default function Requirements() {
           pagination={false}
         />
       </Modal>
+
+      <Drawer
+        title={approvalReq ? `审批 — ${approvalReq.title}` : '审批'}
+        open={!!approvalReq}
+        onClose={() => setApprovalReq(undefined)}
+        width={560}
+      >
+        {approvalReq && (
+          <Space direction="vertical" size="middle" style={{ display: 'flex' }}>
+            <Typography.Text type="secondary">
+              当前阶段：{approvalReq.currentStage ? stageLabel(approvalReq.currentStage) : '未启动'}
+            </Typography.Text>
+            {approvals.map((a) => {
+              const isCurrent = a.stageId === approvalReq.currentStage;
+              const canAct =
+                isCurrent && currentUser !== null && a.approvers.includes(currentUser.id);
+              const nameOf = (id: string) =>
+                members.find((m) => m.userId === id)?.user?.name ?? id;
+              return (
+                <Card key={a.stageId} size="small" title={stageLabel(a.stageId)}>
+                  <Space direction="vertical" size={4} style={{ display: 'flex' }}>
+                    <Typography.Text>
+                      确认人：{a.approvers.map(nameOf).join('、')}
+                    </Typography.Text>
+                    <Space wrap size={[4, 4]}>
+                      {a.approvers.map((id) => (
+                        <Tag
+                          key={id}
+                          color={
+                            a.approved.includes(id)
+                              ? 'success'
+                              : a.rejected.some((r) => r.approverId === id)
+                                ? 'error'
+                                : 'default'
+                          }
+                        >
+                          {nameOf(id)}：
+                          {a.approved.includes(id)
+                            ? '已通过'
+                            : a.rejected.find((r) => r.approverId === id)?.decision === 'reject'
+                              ? '已打回'
+                              : a.rejected.find((r) => r.approverId === id)?.decision ===
+                                  'request-changes'
+                                ? '要求修改'
+                                : '待审批'}
+                        </Tag>
+                      ))}
+                    </Space>
+                    {canAct && (
+                      <>
+                        <Input.TextArea
+                          rows={2}
+                          placeholder="审批意见（可选）"
+                          value={approvalComment}
+                          onChange={(e) => setApprovalComment(e.target.value)}
+                        />
+                        <Space>
+                          <Button type="primary" onClick={() => void handleApprove(a.stageId, 'approve')}>
+                            通过
+                          </Button>
+                          <Button danger onClick={() => void handleApprove(a.stageId, 'request-changes')}>
+                            打回
+                          </Button>
+                        </Space>
+                      </>
+                    )}
+                  </Space>
+                </Card>
+              );
+            })}
+          </Space>
+        )}
+      </Drawer>
     </Card>
   );
 }

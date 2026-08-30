@@ -8,6 +8,7 @@
 import { readFileSync } from 'node:fs';
 import pg from 'pg';
 import type {
+  ApprovalRepository,
   OrgRepository,
   RequirementListFilter,
   RequirementRepository,
@@ -17,6 +18,7 @@ import type {
   UserRepository,
 } from './org-repository.js';
 import type {
+  ApprovalLog,
   Requirement,
   StageAssignment,
   Team,
@@ -460,6 +462,66 @@ class PostgresStageAssignmentRepository implements StageAssignmentRepository {
 }
 
 // ===========================================================================
+// ApprovalLog
+// ===========================================================================
+
+interface ApprovalLogRow {
+  id: string;
+  requirement_id: string;
+  stage_id: string;
+  approver_id: string;
+  decision: ApprovalLog['decision'];
+  comment: string | null;
+  created_at: Date | null;
+}
+
+function rowToApprovalLog(row: ApprovalLogRow): ApprovalLog {
+  return {
+    id: row.id,
+    requirementId: row.requirement_id,
+    stageId: row.stage_id,
+    approverId: row.approver_id,
+    decision: row.decision,
+    ...(row.comment != null ? { comment: row.comment } : {}),
+    ...(iso(row.created_at) !== undefined ? { createdAt: iso(row.created_at) } : {}),
+  };
+}
+
+class PostgresApprovalRepository implements ApprovalRepository {
+  constructor(private readonly pool: pg.Pool) {}
+
+  async save(log: ApprovalLog): Promise<void> {
+    await this.pool.query(
+      `INSERT INTO approval_log
+         (id, requirement_id, stage_id, approver_id, decision, comment, created_at)
+       VALUES ($1,$2,$3,$4,$5,$6,$7)
+       ON CONFLICT (requirement_id, stage_id, approver_id) DO UPDATE SET
+         decision   = EXCLUDED.decision,
+         comment    = EXCLUDED.comment,
+         created_at = EXCLUDED.created_at`,
+      [
+        log.id,
+        log.requirementId,
+        log.stageId,
+        log.approverId,
+        log.decision,
+        log.comment ?? null,
+        log.createdAt ?? null,
+      ],
+    );
+  }
+
+  async listByRequirement(requirementId: string): Promise<ApprovalLog[]> {
+    const { rows } = await this.pool.query<ApprovalLogRow>(
+      `SELECT id, requirement_id, stage_id, approver_id, decision, comment, created_at
+       FROM approval_log WHERE requirement_id = $1`,
+      [requirementId],
+    );
+    return rows.map(rowToApprovalLog);
+  }
+}
+
+// ===========================================================================
 // 聚合工厂
 // ===========================================================================
 
@@ -469,6 +531,7 @@ export class PostgresOrgRepository implements OrgRepository {
   readonly members: TeamMemberRepository;
   readonly requirements: RequirementRepository;
   readonly stageAssignments: StageAssignmentRepository;
+  readonly approvals: ApprovalRepository;
 
   private readonly pool: pg.Pool;
   private readonly ownsPool: boolean;
@@ -491,6 +554,7 @@ export class PostgresOrgRepository implements OrgRepository {
     this.members = new PostgresTeamMemberRepository(this.pool);
     this.requirements = new PostgresRequirementRepository(this.pool);
     this.stageAssignments = new PostgresStageAssignmentRepository(this.pool);
+    this.approvals = new PostgresApprovalRepository(this.pool);
   }
 
   /** 幂等建表入口（组合根启动时调用）。 */

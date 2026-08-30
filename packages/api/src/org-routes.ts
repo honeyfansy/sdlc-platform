@@ -5,7 +5,7 @@
  * 用户表已预留钉钉字段（dingtalkUnionId/UserId），后续切钉钉登录只改认证路由、不动数据模型。
  */
 import type { FastifyInstance } from 'fastify';
-import type { OrgRepository, Requirement, StageAssignment, Team } from '@dlc/org';
+import type { ApprovalLog, OrgRepository, Requirement, StageAssignment, Team } from '@dlc/org';
 import type { FlowEngineImpl } from '@dlc/orc-flow';
 
 /** 组织域资源不存在（应用层 404，经 app.ts 统一错误映射）。 */
@@ -279,4 +279,105 @@ export function registerOrgRoutes(app: FastifyInstance, deps: OrgRoutesDeps): vo
     await org.requirements.save(req);
     return result;
   });
+
+  // =========================================================================
+  // 审批（人确认放行：全票通过才流转，任一人打回即打回）
+  // =========================================================================
+
+  app.get<{ Params: { id: string } }>('/api/v1/requirements/:id/approvals', async (request) => {
+    const req = await org.requirements.get(request.params.id);
+    if (req === undefined) throw new OrgNotFoundError(`需求不存在: ${request.params.id}`);
+    const assignments = await org.stageAssignments.listByRequirement(req.id);
+    const logs = await org.approvals.listByRequirement(req.id);
+    return assignments.map((a) => {
+      const approvers = a.approverIds.length > 0 ? a.approverIds : a.ownerIds;
+      const stageLogs = logs.filter((l) => l.stageId === a.stageId);
+      const approved = stageLogs.filter((l) => l.decision === 'approve').map((l) => l.approverId);
+      const rejected = stageLogs
+        .filter((l) => l.decision !== 'approve')
+        .map((l) => ({ approverId: l.approverId, decision: l.decision, comment: l.comment }));
+      return {
+        stageId: a.stageId,
+        approvers,
+        approved,
+        rejected,
+        allApproved: approvers.length > 0 && approved.length === approvers.length,
+      };
+    });
+  });
+
+  app.post<{ Params: { id: string; stageId: string } }>(
+    '/api/v1/requirements/:id/stages/:stageId/approvals',
+    async (request) => {
+      const req = await org.requirements.get(request.params.id);
+      if (req === undefined) throw new OrgNotFoundError(`需求不存在: ${request.params.id}`);
+      const stageId = request.params.stageId;
+      const assignment = (await org.stageAssignments.listByRequirement(req.id)).find(
+        (a) => a.stageId === stageId,
+      );
+      // 确认人集合：填了审批人用审批人，否则由阶段负责人全票确认
+      const approvers = assignment
+        ? assignment.approverIds.length > 0
+          ? assignment.approverIds
+          : assignment.ownerIds
+        : [];
+      if (approvers.length === 0) {
+        throw Object.assign(new Error(`阶段 ${stageId} 未设置负责人/审批人`), { statusCode: 400 });
+      }
+
+      const body = (request.body ?? {}) as {
+        approverId?: string;
+        decision?: ApprovalLog['decision'];
+        comment?: string;
+      };
+      const approverId = requireString(body.approverId, 'approverId');
+      const decision: ApprovalLog['decision'] =
+        body.decision === 'reject' || body.decision === 'request-changes'
+          ? body.decision
+          : 'approve';
+      if (!approvers.includes(approverId)) {
+        throw Object.assign(new Error('你不是该阶段的确认人'), { statusCode: 403 });
+      }
+
+      // 记录裁决（每人每阶段唯一，UPSERT 覆盖）
+      const log: ApprovalLog = {
+        id: uuid(),
+        requirementId: req.id,
+        stageId,
+        approverId,
+        decision,
+        ...(body.comment?.trim() ? { comment: body.comment.trim() } : {}),
+        createdAt: now(),
+      };
+      await org.approvals.save(log);
+
+      // 打回：立即流转（request-changes 重做 / reject 终止）
+      if (decision !== 'approve') {
+        await flowEngine.submitDecision({
+          requestId: uuid(),
+          projectId: req.projectId,
+          stageId,
+          decision: { decision, reviewer: approverId, comment: body.comment?.trim(), timestamp: now() },
+        });
+        return { stageId, decision, advanced: true };
+      }
+
+      // 通过：判断是否全票，全票才放行
+      const logs = await org.approvals.listByRequirement(req.id);
+      const approvedIds = new Set(
+        logs.filter((l) => l.stageId === stageId && l.decision === 'approve').map((l) => l.approverId),
+      );
+      const pending = approvers.filter((id) => !approvedIds.has(id));
+      if (pending.length === 0) {
+        await flowEngine.submitDecision({
+          requestId: uuid(),
+          projectId: req.projectId,
+          stageId,
+          decision: { decision: 'approve', reviewer: approverId, comment: body.comment?.trim(), timestamp: now() },
+        });
+        return { stageId, decision: 'approve', allApproved: true, advanced: true };
+      }
+      return { stageId, decision: 'approve', allApproved: false, pending };
+    },
+  );
 }

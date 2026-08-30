@@ -3,6 +3,8 @@
  * 与 PostgresOrgRepository 实现同一 OrgRepository 接口（签名零改动）。
  */
 import type {
+  ApprovalLog,
+  ApprovalRepository,
   Requirement,
   RequirementListFilter,
   RequirementRepository,
@@ -132,6 +134,20 @@ class InMemoryStageAssignmentRepository implements StageAssignmentRepository {
   }
 }
 
+class InMemoryApprovalRepository implements ApprovalRepository {
+  private readonly store = new Map<string, ApprovalLog>();
+
+  async save(log: ApprovalLog): Promise<void> {
+    this.store.set(log.id, { ...log });
+  }
+
+  async listByRequirement(requirementId: string): Promise<ApprovalLog[]> {
+    return [...this.store.values()]
+      .filter((l) => l.requirementId === requirementId)
+      .map((l) => ({ ...l }));
+  }
+}
+
 /** 组装一个全内存 OrgRepository（默认 / 测试用）。 */
 export function createInMemoryOrgRepository(): OrgRepository {
   return {
@@ -140,5 +156,6 @@ export function createInMemoryOrgRepository(): OrgRepository {
     members: new InMemoryTeamMemberRepository(),
     requirements: new InMemoryRequirementRepository(),
     stageAssignments: new InMemoryStageAssignmentRepository(),
+    approvals: new InMemoryApprovalRepository(),
   };
 }

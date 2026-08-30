@@ -148,3 +148,42 @@ export function startRequirement(id: string): Promise<{ workflowId: string; alre
     { method: 'POST' },
   );
 }
+
+// ===========================================================================
+// 审批
+// ===========================================================================
+
+export type ApprovalDecision = 'approve' | 'reject' | 'request-changes';
+
+export interface StageApprovalStatus {
+  stageId: string;
+  approvers: string[];
+  approved: string[];
+  rejected: { approverId: string; decision: ApprovalDecision; comment?: string }[];
+  allApproved: boolean;
+}
+
+export interface ApprovalResult {
+  stageId: string;
+  decision: ApprovalDecision;
+  allApproved?: boolean;
+  advanced?: boolean;
+  pending?: string[];
+}
+
+export function getApprovals(id: string): Promise<StageApprovalStatus[]> {
+  return dlcRequest<StageApprovalStatus[]>(`/api/v1/requirements/${encodeURIComponent(id)}/approvals`, {
+    method: 'GET',
+  });
+}
+
+export function submitApproval(
+  id: string,
+  stageId: string,
+  input: { approverId: string; decision: ApprovalDecision; comment?: string },
+): Promise<ApprovalResult> {
+  return dlcRequest<ApprovalResult>(
+    `/api/v1/requirements/${encodeURIComponent(id)}/stages/${encodeURIComponent(stageId)}/approvals`,
+    { method: 'POST', data: input },
+  );
+}

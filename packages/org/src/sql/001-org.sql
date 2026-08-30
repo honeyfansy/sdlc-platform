@@ -78,3 +78,17 @@ CREATE TABLE IF NOT EXISTS requirement_stage_assignment (
   PRIMARY KEY (id),
   UNIQUE (requirement_id, stage_id)
 );
+
+-- 审批记录：每阶段每个审批人一次裁决（UNIQUE(requirement_id,stage_id,approver_id)）。
+-- 全票 approve 才由编排层放行到下一阶段；任一 reject/request-changes 即打回。
+CREATE TABLE IF NOT EXISTS approval_log (
+  id             text        NOT NULL,
+  requirement_id text        NOT NULL,
+  stage_id       text        NOT NULL,
+  approver_id    text        NOT NULL,
+  decision       text        NOT NULL,
+  comment        text,
+  created_at     timestamptz,
+  PRIMARY KEY (id),
+  UNIQUE (requirement_id, stage_id, approver_id)
+);
