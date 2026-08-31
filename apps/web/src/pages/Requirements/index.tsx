@@ -225,9 +225,11 @@ export default function Requirements() {
       width: 260,
       render: (_, req) => (
         <Space size={4}>
-          <Button size="small" type="primary" onClick={() => void handleStart(req)}>
-            启动
-          </Button>
+          {req.lifecycle === 'draft' && (
+            <Button size="small" type="primary" onClick={() => void handleStart(req)}>
+              启动
+            </Button>
+          )}
           <Button
             size="small"
             onClick={() => history.push(`/dashboard?projectId=${encodeURIComponent(req.projectId)}`)}
