@@ -27,7 +27,7 @@ export default defineConfig({
       redirect: '/requirements',
     },
     {
-      name: '需求列表',
+      name: '需求',
       path: '/requirements',
       component: './Requirements',
     },
@@ -70,16 +70,6 @@ export default defineConfig({
       name: '高危审批单',
       path: '/approval-tickets',
       component: './ApprovalTickets',
-    },
-    {
-      name: '阶段文档',
-      path: '/stage-documents',
-      component: './StageDocuments',
-    },
-    {
-      name: '校验历史',
-      path: '/validation-history',
-      component: './ValidationHistory',
     },
     {
       name: '观测/日志',

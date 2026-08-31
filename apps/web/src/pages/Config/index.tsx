@@ -475,9 +475,13 @@ function FlowTemplateManager() {
     }
   };
 
-  const nodeIdOptions = (watchedNodes as FlowNodeFormValue[])
-    .map((n) => n?.stageId?.trim())
-    .filter((id): id is string => Boolean(id));
+  /** 可依赖的节点 stageId 列表：仅取已填的非空 stageId（去重），顺序 = 节点列表顺序；
+   *  具体某行的可选项由渲染处按行号截取（slice(0, name)），只允许依赖排在当前节点之前的节点。 */
+  const nodeIdOptions = [...new Set(
+    (watchedNodes as FlowNodeFormValue[])
+      .map((n) => n?.stageId?.trim())
+      .filter((id): id is string => Boolean(id)),
+  )];
 
   const columns: ColumnsType<FlowTemplate> = [
     { title: '模板 id', dataIndex: 'id', width: 180 },
@@ -643,7 +647,11 @@ function FlowTemplateManager() {
                         rules={[{ required: true, message: 'stageId 必填' }]}
                         style={{ marginBottom: 8 }}
                       >
-                        <Input placeholder="节点 stageId，如 dev" style={{ width: 140 }} />
+                        <Select
+                          style={{ width: 140 }}
+                          placeholder="选择阶段"
+                          options={STAGE_IDS.map((id) => ({ label: stageLabel(id), value: id }))}
+                        />
                       </Form.Item>
                       <Form.Item
                         {...restField}
@@ -688,7 +696,7 @@ function FlowTemplateManager() {
                           mode="multiple"
                           style={{ width: 200 }}
                           placeholder="依赖（waitFor=all）"
-                          options={nodeIdOptions.map((id) => ({ label: id, value: id }))}
+                          options={nodeIdOptions.slice(0, name).map((id) => ({ label: stageLabel(id), value: id }))}
                         />
                       </Form.Item>
                       <Button size="small" danger onClick={() => remove(name)}>

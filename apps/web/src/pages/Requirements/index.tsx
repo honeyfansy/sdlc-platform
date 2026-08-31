@@ -11,6 +11,7 @@ import {
   Space,
   Switch,
   Table,
+  Tabs,
   Tag,
   TreeSelect,
   Typography,
@@ -35,6 +36,8 @@ import {
 } from '@/services/org';
 import { loadCurrentUser } from '@/utils/auth';
 import { STAGE_IDS, stageLabel } from '@/utils/stages';
+import StageDocuments from '@/pages/StageDocuments';
+import ValidationHistory from '@/pages/ValidationHistory';
 
 const LIFECYCLE_META: Record<string, { label: string; color: string }> = {
   draft: { label: '新建', color: 'default' },
@@ -85,6 +88,8 @@ export default function Requirements() {
   const [approvalReq, setApprovalReq] = useState<Requirement>();
   const [approvals, setApprovals] = useState<StageApprovalStatus[]>([]);
   const [approvalComment, setApprovalComment] = useState('');
+  /** 需求详情抽屉：当前打开详情的需求（undefined = 关闭）。 */
+  const [detailReq, setDetailReq] = useState<Requirement>();
 
   useEffect(() => {
     getTeams()
@@ -271,7 +276,7 @@ export default function Requirements() {
     {
       title: '操作',
       key: 'action',
-      width: 200,
+      width: 260,
       render: (_, req) => (
         <Space size={4}>
           <Button size="small" type="primary" onClick={() => void handleStart(req)}>
@@ -282,6 +287,9 @@ export default function Requirements() {
             onClick={() => history.push(`/dashboard?projectId=${encodeURIComponent(req.projectId)}`)}
           >
             看板
+          </Button>
+          <Button size="small" onClick={() => setDetailReq(req)}>
+            详情
           </Button>
           {req.lifecycle === 'active' && req.currentStage && (
             <Button size="small" onClick={() => void openApprovals(req)}>
@@ -345,7 +353,7 @@ export default function Requirements() {
 
   return (
     <Card
-      title="需求列表"
+      title="需求"
       extra={
         <Space>
           <Select
@@ -506,6 +514,31 @@ export default function Requirements() {
               );
             })}
           </Space>
+        )}
+      </Drawer>
+
+      <Drawer
+        title={detailReq?.title ?? '需求详情'}
+        open={!!detailReq}
+        onClose={() => setDetailReq(undefined)}
+        width={1080}
+        destroyOnClose
+      >
+        {detailReq && (
+          <Tabs
+            items={[
+              {
+                key: 'stage-docs',
+                label: '阶段文档',
+                children: <StageDocuments requirementId={detailReq.id} />,
+              },
+              {
+                key: 'validation',
+                label: '校验历史',
+                children: <ValidationHistory projectId={detailReq.projectId} />,
+              },
+            ]}
+          />
         )}
       </Drawer>
     </Card>

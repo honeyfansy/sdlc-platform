@@ -9,7 +9,7 @@ import {
   uploadStageDocument,
   type StageDocument,
 } from '@/services/stage-document';
-import { getRequirements, type Requirement } from '@/services/org';
+import { getRequirements, getUsers, type Requirement, type User } from '@/services/org';
 import { generateRequestId } from '@/services/decision';
 import { getPipeline, transitionStage } from '@/services/pipeline';
 import type { StageStatus } from '@/services/typings';
@@ -28,13 +28,24 @@ const CONTENT_TYPE_META: Record<StageDocument['contentType'], { label: string; c
  * 选需求 + 阶段 → 粘贴文本或上传文件（二选一）→ 展示当前文档 + 历史；
  * 「流转」按钮把 manual 阶段手动推进（POST /stages/:stageId/transition，
  * requestId 前端生成 32 位 hex，projectId 取需求的 projectId），成功后刷新 pipeline 并回显阶段状态。
+ *
+ * 两种模式：
+ * - 独立页（不传 requirementId）：顶部「选择需求」下拉，可自由切换需求；
+ * - 嵌入（传 requirementId）：锁定该需求，隐藏「选择需求」下拉（只读显示需求标题），
+ *   仍会拉需求列表以显示标题 / 取 projectId（流转需要）。
  */
-export default function StageDocuments() {
+interface StageDocumentsProps {
+  /** 嵌入模式：指定需求 id 后隐藏「选择需求」下拉，锁定该需求（自身不再拉全量需求列表） */
+  requirementId?: string;
+}
+
+export default function StageDocuments({ requirementId: lockedRequirementId }: StageDocumentsProps) {
   const { message } = App.useApp();
   const currentUser = useMemo(() => loadCurrentUser(), []);
 
   const [requirements, setRequirements] = useState<Requirement[]>([]);
-  const [requirementId, setRequirementId] = useState<string>();
+  const [users, setUsers] = useState<User[]>([]);
+  const [requirementId, setRequirementId] = useState<string | undefined>(lockedRequirementId);
   const [stageId, setStageId] = useState<string>();
 
   const [latest, setLatest] = useState<StageDocument>();
@@ -70,6 +81,23 @@ export default function StageDocuments() {
   useEffect(() => {
     void loadRequirements();
   }, [loadRequirements]);
+
+  // 嵌入模式：外部锁定需求变化时同步；独立页模式不干预用户选择
+  useEffect(() => {
+    if (lockedRequirementId !== undefined) setRequirementId(lockedRequirementId);
+  }, [lockedRequirementId]);
+
+  // 用户 id → 用户名（上传人显示；加载失败回退显示裸 id）
+  useEffect(() => {
+    getUsers()
+      .then(setUsers)
+      .catch(() => setUsers([]));
+  }, []);
+
+  const userNameOf = useCallback(
+    (id: string) => users.find((u) => u.id === id)?.name ?? id,
+    [users],
+  );
 
   // 选中需求变化时，阶段缺省跟随其 currentStage
   useEffect(() => {
@@ -206,7 +234,7 @@ export default function StageDocuments() {
         return <Tag color={meta.color}>{meta.label}</Tag>;
       },
     },
-    { title: '上传人', dataIndex: 'uploadedBy', width: 120 },
+    { title: '上传人', dataIndex: 'uploadedBy', width: 120, render: (v: string) => userNameOf(v) },
     { title: '上传时间', dataIndex: 'uploadedAt', width: 190 },
     {
       title: '操作',
@@ -220,20 +248,31 @@ export default function StageDocuments() {
     },
   ];
 
+  /** 当前选中需求标题（id → title 转码，兜底显示裸 id）。 */
+  const currentReqTitle = requirementId
+    ? requirements.find((r) => r.id === requirementId)?.title ?? requirementId
+    : undefined;
+
   return (
     <Space direction="vertical" size="large" style={{ display: 'flex' }}>
       <Card title="阶段文档（上传/粘贴，文档驱动 SDLC）">
         <Space size="large" wrap style={{ marginBottom: 16 }}>
-          <Select
-            style={{ width: 260 }}
-            placeholder="选择需求"
-            options={requirements.map((r) => ({ label: r.title, value: r.id }))}
-            value={requirementId}
-            onChange={(v) => {
-              setRequirementId(v);
-              setLastTransition(undefined);
-            }}
-          />
+          {lockedRequirementId === undefined ? (
+            <Select
+              style={{ width: 260 }}
+              placeholder="选择需求"
+              options={requirements.map((r) => ({ label: r.title, value: r.id }))}
+              value={requirementId}
+              onChange={(v) => {
+                setRequirementId(v);
+                setLastTransition(undefined);
+              }}
+            />
+          ) : (
+            <Typography.Text strong>
+              {currentReqTitle}
+            </Typography.Text>
+          )}
           <Select
             style={{ width: 180 }}
             placeholder="选择阶段"
@@ -317,7 +356,7 @@ export default function StageDocuments() {
       </Card>
 
       <Card
-        title={`当前阶段文档（${requirementId && stageId ? `${requirementId} / ${stageLabel(stageId)}` : '未选择'}）`}
+        title={`当前阶段文档（${requirementId && stageId ? `${currentReqTitle} / ${stageLabel(stageId)}` : '未选择'}）`}
         extra={<Button onClick={() => requirementId && stageId && void loadDocs(requirementId, stageId)}>刷新</Button>}
       >
         {latest ? (
@@ -330,7 +369,7 @@ export default function StageDocuments() {
               </Tag>
             </Space>
             <Typography.Text type="secondary">
-              上传人：{latest.uploadedBy} ｜ 时间：{latest.uploadedAt}
+              上传人：{userNameOf(latest.uploadedBy)} ｜ 时间：{latest.uploadedAt}
             </Typography.Text>
             <Typography.Paragraph style={{ marginTop: 8 }}>
               <pre style={{ whiteSpace: 'pre-wrap', margin: 0, fontFamily: 'inherit' }}>
@@ -367,7 +406,7 @@ export default function StageDocuments() {
         {preview && (
           <Space direction="vertical" size={4} style={{ display: 'flex' }}>
             <Typography.Text type="secondary">
-              来源：{CONTENT_TYPE_META[preview.contentType]?.label} ｜ 上传人：{preview.uploadedBy} ｜{' '}
+              来源：{CONTENT_TYPE_META[preview.contentType]?.label} ｜ 上传人：{userNameOf(preview.uploadedBy)} ｜{' '}
               {preview.uploadedAt}
             </Typography.Text>
             <pre style={{ whiteSpace: 'pre-wrap', margin: 0, fontFamily: 'inherit' }}>

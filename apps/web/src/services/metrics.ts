@@ -56,6 +56,15 @@ export interface FailureModeAggregate {
   reason?: string;
 }
 
+/** 失败模式 code → 中文文案（BHS 五类扣分/门禁规则代码；未知 code 前端原样展示）。 */
+export const FAILURE_MODE_LABELS: Record<string, string> = {
+  planAdherence: '语义回退',
+  toolRepetition: '实现回退',
+  toolHallucination: '幻觉回退',
+  stepEfficiency: '冗余步数',
+  tokenAnomaly: 'Token 异常',
+};
+
 /** 诊断摘要（观测诊断计数投影）。 */
 export interface MetricsDiagnostics {
   totalEvents: number;

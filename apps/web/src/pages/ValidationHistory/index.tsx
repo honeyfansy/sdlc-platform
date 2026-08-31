@@ -1,7 +1,7 @@
 import { useCallback, useEffect, useMemo, useState } from 'react';
 import { Alert, App, Button, Card, Empty, Select, Space, Table, Tag, Typography } from 'antd';
 import type { ColumnsType } from 'antd/es/table';
-import { getRequirements, type Requirement } from '@/services/org';
+import { getRequirements, getUsers, type Requirement, type User } from '@/services/org';
 import {
   exportValidationHistory,
   listValidationHistory,
@@ -31,11 +31,21 @@ function diffViolations(a: ValidationRecord, b: ValidationRecord) {
 /**
  * 缺口⑤ 校验历史：选需求（项目）看所有阶段的校验记录（outcome / violations / 时间），
  * 两条记录 diff 比对（violations 差异），导出 JSON / CSV 下载。
+ *
+ * 两种模式：
+ * - 独立页（不传 projectId）：顶部「选择需求（项目）」下拉，可自由切换需求；
+ * - 嵌入（传 projectId）：锁定该需求，隐藏「选择需求（项目）」下拉（只读显示需求标题）。
  */
-export default function ValidationHistory() {
+interface ValidationHistoryProps {
+  /** 嵌入模式：指定 projectId 后隐藏「选择需求」下拉，锁定该需求 */
+  projectId?: string;
+}
+
+export default function ValidationHistory({ projectId: lockedProjectId }: ValidationHistoryProps) {
   const { message } = App.useApp();
   const [requirements, setRequirements] = useState<Requirement[]>([]);
-  const [projectId, setProjectId] = useState<string>();
+  const [users, setUsers] = useState<User[]>([]);
+  const [projectId, setProjectId] = useState<string | undefined>(lockedProjectId);
   const [stageId, setStageId] = useState<string>();
   const [records, setRecords] = useState<ValidationRecord[]>([]);
   const [loading, setLoading] = useState(false);
@@ -56,6 +66,23 @@ export default function ValidationHistory() {
       .then((list) => setRequirements(list))
       .catch((err) => message.error(err instanceof Error ? err.message : String(err)));
   }, [message]);
+
+  // 嵌入模式：外部锁定 projectId 变化时同步；独立页模式不干预用户选择
+  useEffect(() => {
+    if (lockedProjectId !== undefined) setProjectId(lockedProjectId);
+  }, [lockedProjectId]);
+
+  // 用户 id → 用户名（裁决者显示；system / human 等非用户 id 回退原样显示）
+  useEffect(() => {
+    getUsers()
+      .then(setUsers)
+      .catch(() => setUsers([]));
+  }, []);
+
+  const userNameOf = useCallback(
+    (id: string) => users.find((u) => u.id === id)?.name ?? id,
+    [users],
+  );
 
   const load = useCallback(async () => {
     if (projectId === undefined) return;
@@ -101,7 +128,7 @@ export default function ValidationHistory() {
     },
     { title: '阶段', dataIndex: 'stageId', key: 'stageId', width: 120, render: stageLabel },
     { title: '结论', dataIndex: 'outcome', key: 'outcome', width: 100, render: outcomeTag },
-    { title: '裁决者', dataIndex: 'decidedBy', key: 'decidedBy', width: 100 },
+    { title: '裁决者', dataIndex: 'decidedBy', key: 'decidedBy', width: 100, render: (v: string) => userNameOf(v) },
     {
       title: '产物版本',
       dataIndex: 'artifactVersion',
@@ -172,18 +199,24 @@ export default function ValidationHistory() {
           }
         />
         <Space wrap style={{ marginBottom: 16 }}>
-          <Select
-            placeholder="选择需求（项目）"
-            style={{ minWidth: 320 }}
-            value={projectId}
-            onChange={(v) => setProjectId(v)}
-            options={requirements.map((r) => ({
-              value: r.projectId,
-              label: `${r.title}（${r.projectId}）`,
-            }))}
-            showSearch
-            optionFilterProp="label"
-          />
+          {lockedProjectId === undefined ? (
+            <Select
+              placeholder="选择需求（项目）"
+              style={{ minWidth: 320 }}
+              value={projectId}
+              onChange={(v) => setProjectId(v)}
+              options={requirements.map((r) => ({
+                value: r.projectId,
+                label: `${r.title}（${r.projectId}）`,
+              }))}
+              showSearch
+              optionFilterProp="label"
+            />
+          ) : (
+            <Text strong>
+              {requirements.find((r) => r.projectId === projectId)?.title ?? projectId}
+            </Text>
+          )}
           <Select
             placeholder="全部阶段"
             allowClear
@@ -238,8 +271,8 @@ export default function ValidationHistory() {
           <Space direction="vertical" size={4} style={{ display: 'flex' }}>
             <Text>
               结论：{OUTCOME_META[recordA!.outcome].label} →{' '}
-              {OUTCOME_META[recordB!.outcome].label} ｜ 裁决者：{recordA!.decidedBy} →{' '}
-              {recordB!.decidedBy}
+              {OUTCOME_META[recordB!.outcome].label} ｜ 裁决者：{userNameOf(recordA!.decidedBy)} →{' '}
+              {userNameOf(recordB!.decidedBy)}
             </Text>
             {diff.removed.length === 0 && diff.added.length === 0 ? (
               <Text type="secondary">两条记录违规明细一致（无差异）</Text>

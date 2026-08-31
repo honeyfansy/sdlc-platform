@@ -10,14 +10,17 @@ import {
   Statistic,
   Table,
   Tag,
+  Tooltip,
   Typography,
 } from 'antd';
-import type { ColumnsType } from 'antd/es/table';
+import type { ColumnType, ColumnsType } from 'antd/es/table';
 import {
   getBhsSeries,
   getFailureModes,
   getGateCounts,
   getMetricsSummary,
+  FAILURE_MODE_LABELS,
+  type BhsInputs,
   type BhsSeries,
   type BhsSeriesPoint,
   type FailureModeAggregate,
@@ -188,33 +191,97 @@ function bhsColor(score: number): string {
   return '#ff4d4f';
 }
 
-/** BHS 序列表列（下钻：五类扣分输入）。 */
+/** 构造 BHS 扣分列：行业命名字段 + 中文列名 + 列头解释 tooltip。 */
+function bhsDeductionColumn(
+  title: string,
+  tooltip: string,
+  field: keyof BhsInputs,
+  width: number,
+): ColumnType<BhsSeriesPoint> {
+  return {
+    title: <Tooltip title={tooltip}>{title}</Tooltip>,
+    dataIndex: ['inputs', field],
+    width,
+  };
+}
+
+/** BHS 序列表列（下钻：五类扣分输入，字段对齐后端 BhsInputs 行业命名）。 */
 const bhsColumns: ColumnsType<BhsSeriesPoint> = [
-  { title: 'traceId', dataIndex: 'traceId', ellipsis: true },
+  {
+    title: <Tooltip title="一次执行链路的 trace 标识">traceId</Tooltip>,
+    dataIndex: 'traceId',
+    ellipsis: true,
+    render: (traceId: string) => (
+      <Tooltip title={traceId}>
+        <span>{traceId}</span>
+      </Tooltip>
+    ),
+  },
   {
     title: 'BHS',
     dataIndex: 'score',
     width: 90,
     render: (score: number) => <Tag color={bhsColor(score)}>{score.toFixed(0)}</Tag>,
   },
-  { title: 'Rf 语义回退', dataIndex: ['inputs', 'rf'], width: 100 },
-  { title: 'Rb 实现回退', dataIndex: ['inputs', 'rb'], width: 100 },
-  { title: 'Rh 幻觉回退', dataIndex: ['inputs', 'rh'], width: 100 },
-  { title: 'S 冗余步数', dataIndex: ['inputs', 's'], width: 90 },
-  { title: 'T token 异常', dataIndex: ['inputs', 't'], width: 90 },
+  bhsDeductionColumn(
+    '语义回退',
+    '同一语义问题多次切换方案（Plan Adherence / Loop Detection），扣 15 分/次',
+    'planAdherence',
+    100,
+  ),
+  bhsDeductionColumn(
+    '实现回退',
+    '写了实现又删掉重来（Tool Repetition / Rework），扣 20 分/次',
+    'toolRepetition',
+    100,
+  ),
+  bhsDeductionColumn(
+    '幻觉回退',
+    '引用不存在的 API/配置/路径（Tool-level Hallucination），扣 30 分/次',
+    'toolHallucination',
+    100,
+  ),
+  bhsDeductionColumn(
+    '冗余步数',
+    '实际步数超出预估（Step Efficiency），扣 5 分/步',
+    'stepEfficiency',
+    90,
+  ),
+  bhsDeductionColumn(
+    'Token 异常',
+    '显著高于同类基线（Token Usage Anomaly），扣 2 分/单位',
+    'tokenAnomaly',
+    90,
+  ),
   { title: '最近事件时间', dataIndex: 'timestamp', width: 190 },
 ];
 
 /** 失败模式 Top-N 列。 */
 const failureColumns: ColumnsType<FailureModeAggregate> = [
   {
-    title: 'code',
+    title: <Tooltip title="code 为 BHS 五类扣分/门禁规则代码">规则码</Tooltip>,
     dataIndex: 'code',
     width: 220,
-    render: (code: string) => <Typography.Text code>{code}</Typography.Text>,
+    render: (code: string) => {
+      const label = FAILURE_MODE_LABELS[code];
+      return (
+        <Typography.Text code>
+          {label ? (
+            <Tooltip title={`${code} → ${label}`}>{code}</Tooltip>
+          ) : (
+            code
+          )}
+        </Typography.Text>
+      );
+    },
   },
   { title: '命中次数', dataIndex: 'seen', width: 100 },
-  { title: '最近命中', dataIndex: 'lastSeen', width: 190 },
+  {
+    title: '最近命中',
+    dataIndex: 'lastSeen',
+    width: 190,
+    render: (v: string) => (v ? new Date(v).toLocaleString('zh-CN', { hour12: false }) : '-'),
+  },
   { title: '样例原因', dataIndex: 'reason', ellipsis: true },
 ];
 
