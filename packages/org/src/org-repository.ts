@@ -126,6 +126,16 @@ export interface ApprovalTicketListFilter {
   approverId?: string;
 }
 
+/**
+ * 裁决定案回调（#9 高危审批单裁决 → 执行联动）：仅当本次裁决使审批单进入终态
+ * （approved / rejected）时调用，入参为（定案后的审批单, 本次裁决入参）。
+ * 异步执行；失败由 runDecisionHook 旁路记日志，不阻断裁决落库。
+ */
+export type ApprovalTicketDecisionHook = (
+  ticket: ApprovalTicket,
+  decision: ApprovalTicketDecision,
+) => Promise<void>;
+
 export interface ApprovalTicketRepository {
   save(ticket: ApprovalTicket): Promise<void>;
   get(id: string): Promise<ApprovalTicket | undefined>;
@@ -134,8 +144,15 @@ export interface ApprovalTicketRepository {
    * 异步审批：仅 status='pending' 可裁决（approve → approved / reject → rejected），
    * 写入 decision/comment/decidedAt 并返回更新后的审批单；
    * 终态再裁决抛 ApprovalTicketStateError，不存在抛 Error（路由层已预检 404）。
+   *
+   * @param onDecision #9 可选定案回调（缺省 no-op，向后兼容）：定案后调用，见
+   *   ApprovalTicketDecisionHook；失败旁路记日志不阻断裁决落库（见 runDecisionHook）。
    */
-  decide(id: string, decision: ApprovalTicketDecision): Promise<ApprovalTicket>;
+  decide(
+    id: string,
+    decision: ApprovalTicketDecision,
+    onDecision?: ApprovalTicketDecisionHook,
+  ): Promise<ApprovalTicket>;
 }
 
 /** 审批单状态机冲突（非 pending 裁决；终态不可变更）。 */
@@ -143,6 +160,26 @@ export class ApprovalTicketStateError extends Error {
   constructor(message: string) {
     super(message);
     this.name = 'ApprovalTicketStateError';
+  }
+}
+
+/**
+ * #9 执行裁决定案回调（InMemory/Postgres 双实现 decide 共用）：
+ * 回调失败旁路——异常只记日志，不阻断裁决落库（decide 在调用前已完成持久化）。
+ */
+export async function runDecisionHook(
+  onDecision: ApprovalTicketDecisionHook | undefined,
+  ticket: ApprovalTicket,
+  decision: ApprovalTicketDecision,
+): Promise<void> {
+  if (onDecision === undefined) return; // 缺省 no-op（向后兼容）
+  try {
+    await onDecision(ticket, decision);
+  } catch (err) {
+    console.error(
+      `[org] 审批单定案回调失败（id=${ticket.id}, status=${ticket.status}），裁决已落库，联动旁路:`,
+      err,
+    );
   }
 }
 

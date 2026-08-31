@@ -11,6 +11,7 @@ import type {
   ApprovalRepository,
   ApprovalTicket,
   ApprovalTicketDecision,
+  ApprovalTicketDecisionHook,
   ApprovalTicketListFilter,
   ApprovalTicketRepository,
   OrgRepository,
@@ -23,7 +24,7 @@ import type {
   TemplateRepository,
   UserRepository,
 } from './org-repository.js';
-import { ApprovalTicketStateError } from './org-repository.js';
+import { ApprovalTicketStateError, runDecisionHook } from './org-repository.js';
 import { settleApproval } from './approval-rule.js';
 import type {
   ApprovalLog,
@@ -674,7 +675,11 @@ class PostgresApprovalTicketRepository implements ApprovalTicketRepository {
     return rows.map(rowToApprovalTicket);
   }
 
-  async decide(id: string, decision: ApprovalTicketDecision): Promise<ApprovalTicket> {
+  async decide(
+    id: string,
+    decision: ApprovalTicketDecision,
+    onDecision?: ApprovalTicketDecisionHook,
+  ): Promise<ApprovalTicket> {
     // 事务 + 行级锁（SELECT ... FOR UPDATE）：读-改-写原子完成，
     // 避免并发投票互相覆盖（多审批人语义下投票逐票累积，状态机 + 定案在事务内计算）。
     const client = await this.pool.connect();
@@ -733,7 +738,12 @@ class PostgresApprovalTicketRepository implements ApprovalTicketRepository {
         throw new Error(`审批单更新失败: ${id}`);
       }
       await client.query('COMMIT');
-      return rowToApprovalTicket(updatedRow);
+      const finalized = rowToApprovalTicket(updatedRow);
+      // #9 定案后回调（仅进入终态时触发；事务已提交，失败旁路记日志不阻断裁决落库）
+      if (outcome.settled && outcome.status !== undefined) {
+        await runDecisionHook(onDecision, finalized, decision);
+      }
+      return finalized;
     } catch (err) {
       await client.query('ROLLBACK').catch(() => undefined);
       throw err;

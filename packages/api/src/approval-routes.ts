@@ -17,11 +17,17 @@
 import type { FastifyInstance } from 'fastify';
 import type { ApprovalTicket, ApprovalTicketDecision, OrgRepository } from '@dlc/org';
 import { ApprovalTicketStateError } from '@dlc/org';
+import type { AuditRepository } from '@dlc/orc-flow';
 // 运行时 live binding：仅请求处理器内引用（模块求值期不读取），与 app.ts 的循环导入安全。
 import { ApiResourceNotFoundError } from './app.js';
 
 export interface ApprovalRoutesDeps {
   org: OrgRepository;
+  /**
+   * 审计仓储（#9：@dlc/orc-flow 的 append-only 审计链，Postgres 落 audit_log 表；
+   * 内存装配无 pool 时为 undefined → console 标注兜底）。
+   */
+  auditRepository?: AuditRepository;
 }
 
 function uuid(): string {
@@ -47,6 +53,43 @@ class ApprovalTicketConflictError extends Error {
     super(message);
     this.name = 'ApprovalTicketConflictError';
   }
+}
+
+/**
+ * #9 高危审批单裁决 → 执行联动（MVP：裁决 → 审计留痕/标记 + 回调钩子）。
+ *
+ * 由 ApprovalTicketRepository.decide 的 onDecision 钩子在「定案后」调用（仅终态触发）；
+ * 回调失败由 org 层 runDecisionHook 旁路（记日志不阻断裁决落库），此处异常不影响裁决响应。
+ *
+ * TODO(#9)：具体高危操作的执行/放行/回滚在此接线——按 ticket.operation 映射动作：
+ *  - approve（已放行高危操作）：merge-artifact → 触发 flowEngine 发布合并；
+ *    publish-artifact → 放行部署；change-dependency-source → 切换依赖源。
+ *  - reject（已阻止）：delete-artifact → 阻止删除；change-dependency-source → 回滚依赖源。
+ *  业务层定义 operation → 动作映射表后在此调用 flowEngine / 对应执行器（MVP 只做审计 + 标记）。
+ */
+async function handleTicketDecision(
+  ticket: ApprovalTicket,
+  decision: ApprovalTicketDecision,
+  deps: ApprovalRoutesDeps,
+): Promise<void> {
+  const approved = ticket.status === 'approved';
+  const marker = approved ? '已放行高危操作' : '已阻止';
+  if (deps.auditRepository !== undefined) {
+    // 审计留痕（append-only 审计链；actor=审批人，projectId=需求/项目，decision/reason 可追溯）
+    await deps.auditRepository.append({
+      action: approved ? 'approve' : 'reject',
+      actor: decision.approverId,
+      projectId: ticket.requirementId,
+      decision: ticket.decision ?? decision.decision,
+      reason: ticket.comment ?? ticket.description,
+      timestamp: ticket.decidedAt ?? now(),
+    });
+    return;
+  }
+  // 无审计仓储（内存装配）→ console 标注裁决联动结果（审计旁路兜底）
+  console.log(
+    `[approval-ticket] ${ticket.id} ${marker}（${ticket.operation}，审批人 ${decision.approverId}）`,
+  );
 }
 
 /** 注册高危操作审批单路由（在 buildApp 内调用，见 app.ts）。 */
@@ -163,7 +206,10 @@ export function registerApprovalRoutes(app: FastifyInstance, deps: ApprovalRoute
         : {}),
     };
     try {
-      return await org.approvalTickets.decide(id, input);
+      // #9 接线：注入 onDecision 定案回调 → 审计留痕/标记 + 高危操作执行联动（TODO）
+      return await org.approvalTickets.decide(id, input, (ticket, decidedInput) =>
+        handleTicketDecision(ticket, decidedInput, deps),
+      );
     } catch (err) {
       if (err instanceof ApprovalTicketStateError) {
         throw new ApprovalTicketConflictError(err.message);

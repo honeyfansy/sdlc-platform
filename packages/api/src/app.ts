@@ -226,7 +226,7 @@ export function buildApp(deps: AppDeps, options: BuildAppOptions = {}): FastifyI
   // G-15 高危操作审批单（WBS 7.2/5.6：待批队列 + 异步审批 + 审计）
   // =========================================================================
 
-  registerApprovalRoutes(app, { org: deps.org });
+  registerApprovalRoutes(app, { org: deps.org, auditRepository: deps.auditRepository });
 
   // =========================================================================
   // 阶段文档（缺口②：产品上传/粘贴文档到阶段，文档驱动 SDLC）

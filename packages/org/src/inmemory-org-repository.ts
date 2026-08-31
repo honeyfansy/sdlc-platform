@@ -7,6 +7,7 @@ import type {
   ApprovalRepository,
   ApprovalTicket,
   ApprovalTicketDecision,
+  ApprovalTicketDecisionHook,
   ApprovalTicketListFilter,
   ApprovalTicketRepository,
   ApprovalTicketVote,
@@ -27,7 +28,7 @@ import type {
   User,
   UserRepository,
 } from './org-repository.js';
-import { ApprovalTicketStateError } from './org-repository.js';
+import { ApprovalTicketStateError, runDecisionHook } from './org-repository.js';
 import { settleApproval } from './approval-rule.js';
 
 class InMemoryUserRepository implements UserRepository {
@@ -236,7 +237,11 @@ class InMemoryApprovalTicketRepository implements ApprovalTicketRepository {
       }));
   }
 
-  async decide(id: string, decision: ApprovalTicketDecision): Promise<ApprovalTicket> {
+  async decide(
+    id: string,
+    decision: ApprovalTicketDecision,
+    onDecision?: ApprovalTicketDecisionHook,
+  ): Promise<ApprovalTicket> {
     const ticket = this.store.get(id);
     if (ticket === undefined) {
       throw new Error(`审批单不存在: ${id}`);
@@ -280,11 +285,16 @@ class InMemoryApprovalTicketRepository implements ApprovalTicketRepository {
       approvals: storedApprovals,
     };
     this.store.set(stored.id, stored);
-    return {
+    const result = {
       ...stored,
       approverIds: [...stored.approverIds],
       approvals: storedApprovals,
     };
+    // #9 定案后回调（仅进入终态时触发；失败旁路记日志，不阻断裁决落库）
+    if (outcome.settled && outcome.status !== undefined) {
+      await runDecisionHook(onDecision, result, decision);
+    }
+    return result;
   }
 }
 
