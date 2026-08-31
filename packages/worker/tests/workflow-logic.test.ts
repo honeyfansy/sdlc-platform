@@ -10,11 +10,16 @@ import {
   buildResumeCheckpoint,
   bumpVersion,
   createInitialState,
+  crRejectLimitState,
   isAllTerminal,
+  isCrStage,
   isGatePending,
   isReady,
+  nextCrRejectCount,
   nextStatus,
+  prevCheckBlockedState,
   retryState,
+  reworkLimitsFor,
   shouldHumanGate,
   startState,
   topoOrder,
@@ -307,6 +312,89 @@ describe('isAllTerminal / bumpVersion', () => {
     expect(bumpVersion('v1')).toBe('v2');
     expect(bumpVersion('v3.2')).toBe('v3.3');
     expect(bumpVersion('abc')).toBe('abc.1');
+  });
+});
+
+// ===========================================================================
+// E1/E2：CR 单独打回上限 + 打回次数按阶段（模板）可配置（对齐 orc-flow）
+// ===========================================================================
+
+describe('isCrStage（E1 CR 阶段判定，对齐 orc-flow）', () => {
+  it('stageId 含 "cr" 子串 → true', () => {
+    expect(isCrStage(node('cr'))).toBe(true);
+    expect(isCrStage(node('code-cr'))).toBe(true);
+    expect(isCrStage(node('cr-verify'))).toBe(true);
+  });
+
+  it('libraryRef=cr → true（契约联合冻结暂不含 cr，按字符串比较）', () => {
+    expect(isCrStage(node('review', [], { libraryRef: 'cr' as StageNode['libraryRef'] }))).toBe(true);
+  });
+
+  it('非 CR 阶段（stageId 不含 "cr" 且 libraryRef 非 cr）/ undefined → false', () => {
+    expect(isCrStage(node('build'))).toBe(false);
+    expect(isCrStage(node('dev'))).toBe(false);
+    expect(isCrStage(node('code-review'))).toBe(false); // 子串规则：'code-review' 不含 'cr'
+    expect(isCrStage(undefined)).toBe(false);
+  });
+});
+
+describe('nextCrRejectCount（E1 CR 打回计数判定）', () => {
+  it('当前计数 +1，并判定是否超 maxCrRejects', () => {
+    expect(nextCrRejectCount(undefined, 3)).toEqual({ count: 1, overLimit: false });
+    expect(nextCrRejectCount(2, 3)).toEqual({ count: 3, overLimit: false });
+    expect(nextCrRejectCount(3, 3)).toEqual({ count: 4, overLimit: true });
+    expect(nextCrRejectCount(0, 1)).toEqual({ count: 1, overLimit: false });
+    expect(nextCrRejectCount(1, 1)).toEqual({ count: 2, overLimit: true });
+  });
+});
+
+describe('reworkLimitsFor（E2 打回上限按阶段解析）', () => {
+  const defaults = { maxRollbacks: 3, maxCrRejects: 3 };
+
+  it('reworkLimits undefined / 无该阶段 → 全部走全局默认', () => {
+    expect(reworkLimitsFor('a', undefined, defaults)).toEqual(defaults);
+    expect(reworkLimitsFor('a', { b: { maxRollbacks: 1 } }, defaults)).toEqual(defaults);
+  });
+
+  it('单字段覆盖 → 缺省字段回退全局默认', () => {
+    expect(reworkLimitsFor('a', { a: { maxRollbacks: 1 } }, defaults)).toEqual({
+      maxRollbacks: 1,
+      maxCrRejects: 3,
+    });
+    expect(reworkLimitsFor('a', { a: { maxCrRejects: 5 } }, defaults)).toEqual({
+      maxRollbacks: 3,
+      maxCrRejects: 5,
+    });
+  });
+
+  it('双字段覆盖 → 全部生效', () => {
+    expect(reworkLimitsFor('a', { a: { maxRollbacks: 1, maxCrRejects: 2 } }, defaults)).toEqual({
+      maxRollbacks: 1,
+      maxCrRejects: 2,
+    });
+  });
+});
+
+describe('crRejectLimitState（E1 人工裁决超限挂起）', () => {
+  it('needs-review 保持挂起，记录 failure=CR_REJECT_LIMIT（供观测）', () => {
+    const s = stage({ status: 'needs-review', prevStatus: 'in-progress' });
+    const limited = crRejectLimitState(s, 3);
+    expect(limited.status).toBe('needs-review');
+    expect(limited.prevStatus).toBe('in-progress');
+    expect(limited.failure?.code).toBe('CR_REJECT_LIMIT');
+    expect(limited.failure?.reason).toContain('3');
+    expect(limited.failure?.retryable).toBe(false);
+    expect(limited.failure?.attempts).toBe(1);
+  });
+});
+
+describe('prevCheckBlockedState（B2 前置校验失败落态）', () => {
+  it('pending → blocked（HOOK_PRE_BLOCKED，violations 汇总，retryable）', () => {
+    const s = prevCheckBlockedState(stage(), ['缺少需求文档', '缺少验收标准'], NOW);
+    expect(s.status).toBe('blocked');
+    expect(s.failure?.code).toBe('HOOK_PRE_BLOCKED');
+    expect(s.failure?.reason).toBe('缺少需求文档; 缺少验收标准');
+    expect(s.failure?.retryable).toBe(true);
   });
 });
 

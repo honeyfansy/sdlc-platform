@@ -20,6 +20,18 @@
  *  - 状态转移只经 workflow-logic 纯函数（workflow 是状态机唯一写者，AT-3）。
  *  - 阶段执行一律经 `proxyActivities`（executeStageActivity），不在 workflow 内做任何 I/O。
  *
+ * 对齐 orc-flow 的三项能力（worker 追平）：
+ *  - E1（CR 单独打回上限）：CR 阶段（stageId 含 'cr' / libraryRef='cr'）verdict=reject 打回
+ *    单独计数（crRejectCounts，独立于 rollbackCounts「回退开发次数」），超 maxCrRejects（默认 3）
+ *    → 挂起人工不再打回/自动回流（防「评审永远不过」死循环；与 maxRollbacks 分开计数）。
+ *  - E2（打回次数按模板可配置）：maxRollbacks / maxCrRejects 可按阶段（模板）配置 —— workflow
+ *    sandbox 不能传函数（orc-flow 注入 resolveReworkLimits 纯函数），输入改传**纯数据映射**
+ *    `reworkLimits`，rollbackTo（按目标阶段取 maxRollbacks）与 CR 打回检查（按 CR 阶段取
+ *    maxCrRejects）均经 workflow-logic 的 reworkLimitsFor() 解析。
+ *  - B2（前置校验）：transitionStage 手动流转补前置校验 —— prev hook 实际执行在 activity/客户端侧
+ *    （workflow sandbox 禁 I/O，不能调 hookRuntime），workflow 只收判定结果 prevCheckResult，
+ *    ok=false → blocked **不流转**（HOOK_PRE_BLOCKED）。
+ *
  * 输入：`PipelineWorkflowInput { projectId, snapshot }` —— snapshot 为
  * `ProjectTemplateSnapshot`（nodes + stageConfigs + templateRef，纯数据，随 args 传入）。
  */
@@ -62,20 +74,26 @@ import {
   buildResumeCheckpoint,
   completeManualState,
   createInitialState,
+  crRejectLimitState,
   failState,
   isAllTerminal,
+  isCrStage,
   isManualStage,
   isReady,
+  nextCrRejectCount,
   nextStatus,
+  prevCheckBlockedState,
   retryState,
+  reworkLimitsFor,
   shouldAutoRework,
   shouldHumanGate,
   startState,
   topoOrder,
   workflowNow,
   type ResumeCheckpoint,
+  type ReworkLimitsByStage,
 } from './workflow-logic.js';
-export type { ResumeCheckpoint } from './workflow-logic.js';
+export type { ResumeCheckpoint, ReworkLimitsByStage, StageReworkLimits } from './workflow-logic.js';
 
 // ---------------------------------------------------------------------------
 // 类型 / 常量
@@ -95,8 +113,24 @@ export interface PipelineWorkflowInput {
    * （语义对齐 orc-flow FlowEngineOptions.autoRework）；默认 false = 保持人工打回（向后兼容）。
    */
   autoRework?: boolean;
-  /** 单阶段回退次数上限（防死循环，对应 orc-flow maxRollbacks）；默认 3。 */
+  /** 单阶段回退次数上限（防死循环，对应 orc-flow maxRollbacks）；默认 3。E2：reworkLimits 可按阶段覆盖。 */
   maxRollbacks?: number;
+  /**
+   * CR 打回次数上限（E1：CR 单独打回上限，独立于 maxRollbacks）。CR 阶段（stageId 含 'cr' 或
+   * libraryRef='cr'）因 verdict=reject 打回（自动回流路径 + 人工 submitDecision reject 裁决路径）
+   * **单独计数**（crRejectCounts），超限挂起人工不再打回/回流（防「评审永远不过」死循环）。默认 3。
+   * E2：reworkLimits 可按阶段覆盖。
+   */
+  maxCrRejects?: number;
+  /**
+   * 打回次数按阶段（模板）可配置（E2）。workflow 是 sandbox **不能传函数**（orc-flow 用注入的
+   * resolveReworkLimits 纯函数），故输入改为**纯数据映射** `reworkLimits: stageId → {maxRollbacks?,
+   * maxCrRejects?}`（调用方/组合根把模板解析结果展开传入，如 orc-config createReworkLimitsResolver
+   * 的输出按 stageId 收集）；字段缺省 / undefined = 走全局默认（向后兼容）。
+   * rollbackTo 按**目标阶段**取 maxRollbacks、CR 打回检查按 **CR 阶段自身**取 maxCrRejects
+   * （语义对齐 orc-flow reworkLimitsFor）。
+   */
+  reworkLimits?: ReworkLimitsByStage;
 }
 
 /** submitDecision Signal 载荷（AT-5 命令信封：requestId 幂等）。 */
@@ -120,6 +154,15 @@ export interface TransitionStageSignalInput {
   requestId: string;
   projectId: string;
   stageId: string;
+  /**
+   * B2 前置校验结果（可选）：prev hook 实际执行在 activity/客户端侧（workflow sandbox 禁 I/O，
+   * 不能调 hookRuntime —— 见文件头注释），workflow 只收判定结果。ok=false → 阶段 blocked **不流转**
+   * （failure.code=HOOK_PRE_BLOCKED）；缺省 undefined = 未做前置校验（兼容旧调用方 / 未接线
+   * hookRuntime 的场景，行为同 orc-flow 未注入 hookRuntime）。
+   * 注：FlowEngine.transitionStage（contracts-internal）契约冻结无此字段（零契约变更），
+   * 由直连 Signal 的调用方（客户端侧跑 prev hook 后）携带；契约解冻后并入 TransitionStageInput。
+   */
+  prevCheckResult?: { ok: boolean; violations: string[] };
 }
 
 /** pauseStage / resumeStage Signal 载荷（观测侧唯一反向控制 I-09）。 */
@@ -192,6 +235,10 @@ export async function sdlcPipelineWorkflow(input: PipelineWorkflowInput): Promis
   const gateManualStages = input.gateManualStages ?? false;
   const autoRework = input.autoRework ?? false;
   const maxRollbacks = input.maxRollbacks ?? 3;
+  // E1：CR 打回单独上限（默认 3，独立于 maxRollbacks）。
+  const maxCrRejects = input.maxCrRejects ?? 3;
+  // E2：全局默认上限（reworkLimits 按阶段覆盖时缺省回退到这两个值）。
+  const defaultLimits = { maxRollbacks, maxCrRejects };
   // Kahn 拓扑排序 + 环检测（F-1005 #1/#2）；有环 → workflow 直接失败（确定性错误）。
   const orderedStageIds = topoOrder(snapshot.nodes);
   const nodes = new Map<string, StageNode>(snapshot.nodes.map((n: StageNode) => [n.stageId, n]));
@@ -210,18 +257,37 @@ export async function sdlcPipelineWorkflow(input: PipelineWorkflowInput): Promis
   const processedRequests = new Set<string>();
   /** 回退目标阶段 → 已回退次数（rejectToStepKey 防死循环阈值，语义对齐 orc-flow rollbackCounts）。 */
   const rollbackCounts = new Map<string, number>();
+  /** CR 阶段 → 已打回次数（E1：verdict=reject 自动回流 / 人工 reject 裁决，独立于 rollbackCounts）。 */
+  const crRejectCounts = new Map<string, number>();
 
   // ---- Signal / Query 处理器（同步、确定性；只改内存状态，不做 I/O）----
   setHandler(submitDecisionSignal, (sig: SubmitDecisionSignalInput) => {
     const cur = stages[sig.stageId];
     if (cur === undefined) return;
+    if (processedRequests.has(sig.requestId)) return; // AT-5 幂等（先于状态守卫；E1 CR 计数防重）
     if (cur.status === 'needs-review') {
+      // E1：CR 阶段 verdict=reject 打回（人工裁决路径）单独计数，独立于「回退开发次数」
+      // （rollbackCounts/maxRollbacks）。超过 maxCrRejects → 不再打回，阶段保持 needs-review
+      // **挂起人工**（防「评审永远不过」死循环；对齐 orc-flow submitDecision 的 CR 分支 ——
+      // 其抛 StateGuardError 提请人工介入，Signal 侧以「不落态 + failure 留痕」表达）。
+      if (sig.decision.decision === 'reject' && isCrStage(nodes.get(sig.stageId))) {
+        const limits = reworkLimitsFor(sig.stageId, input.reworkLimits, defaultLimits);
+        const cr = nextCrRejectCount(crRejectCounts.get(sig.stageId), limits.maxCrRejects);
+        crRejectCounts.set(sig.stageId, cr.count);
+        if (cr.overLimit) {
+          processedRequests.add(sig.requestId); // 幂等消费该请求（对齐 orc-flow：requestId 已入 processedRequests）
+          stages[sig.stageId] = crRejectLimitState(cur, limits.maxCrRejects);
+          return;
+        }
+      }
       // 决策落态（approve→done / reject·request-changes→in-progress attempts+1）。
       stages[sig.stageId] = applyDecision(cur, sig.decision);
       decided.add(sig.stageId);
+      processedRequests.add(sig.requestId);
     } else {
       // 早到决策（阶段尚未挂起）：暂存，等该阶段进入 needs-review 后消费。
       pendingDecisions.set(sig.stageId, sig.decision);
+      processedRequests.add(sig.requestId);
     }
   });
 
@@ -235,10 +301,16 @@ export async function sdlcPipelineWorkflow(input: PipelineWorkflowInput): Promis
 
   /**
    * 手动流转 manual 阶段（门控调度，阶段 2；对齐 orc-flow transitionStage）：
-   * 人上传文档后触发 → pending→in-progress→done（manual 阶段产物是人上传的文档，无 AI 执行体；
-   * post hook 自检为**可选**：hookRuntime 未接线时跳过，留 activity 化后接入 —— 见文件头 TODO）。
+   * 人上传文档后触发 → **prev hook 前置校验（B2：查上游文档，进入阶段一次性前置校验）** →
+   * pending→in-progress→done（manual 阶段产物是人上传的文档，无 AI 执行体）。
    * 仅 pending + mode=manual 阶段可流转；requestId 幂等（AT-5）；非法目标静默忽略（与其它
    * Signal 处理器同风格，不因非法信号 fail workflow）。
+   *
+   * B2 sandbox 取舍：prev hook 的实际执行（collectUpstreamDocuments + hookRuntime.runHooks）
+   * 是 I/O，workflow sandbox 不能做 —— 故由 activity/客户端侧跑 hook 后把**判定结果**
+   * `prevCheckResult { ok, violations }` 随 Signal 传入；ok=false → 阶段 blocked **不流转**
+   * （failure.code=HOOK_PRE_BLOCKED，对齐 orc-flow transitionStage 的 prev hook 阻断语义）。
+   * 缺省 undefined = 未做前置校验（未接线 hookRuntime 时跳过，向后兼容）。
    */
   setHandler(transitionStageSignal, (sig: TransitionStageSignalInput) => {
     const cur = stages[sig.stageId];
@@ -246,6 +318,13 @@ export async function sdlcPipelineWorkflow(input: PipelineWorkflowInput): Promis
     if (processedRequests.has(sig.requestId)) return; // AT-5 幂等（先于状态守卫）
     if (cur.status !== 'pending') return;
     if (!isManualStage(nodes.get(sig.stageId))) return;
+    // B2 前置校验：ok=false → blocked 不流转（幂等消费该请求，修复上游文档后须用新 requestId 重试）。
+    if (sig.prevCheckResult !== undefined && sig.prevCheckResult.ok === false) {
+      processedRequests.add(sig.requestId);
+      const now = workflowNow();
+      stages[sig.stageId] = prevCheckBlockedState(cur, sig.prevCheckResult.violations, now);
+      return;
+    }
     processedRequests.add(sig.requestId);
     const now = workflowNow();
     stages[sig.stageId] = completeManualState(startState(cur, now), now);
@@ -358,6 +437,9 @@ export async function sdlcPipelineWorkflow(input: PipelineWorkflowInput): Promis
    * 小循环自动回流（#2）：失败/门禁阻断可重试 + 节点配置 rejectToStepKey → 自动
    * rollbackTo(rejectToStepKey) 复位「目标→当前」区间为初始态，调度循环随后从目标重跑。
    * 回退次数超过 maxRollbacks 时不再自动回退，阶段保持 failed/blocked **挂起人工**（防死循环）。
+   * E1：CR 阶段打回（verdict=reject）**单独计数**（crRejectCounts），超 maxCrRejects 同样挂起人工
+   * 不再自动回流（与 maxRollbacks 分开计数）。
+   * E2：回退上限按**目标阶段**、CR 上限按 **CR 阶段自身** 经 reworkLimitsFor 解析（模板可配置）。
    */
   async function maybeAutoRework(stageId: string): Promise<void> {
     const state = stages[stageId];
@@ -366,7 +448,17 @@ export async function sdlcPipelineWorkflow(input: PipelineWorkflowInput): Promis
     const target = node?.rejectToStepKey;
     if (target === undefined || target === stageId) return;
     const count = (rollbackCounts.get(target) ?? 0) + 1;
-    if (!shouldAutoRework(stageId, state, node, autoRework, count, maxRollbacks)) return;
+    // E2：回退上限按目标阶段解析（reworkLimits[target] 覆盖 → 全局默认 maxRollbacks）。
+    const limits = reworkLimitsFor(target, input.reworkLimits, defaultLimits);
+    if (!shouldAutoRework(stageId, state, node, autoRework, count, limits.maxRollbacks)) return;
+    // E1：CR 阶段打回单独计数（自动回流路径，verdict=reject 映射 retryable 失败）；
+    // 超 maxCrRejects → 不再自动回流，当前阶段保持 failed/blocked **挂起人工**。
+    if (isCrStage(node)) {
+      const crLimits = reworkLimitsFor(stageId, input.reworkLimits, defaultLimits);
+      const cr = nextCrRejectCount(crRejectCounts.get(stageId), crLimits.maxCrRejects);
+      crRejectCounts.set(stageId, cr.count);
+      if (cr.overLimit) return;
+    }
     rollbackCounts.set(target, count);
     rollbackTo(stageId, target);
   }
@@ -398,6 +490,16 @@ export async function sdlcPipelineWorkflow(input: PipelineWorkflowInput): Promis
       pendingDecisions.delete(stageId);
       const cur = stages[stageId];
       if (cur?.status === 'needs-review') {
+        // E1：早到 reject 决策同样走 CR 单独计数（防竞态绕过上限；与 Signal 路径一致）。
+        if (early.decision === 'reject' && isCrStage(nodes.get(stageId))) {
+          const limits = reworkLimitsFor(stageId, input.reworkLimits, defaultLimits);
+          const cr = nextCrRejectCount(crRejectCounts.get(stageId), limits.maxCrRejects);
+          crRejectCounts.set(stageId, cr.count);
+          if (cr.overLimit) {
+            stages[stageId] = crRejectLimitState(cur, limits.maxCrRejects);
+            return; // 超限：不落态打回，保持 needs-review 挂起人工
+          }
+        }
         stages[stageId] = applyDecision(cur, early);
       }
       return;

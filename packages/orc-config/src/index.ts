@@ -12,6 +12,7 @@ export const PACKAGE_VERSION = '0.1.0';
 
 export * from './errors.js';
 export * from './stage-library.js';
+export * from './stage-schema-library.js';
 export * from './template-repository.js';
 export * from './merger.js';
 export * from './validator.js';

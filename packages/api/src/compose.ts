@@ -47,6 +47,7 @@ import {
   InMemoryTemplateRepository,
   PostgresTemplateRepository,
   ensureFlowTemplateSchema,
+  getDefaultStageSchema,
   type TemplateRepository,
 } from '@dlc/orc-config';
 import { GateChainImpl } from '@dlc/orc-gate';
@@ -307,6 +308,14 @@ export async function assemble(options: AssembleOptions = {}): Promise<ComposedR
     },
   };
 
+  // ---- C1：阶段 schema 源（给 AI 的结构化定义，默认一套 + 负责人可覆盖）----
+  // MVP 用 orc-config 内置默认定义（7 个核心阶段各一套）；未内置默认定义的阶段
+  // （test-prep/test-case/cicd）→ undefined，引擎旁路不阻断。
+  // TODO(C1 覆盖)：「负责人可覆盖」的数据源 —— 未来从模板快照（随模板版本锁定的
+  //   StageSchemaDefinition）或 org 侧读负责人自定义定义，覆盖时优先于默认定义返回；
+  //   当前统一回落 orc-config 的 getDefaultStageSchema。
+  const stageSchemaSource = async (stageId: string) => getDefaultStageSchema(stageId);
+
   // ---- C2：阶段负责人源（arch 负责人 username → archSchema.author → commit 作者）----
   const stageOwnerSource = async (stageId: string, projectId: string): Promise<string | undefined> => {
     try {
@@ -347,6 +356,7 @@ export async function assemble(options: AssembleOptions = {}): Promise<ComposedR
       : {}),
     qualityArchive,
     stageDocumentSource,
+    stageSchemaSource,
     stageOwnerSource,
     validationHistory,
     gateManualStages: options.gateManualStages ?? false, // 阶段 2 门控调度（生产 server.ts 显式 true）

@@ -1,25 +1,54 @@
 import { useCallback, useEffect, useState } from 'react';
-import { App, Button, Card, Form, Input, Modal, Select, Space, Switch, Table, Tag, Typography } from 'antd';
+import {
+  App,
+  Button,
+  Card,
+  Form,
+  Input,
+  Modal,
+  Popconfirm,
+  Select,
+  Space,
+  Switch,
+  Table,
+  Tabs,
+  Tag,
+  Tooltip,
+  Typography,
+} from 'antd';
 import { PlusOutlined, ReloadOutlined } from '@ant-design/icons';
 import type { ColumnsType } from 'antd/es/table';
 import {
+  createFlowTemplate,
   createTemplate,
+  deleteFlowTemplate,
+  getFlowTemplates,
   getTemplates,
+  publishFlowTemplate,
+  updateFlowTemplate,
+  type FlowTemplate,
+  type FlowTemplateNode,
+  type FlowTemplateStatus,
   type RequirementTemplate,
   type RequirementTemplateStage,
 } from '@/services/org';
 import { getErrorMessage } from '@/utils/error';
-import { STAGE_IDS, stageLabel } from '@/utils/stages';
+import { FLOW_LIBRARY_IDS, FLOW_LIBRARY_LABELS, STAGE_IDS, stageLabel } from '@/utils/stages';
 
 /**
- * 配置台：流程模板管理（org 的 RequirementTemplate ——「新建需求」下拉的数据源）。
+ * 配置台：org RequirementTemplate + flow FlowTemplate 双区块。
  *
- * 边界（A1/B1 约定）：本页只管理 org 的 RequirementTemplate（GET/POST /api/v1/templates，
- * 阶段列表 + 审批/评审开关，不含人）。它是「新建需求」页选择模板下拉的数据源。
- * flow 的 FlowTemplate CRUD（ConfigService mergeAndLock/validate/publish，F-1004/F-1005，
- * 三层合并与版本化发布流转 draft → in-review → active → superseded）后端尚未暴露路由，
- * 待就绪后再接入 —— 本页不调用任何不存在的路由。
+ * - 「org 流程模板」：RequirementTemplate（GET/POST /api/v1/templates，阶段列表 + 审批/评审开关，
+ *   不含人），是「新建需求」页选择模板下拉的数据源。
+ * - 「流程模板（FlowTemplate）」：真正驱动流程引擎的模板（GET/POST/PUT/DELETE /api/v1/flow-templates
+ *   + POST .../publish）。状态只经发布流转：draft → in-review → active（旧 active → superseded），
+ *   in-review → active 前置 F-1005 校验（无环/必做齐备/连通）。
  */
+
+// ===========================================================================
+// org 流程模板（RequirementTemplate）
+// ===========================================================================
+
 interface TemplateFormValues {
   code: string;
   name: string;
@@ -27,7 +56,7 @@ interface TemplateFormValues {
   stages?: { stageId?: string; approvalRequired?: boolean; reviewRequired?: boolean }[];
 }
 
-export default function Config() {
+function OrgTemplateManager() {
   const { message } = App.useApp();
   const [templates, setTemplates] = useState<RequirementTemplate[]>([]);
   const [loading, setLoading] = useState(false);
@@ -139,7 +168,7 @@ export default function Config() {
   ];
 
   return (
-    <Space direction="vertical" size="large" style={{ display: 'flex' }}>
+    <>
       <Card
         title="流程模板（org RequirementTemplate）"
         extra={
@@ -162,8 +191,8 @@ export default function Config() {
           locale={{ emptyText: '暂无模板，点击右上角「新建模板」创建' }}
         />
         <Typography.Text type="secondary" style={{ display: 'block', marginTop: 16 }}>
-          说明：本页管理 org 的 RequirementTemplate（阶段列表 + 审批/评审开关），是「新建需求」下拉的数据源；
-          flow 的 FlowTemplate 发布流转（draft → in-review → active → superseded）后端 API 就绪后在此接入。
+          说明：本区块管理 org 的 RequirementTemplate（阶段列表 + 审批/评审开关），是「新建需求」下拉的
+          数据源；驱动流程引擎的 FlowTemplate 请切到「流程模板（FlowTemplate）」标签页管理。
         </Typography.Text>
       </Card>
 
@@ -186,11 +215,7 @@ export default function Config() {
           <Form.Item name="version" label="版本" extra="留空默认 v1.0.0">
             <Input placeholder="v1.0.0" />
           </Form.Item>
-          <Form.Item
-            label="阶段列表（审批/评审开关）"
-            required
-            style={{ marginBottom: 0 }}
-          >
+          <Form.Item label="阶段列表（审批/评审开关）" required style={{ marginBottom: 0 }}>
             <Form.List name="stages" initialValue={[{}]}>
               {(fields, { add, remove }) => (
                 <Space direction="vertical" size="small" style={{ display: 'flex' }}>
@@ -238,6 +263,470 @@ export default function Config() {
           </Form.Item>
         </Form>
       </Modal>
-    </Space>
+    </>
+  );
+}
+
+// ===========================================================================
+// flow 流程模板（FlowTemplate：CRUD + 发布流转）
+// ===========================================================================
+
+interface FlowNodeFormValue {
+  stageId?: string;
+  libraryRef?: string;
+  mode?: 'ai' | 'manual' | 'skip';
+  optional?: boolean;
+  dependsOn?: string[];
+}
+
+interface FlowTemplateFormValues {
+  id?: string;
+  version?: string;
+  name: string;
+  scope?: FlowTemplate['scope'];
+  changelog?: string;
+  nodes?: FlowNodeFormValue[];
+}
+
+/** 平台默认 8 节点结构（与 orc-config getDefaultGlobalTemplate 对齐，缺 prepare 依赖链即合法），
+ *  新建草稿时预填，用户可改。 */
+const DEFAULT_FLOW_NODES: FlowNodeFormValue[] = [
+  { stageId: 'prepare', libraryRef: 'prepare', mode: 'manual', optional: false, dependsOn: [] },
+  { stageId: 'req', libraryRef: 'req', mode: 'manual', optional: false, dependsOn: ['prepare'] },
+  { stageId: 'arch', libraryRef: 'arch', mode: 'manual', optional: false, dependsOn: ['req'] },
+  { stageId: 'test-prep', libraryRef: 'test-prep', mode: 'ai', optional: true, dependsOn: ['req'] },
+  {
+    stageId: 'test-case',
+    libraryRef: 'test-case',
+    mode: 'ai',
+    optional: false,
+    dependsOn: ['req', 'arch', 'test-prep'],
+  },
+  { stageId: 'dev', libraryRef: 'dev', mode: 'ai', optional: false, dependsOn: ['arch'] },
+  {
+    stageId: 'test',
+    libraryRef: 'test',
+    mode: 'ai',
+    optional: false,
+    dependsOn: ['dev', 'test-case'],
+  },
+  { stageId: 'doc', libraryRef: 'doc', mode: 'ai', optional: false, dependsOn: ['test'] },
+];
+
+const FLOW_STATUS_META: Record<FlowTemplateStatus, { color: string; label: string }> = {
+  draft: { color: 'default', label: '草稿' },
+  'in-review': { color: 'processing', label: '评审中' },
+  active: { color: 'success', label: '已生效' },
+  superseded: { color: 'warning', label: '已取代' },
+};
+
+const FLOW_SCOPE_LABELS: Record<FlowTemplate['scope'], string> = {
+  global: '全局',
+  team: '团队',
+  project: '项目',
+};
+
+const FLOW_SCOPE_COLORS: Record<FlowTemplate['scope'], string> = {
+  global: 'purple',
+  team: 'blue',
+  project: 'cyan',
+};
+
+/** 表单节点 → 契约节点（dependsOn 统一 waitFor=all；后端 parseFlowNodes 只做形状校验） */
+function toFlowNodes(formNodes: FlowNodeFormValue[]): FlowTemplateNode[] {
+  return formNodes
+    .filter((n) => n.stageId?.trim() && n.libraryRef?.trim())
+    .map((n) => ({
+      stageId: n.stageId!.trim(),
+      libraryRef: n.libraryRef!,
+      dependsOn: (n.dependsOn ?? []).map((nodeId) => ({ nodeId, waitFor: 'all' as const })),
+      ...(n.mode ? { mode: n.mode } : {}),
+      ...(typeof n.optional === 'boolean' ? { optional: n.optional } : {}),
+    }));
+}
+
+/** 契约节点 → 表单节点（编辑回填） */
+function fromFlowNodes(nodes: FlowTemplateNode[]): FlowNodeFormValue[] {
+  return nodes.map((n) => ({
+    stageId: n.stageId,
+    libraryRef: n.libraryRef,
+    ...(n.mode ? { mode: n.mode } : {}),
+    ...(typeof n.optional === 'boolean' ? { optional: n.optional } : {}),
+    dependsOn: n.dependsOn.map((d) => d.nodeId),
+  }));
+}
+
+function FlowTemplateManager() {
+  const { message } = App.useApp();
+  const [templates, setTemplates] = useState<FlowTemplate[]>([]);
+  const [loading, setLoading] = useState(false);
+  const [editorOpen, setEditorOpen] = useState(false);
+  /** null = 新建草稿；非 null = 编辑该版本行（id/version 锁定） */
+  const [editing, setEditing] = useState<FlowTemplate | null>(null);
+  const [saving, setSaving] = useState(false);
+  const [form] = Form.useForm<FlowTemplateFormValues>();
+  const watchedNodes = Form.useWatch('nodes', form) ?? [];
+
+  const loadFlowTemplates = useCallback(async () => {
+    setLoading(true);
+    try {
+      setTemplates(await getFlowTemplates());
+    } catch (err) {
+      message.error(getErrorMessage(err));
+    } finally {
+      setLoading(false);
+    }
+  }, [message]);
+
+  useEffect(() => {
+    void loadFlowTemplates();
+  }, [loadFlowTemplates]);
+
+  const openCreate = () => {
+    setEditing(null);
+    form.resetFields();
+    form.setFieldsValue({
+      version: 'v1.0.0',
+      scope: 'team',
+      nodes: DEFAULT_FLOW_NODES,
+    });
+    setEditorOpen(true);
+  };
+
+  const openEdit = (tpl: FlowTemplate) => {
+    setEditing(tpl);
+    form.resetFields();
+    form.setFieldsValue({
+      id: tpl.id,
+      version: tpl.version,
+      name: tpl.name,
+      scope: tpl.scope,
+      changelog: tpl.changelog,
+      nodes: fromFlowNodes(tpl.nodes),
+    });
+    setEditorOpen(true);
+  };
+
+  const handleSave = async () => {
+    let values: FlowTemplateFormValues;
+    try {
+      values = (await form.validateFields()) as FlowTemplateFormValues;
+    } catch {
+      return; // 校验失败：antd 已展示字段错误
+    }
+    const nodes = toFlowNodes(values.nodes ?? []);
+    if (nodes.length === 0) {
+      message.warning('至少添加一个阶段节点');
+      return;
+    }
+    const stageIds = nodes.map((n) => n.stageId);
+    if (new Set(stageIds).size !== stageIds.length) {
+      message.warning('阶段 stageId 不能重复');
+      return;
+    }
+    setSaving(true);
+    try {
+      if (editing !== null) {
+        await updateFlowTemplate(editing.id, {
+          version: editing.version,
+          ...(values.name?.trim() ? { name: values.name.trim() } : {}),
+          ...(values.scope ? { scope: values.scope } : {}),
+          nodes,
+          ...(values.changelog?.trim() ? { changelog: values.changelog.trim() } : {}),
+        });
+        message.success('模板已更新');
+      } else {
+        await createFlowTemplate({
+          ...(values.id?.trim() ? { id: values.id.trim() } : {}),
+          ...(values.version?.trim() ? { version: values.version.trim() } : {}),
+          name: values.name.trim(),
+          ...(values.scope ? { scope: values.scope } : {}),
+          nodes,
+          ...(values.changelog?.trim() ? { changelog: values.changelog.trim() } : {}),
+        });
+        message.success('草稿已保存');
+      }
+      setEditorOpen(false);
+      await loadFlowTemplates();
+    } catch (err) {
+      message.error(getErrorMessage(err));
+    } finally {
+      setSaving(false);
+    }
+  };
+
+  const handlePublish = async (tpl: FlowTemplate) => {
+    try {
+      const result = await publishFlowTemplate(tpl.id, tpl.version);
+      message.success(`已发布：${tpl.id}@${tpl.version} → ${FLOW_STATUS_META[result.status].label}`);
+      await loadFlowTemplates();
+    } catch (err) {
+      message.error(getErrorMessage(err));
+    }
+  };
+
+  const handleDelete = async (tpl: FlowTemplate) => {
+    try {
+      const result = await deleteFlowTemplate(tpl.id, tpl.version);
+      message.success(`已删除 ${tpl.id}@${tpl.version}（${result.deleted} 行）`);
+      await loadFlowTemplates();
+    } catch (err) {
+      message.error(getErrorMessage(err));
+    }
+  };
+
+  const nodeIdOptions = (watchedNodes as FlowNodeFormValue[])
+    .map((n) => n?.stageId?.trim())
+    .filter((id): id is string => Boolean(id));
+
+  const columns: ColumnsType<FlowTemplate> = [
+    { title: '模板 id', dataIndex: 'id', width: 180 },
+    { title: '版本', dataIndex: 'version', width: 90 },
+    { title: '名称', dataIndex: 'name', ellipsis: true },
+    {
+      title: '范围',
+      dataIndex: 'scope',
+      width: 80,
+      render: (v: FlowTemplate['scope']) => <Tag color={FLOW_SCOPE_COLORS[v]}>{FLOW_SCOPE_LABELS[v]}</Tag>,
+    },
+    {
+      title: '状态',
+      dataIndex: 'status',
+      width: 90,
+      render: (v: FlowTemplateStatus) => <Tag color={FLOW_STATUS_META[v].color}>{FLOW_STATUS_META[v].label}</Tag>,
+    },
+    {
+      title: '阶段',
+      key: 'nodes',
+      width: 120,
+      render: (_, tpl) => (
+        <Tooltip title={tpl.nodes.map((n) => n.stageId).join(' → ')}>
+          <Typography.Text type="secondary">{tpl.nodes.length} 个节点</Typography.Text>
+        </Tooltip>
+      ),
+    },
+    {
+      title: '更新时间',
+      dataIndex: 'updatedAt',
+      width: 170,
+      render: (v?: string) => (v ? <Typography.Text type="secondary">{v}</Typography.Text> : '-'),
+    },
+    {
+      title: '操作',
+      key: 'actions',
+      width: 200,
+      render: (_, tpl) => (
+        <Space>
+          <Button size="small" onClick={() => openEdit(tpl)}>
+            编辑
+          </Button>
+          <Tooltip
+            title={
+              tpl.status === 'active'
+                ? '已生效，不可重复发布'
+                : tpl.status === 'superseded'
+                  ? '已取代，不可再发布'
+                  : tpl.status === 'in-review'
+                    ? '发布为 active（前置 F-1005 校验）'
+                    : '提交评审（draft → in-review）'
+            }
+          >
+            <Button
+              size="small"
+              type="primary"
+              ghost
+              disabled={tpl.status === 'active' || tpl.status === 'superseded'}
+              onClick={() => void handlePublish(tpl)}
+            >
+              发布
+            </Button>
+          </Tooltip>
+          <Popconfirm
+            title="删除该版本？"
+            description={`${tpl.id}@${tpl.version} 将被物理删除（不可恢复）`}
+            onConfirm={() => void handleDelete(tpl)}
+            okText="删除"
+            cancelText="取消"
+          >
+            <Button size="small" danger>
+              删除
+            </Button>
+          </Popconfirm>
+        </Space>
+      ),
+    },
+  ];
+
+  return (
+    <>
+      <Card
+        title="流程模板（FlowTemplate）"
+        extra={
+          <Space>
+            <Button icon={<ReloadOutlined />} onClick={() => void loadFlowTemplates()}>
+              刷新
+            </Button>
+            <Button type="primary" icon={<PlusOutlined />} onClick={openCreate}>
+              新建草稿
+            </Button>
+          </Space>
+        }
+      >
+        <Table<FlowTemplate>
+          rowKey={(r) => `${r.id}@${r.version}`}
+          loading={loading}
+          columns={columns}
+          dataSource={templates}
+          pagination={false}
+          locale={{ emptyText: '暂无流程模板，点击右上角「新建草稿」创建' }}
+        />
+        <Typography.Text type="secondary" style={{ display: 'block', marginTop: 16 }}>
+          说明：FlowTemplate 是真正驱动流程引擎的模板（DAG 节点 + 依赖边）。状态只经发布流转：
+          draft → in-review → active（旧 active 自动转 superseded）；in-review → active 前执行
+          F-1005 校验（无环 / 必做阶段齐备 / 连通），校验不过不允许发布。
+        </Typography.Text>
+      </Card>
+
+      <Modal
+        title={editing === null ? '新建流程模板草稿' : `编辑流程模板 ${editing.id}@${editing.version}`}
+        open={editorOpen}
+        onOk={() => void handleSave()}
+        confirmLoading={saving}
+        onCancel={() => setEditorOpen(false)}
+        okText={editing === null ? '保存草稿' : '保存'}
+        width={860}
+      >
+        <Form form={form} layout="vertical">
+          <Space size="middle" style={{ display: 'flex' }} align="start">
+            <Form.Item
+              name="id"
+              label="模板 id"
+              rules={[{ required: editing === null, message: 'id 必填（可留空自动生成）' }]}
+              style={{ flex: 1 }}
+            >
+              <Input
+                placeholder="如 team/qa / dlc/flight（留空自动生成 flow/{uuid}）"
+                disabled={editing !== null}
+              />
+            </Form.Item>
+            <Form.Item
+              name="version"
+              label="版本"
+              rules={[{ required: editing === null, message: '版本必填' }]}
+              style={{ width: 150 }}
+            >
+              <Input placeholder="v1.0.0" disabled={editing !== null} />
+            </Form.Item>
+            <Form.Item name="scope" label="范围" style={{ width: 110 }}>
+              <Select
+                options={(
+                  ['global', 'team', 'project'] as FlowTemplate['scope'][]
+                ).map((s) => ({ label: FLOW_SCOPE_LABELS[s], value: s }))}
+              />
+            </Form.Item>
+          </Space>
+          <Form.Item name="name" label="模板名称" rules={[{ required: true, message: '名称必填' }]}>
+            <Input placeholder="如 机票发布流程 / 精简流程（无 CI/CD）" />
+          </Form.Item>
+          <Form.Item name="changelog" label="变更说明">
+            <Input.TextArea rows={1} placeholder="可选：本次变更说明（随版本生效）" />
+          </Form.Item>
+          <Form.Item label="阶段节点（DAG：stageId + 阶段库引用 + 依赖）" required style={{ marginBottom: 0 }}>
+            <Form.List name="nodes">
+              {(fields, { add, remove }) => (
+                <Space direction="vertical" size="small" style={{ display: 'flex' }}>
+                  {fields.map(({ key, name, ...restField }) => (
+                    <Space key={key} align="baseline" wrap>
+                      <Form.Item
+                        {...restField}
+                        name={[name, 'stageId']}
+                        rules={[{ required: true, message: 'stageId 必填' }]}
+                        style={{ marginBottom: 8 }}
+                      >
+                        <Input placeholder="节点 stageId，如 dev" style={{ width: 140 }} />
+                      </Form.Item>
+                      <Form.Item
+                        {...restField}
+                        name={[name, 'libraryRef']}
+                        rules={[{ required: true, message: '选阶段库' }]}
+                        style={{ marginBottom: 8 }}
+                      >
+                        <Select
+                          style={{ width: 150 }}
+                          placeholder="阶段库"
+                          options={FLOW_LIBRARY_IDS.map((id) => ({
+                            label: FLOW_LIBRARY_LABELS[id],
+                            value: id,
+                          }))}
+                        />
+                      </Form.Item>
+                      <Form.Item {...restField} name={[name, 'mode']} style={{ marginBottom: 8 }}>
+                        <Select
+                          style={{ width: 110 }}
+                          placeholder="模式"
+                          options={[
+                            { label: 'AI', value: 'ai' },
+                            { label: '人工', value: 'manual' },
+                            { label: '跳过', value: 'skip' },
+                          ]}
+                        />
+                      </Form.Item>
+                      <Form.Item
+                        {...restField}
+                        name={[name, 'optional']}
+                        valuePropName="checked"
+                        style={{ marginBottom: 8 }}
+                      >
+                        <Switch checkedChildren="可选" unCheckedChildren="必做" />
+                      </Form.Item>
+                      <Form.Item
+                        {...restField}
+                        name={[name, 'dependsOn']}
+                        style={{ marginBottom: 8, minWidth: 180 }}
+                      >
+                        <Select
+                          mode="multiple"
+                          style={{ width: 200 }}
+                          placeholder="依赖（waitFor=all）"
+                          options={nodeIdOptions.map((id) => ({ label: id, value: id }))}
+                        />
+                      </Form.Item>
+                      <Button size="small" danger onClick={() => remove(name)}>
+                        删除
+                      </Button>
+                    </Space>
+                  ))}
+                  <Button type="dashed" block onClick={() => add({ mode: 'ai' })} icon={<PlusOutlined />}>
+                    添加节点
+                  </Button>
+                </Space>
+              )}
+            </Form.List>
+          </Form.Item>
+        </Form>
+      </Modal>
+    </>
+  );
+}
+
+// ===========================================================================
+
+export default function Config() {
+  return (
+    <Tabs
+      defaultActiveKey="org"
+      items={[
+        {
+          key: 'org',
+          label: '流程模板（org）',
+          children: <OrgTemplateManager />,
+        },
+        {
+          key: 'flow',
+          label: '流程模板（FlowTemplate）',
+          children: <FlowTemplateManager />,
+        },
+      ]}
+    />
   );
 }

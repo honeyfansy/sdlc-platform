@@ -11,7 +11,9 @@
  * （assemble 空库 bootstrap，见 compose.ts seedDefaultUsers）> 本地注册。
  */
 import type { FastifyInstance } from 'fastify';
-import type { FlowTemplate } from '@dlc/contracts';
+import type { ConfigService, PublishResult } from '@dlc/contracts-internal';
+import type { FlowTemplate, StageNode } from '@dlc/contracts';
+import { ConfigError, type TemplateRepository } from '@dlc/orc-config';
 import {
   DEFAULT_TEMPLATE_REF,
   resolveTeamTemplate,
@@ -66,6 +68,81 @@ function requireString(value: unknown, field: string): string {
   return value.trim();
 }
 
+/** flow 模板端点请求体（POST 必填 name；PUT 的 version 必填用于定位版本行；id 仅 POST）。 */
+interface FlowTemplateBody {
+  id?: string;
+  version?: string;
+  name?: string;
+  scope?: FlowTemplate['scope'];
+  nodes?: unknown;
+  changelog?: string;
+}
+
+/** 契约冻结的 StageNode.libraryRef 取值（9 预置阶段，F-1000a 团队只组装不新建）。 */
+const FLOW_LIBRARY_REFS = new Set([
+  'prepare',
+  'req',
+  'arch',
+  'test-prep',
+  'test-case',
+  'dev',
+  'test',
+  'doc',
+  'cicd',
+]);
+
+/**
+ * 解析请求体 nodes → StageNode[]（形状校验：非空数组、stageId/libraryRef 必填、libraryRef
+ * 在预置阶段库内、dependsOn 为数组且 nodeId 必填）。F-1005 完整校验（无环/连通/必做齐备）
+ * 由 publish→active 前置执行，这里只做 HTTP 层形状校验。
+ */
+function parseFlowNodes(raw: unknown): StageNode[] {
+  if (!Array.isArray(raw) || raw.length === 0) {
+    throw Object.assign(new Error('nodes 至少一个阶段节点'), { statusCode: 400 });
+  }
+  return raw.map((n, i) => {
+    const node = (n ?? {}) as Record<string, unknown>;
+    const stageId = requireString(node.stageId, `nodes[${i}].stageId`);
+    const libraryRef = requireString(node.libraryRef, `nodes[${i}].libraryRef`);
+    if (!FLOW_LIBRARY_REFS.has(libraryRef)) {
+      throw Object.assign(
+        new Error(`nodes[${i}].libraryRef=${libraryRef} 不在预置阶段库内（F-1000a）`),
+        { statusCode: 400 },
+      );
+    }
+    const dependsOn: StageNode['dependsOn'] = Array.isArray(node.dependsOn)
+      ? (node.dependsOn as { nodeId?: unknown; waitFor?: unknown }[]).map((d, j) => ({
+          nodeId: requireString(d.nodeId, `nodes[${i}].dependsOn[${j}].nodeId`),
+          waitFor: d.waitFor === 'any' ? ('any' as const) : ('all' as const),
+        }))
+      : [];
+    const out: StageNode = {
+      stageId,
+      libraryRef: libraryRef as StageNode['libraryRef'],
+      dependsOn,
+      ...(node.mode === 'manual' || node.mode === 'skip' ? { mode: node.mode } : {}),
+    };
+    if (typeof node.optional === 'boolean') out.optional = node.optional;
+    return out;
+  });
+}
+
+/** ConfigError（orc-config 域错误）→ 带 statusCode 的 HTTP 错误（app.ts 统一映射）。 */
+function flowConfigErrorToHttp(err: ConfigError): Error {
+  const status =
+    err.code === 'TEMPLATE_NOT_FOUND'
+      ? 404
+      : err.code === 'VALIDATION_FAILED'
+        ? 422
+        : err.code === 'INVALID_TRANSITION'
+          ? 409
+          : 500;
+  return Object.assign(new Error(err.message), {
+    statusCode: status,
+    name: `FlowConfigError:${err.code}`,
+  });
+}
+
 interface StageAssignmentInput {
   stageId: string;
   ownerIds: string[];
@@ -88,22 +165,18 @@ interface CreateRequirementBody {
   stageAssignments: StageAssignmentInput[];
 }
 
-/** 流程模板（flow）仓储只读面（GET /flow-templates 数据源；完整 FlowTemplate CRUD 留 TODO，
- * 见下：orc-config TemplateRepository 有 save/get/list 但无 delete/发布接口）。 */
-export interface FlowTemplateRepository {
-  list(id?: string): Promise<FlowTemplate[]>;
-}
-
 export interface OrgRoutesDeps {
   org: OrgRepository;
   flowEngine: EngineRuntime;
-  /** flow 模板仓储（orc-config TemplateRepository 的结构子集；只读列表用）。 */
-  flowTemplateRepository: FlowTemplateRepository;
+  /** flow 模板仓储（orc-config TemplateRepository：save/get/list/delete，FlowTemplate CRUD 数据源）。 */
+  templateRepository: TemplateRepository;
+  /** 配置服务（publish：draft→in-review→active 版本化发布流转，F-1004/F-1005）。 */
+  configService: ConfigService;
 }
 
 /** 注册组织与需求管理路由（在 buildApp 内调用）。 */
 export function registerOrgRoutes(app: FastifyInstance, deps: OrgRoutesDeps): void {
-  const { org, flowEngine, flowTemplateRepository } = deps;
+  const { org, flowEngine, templateRepository, configService } = deps;
 
   // =========================================================================
   // 认证（本地登录兜底 + 钉钉-ready）
@@ -379,15 +452,110 @@ export function registerOrgRoutes(app: FastifyInstance, deps: OrgRoutesDeps): vo
   });
 
   // =========================================================================
-  // flow 流程模板（只读列表；完整 FlowTemplate CRUD 留 TODO —— orc-config
-  // TemplateRepository 有 save/get/list 但无 delete/发布接口，见 compose 的
-  // templateRepository；发布/版本冻结等语义留集成阶段）
+  // flow 流程模板（FlowTemplate CRUD + 发布流转，M-ORC-05 / F-1004/F-1005）
+  //   GET    /api/v1/flow-templates              → list（?id= 过滤；版本 新→旧）
+  //   POST   /api/v1/flow-templates              → 保存 draft（新建版本；status 强制 draft，
+  //                                                状态只经 publish 流转）
+  //   PUT    /api/v1/flow-templates/:id          → 更新（body.version 定位版本行；名称/范围/
+  //                                                节点/changelog 覆盖，状态不变）
+  //   DELETE /api/v1/flow-templates/:id          → 删除（?version= 删指定版本；缺省删该 id 全部
+  //                                                版本；FlowTemplate 无 enabled 字段，物理删除）
+  //   POST   /api/v1/flow-templates/:id/publish  → 发布（draft→in-review→active，F-1004；in-review
+  //                                                →active 前 F-1005 校验；旧 active→superseded）
+  // org 的 RequirementTemplate 仍走 /api/v1/templates（code ↔ flow id 映射 dlc/{code}）。
   // =========================================================================
 
   app.get<{ Querystring: { id?: string } }>('/api/v1/flow-templates', async (request) => {
-    const id = request.query.id;
-    return flowTemplateRepository.list(id);
+    return templateRepository.list(request.query.id);
   });
+
+  app.post<{ Body: FlowTemplateBody }>('/api/v1/flow-templates', async (request) => {
+    const body = request.body ?? {};
+    const name = requireString(body.name, 'name');
+    const nodes = parseFlowNodes(body.nodes);
+    const id = body.id?.trim() || `flow/${uuid()}`;
+    const version = body.version?.trim() || 'v1.0.0';
+    if ((await templateRepository.get(id, version)) !== undefined) {
+      throw new OrgConflictError(`流程模板 ${id}@${version} 已存在（如需修改请用 PUT）`);
+    }
+    const template: FlowTemplate = {
+      id,
+      version,
+      name,
+      scope: body.scope === 'global' || body.scope === 'project' ? body.scope : 'team',
+      status: 'draft', // 新建一律 draft：发布流转（draft→in-review→active）是唯一状态入口
+      nodes,
+      ...(body.changelog?.trim() ? { changelog: body.changelog.trim() } : {}),
+      createdAt: now(),
+      updatedAt: now(),
+    };
+    await templateRepository.save(template);
+    return template;
+  });
+
+  app.put<{ Params: { id: string }; Body: FlowTemplateBody }>(
+    '/api/v1/flow-templates/:id',
+    async (request) => {
+      const id = request.params.id;
+      const body = request.body ?? {};
+      const version = requireString(body.version, 'version');
+      const existing = await templateRepository.get(id, version);
+      if (existing === undefined) throw new OrgNotFoundError(`流程模板不存在: ${id}@${version}`);
+      const scope =
+        body.scope === 'global' || body.scope === 'team' || body.scope === 'project'
+          ? body.scope
+          : existing.scope;
+      const template: FlowTemplate = {
+        ...existing,
+        ...(body.name?.trim() ? { name: body.name.trim() } : {}),
+        scope,
+        nodes: body.nodes === undefined ? existing.nodes : parseFlowNodes(body.nodes),
+        ...(body.changelog !== undefined ? { changelog: body.changelog?.trim() || undefined } : {}),
+        updatedAt: now(),
+      };
+      await templateRepository.save(template);
+      return template;
+    },
+  );
+
+  app.delete<{ Params: { id: string }; Querystring: { version?: string } }>(
+    '/api/v1/flow-templates/:id',
+    async (request) => {
+      const id = request.params.id;
+      const version = request.query.version?.trim();
+      if (version !== undefined && version !== '') {
+        if ((await templateRepository.get(id, version)) === undefined) {
+          throw new OrgNotFoundError(`流程模板不存在: ${id}@${version}`);
+        }
+        await templateRepository.delete(id, version);
+        return { ok: true, id, version, deleted: 1 };
+      }
+      const all = await templateRepository.list(id);
+      if (all.length === 0) throw new OrgNotFoundError(`流程模板不存在: ${id}`);
+      for (const t of all) await templateRepository.delete(id, t.version);
+      return { ok: true, id, deleted: all.length };
+    },
+  );
+
+  app.post<{ Params: { id: string }; Body: { version?: string } }>(
+    '/api/v1/flow-templates/:id/publish',
+    async (request) => {
+      const id = request.params.id;
+      const body = (request.body ?? {}) as { version?: string };
+      const version = requireString(body.version, 'version');
+      const stored = await templateRepository.get(id, version);
+      if (stored === undefined) throw new OrgNotFoundError(`流程模板不存在: ${id}@${version}`);
+      let result: PublishResult;
+      try {
+        result = await configService.publish(stored);
+      } catch (err) {
+        if (err instanceof ConfigError) throw flowConfigErrorToHttp(err);
+        throw err;
+      }
+      const updated = await templateRepository.get(id, result.version);
+      return { ok: result.ok, id, version: result.version, status: updated?.status };
+    },
+  );
 
   // =========================================================================
   // 需求

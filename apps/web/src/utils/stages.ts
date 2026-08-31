@@ -29,3 +29,24 @@ export const STAGE_LABELS: Record<StageId, string> = {
 export function stageLabel(stageId: string): string {
   return STAGE_LABELS[stageId as StageId] ?? stageId;
 }
+
+/**
+ * flow 模板（FlowTemplate）可引用的阶段库（F-1000a 预置 9 阶段，
+ * 对齐 @dlc/contracts StageNode.libraryRef 冻结联合）。
+ */
+export const FLOW_LIBRARY_IDS = [
+  'prepare',
+  'req',
+  'arch',
+  'test-prep',
+  'test-case',
+  'dev',
+  'test',
+  'doc',
+  'cicd',
+] as const;
+
+export const FLOW_LIBRARY_LABELS: Record<string, string> = {
+  ...STAGE_LABELS,
+  cicd: 'CI/CD',
+};

@@ -78,7 +78,7 @@ export interface AppDeps {
   validationHistory: ValidationHistory;
   /** 审计仓储（Postgres 时供日志查询；测试无 pool 时 undefined）。 */
   auditRepository?: AuditRepository;
-  /** flow 流程模板仓储（GET /api/v1/flow-templates 只读列表数据源，见 org-routes.ts）。 */
+  /** flow 流程模板仓储（FlowTemplate CRUD + 发布数据源，见 org-routes.ts）。 */
   templateRepository: TemplateRepository;
 }
 
@@ -207,7 +207,8 @@ export function buildApp(deps: AppDeps, options: BuildAppOptions = {}): FastifyI
   registerOrgRoutes(app, {
     org: deps.org,
     flowEngine: deps.flowEngine,
-    flowTemplateRepository: deps.templateRepository,
+    templateRepository: deps.templateRepository,
+    configService: deps.configService,
   });
   registerDingtalkRoutes(app, { org: deps.org });
   registerDingtalkSyncRoutes(app, { org: deps.org });

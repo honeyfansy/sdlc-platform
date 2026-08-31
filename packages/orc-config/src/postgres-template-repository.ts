@@ -174,4 +174,9 @@ export class PostgresTemplateRepository implements TemplateRepository {
       .map((row) => rowToTemplate(row))
       .sort((a, b) => compareVersions(b.version, a.version));
   }
+
+  /** 物理删除指定 id@version（DELETE 版本行；不存在时影响 0 行，幂等） */
+  async delete(id: string, version: string): Promise<void> {
+    await this.pool.query('DELETE FROM flow_template WHERE id = $1 AND version = $2', [id, version]);
+  }
 }

@@ -31,6 +31,7 @@ import {
   submitDecisionSignal,
 } from '../src/workflows.js';
 import {
+  crHumanGateTemplate,
   gateBlockedResult,
   makeMockDeps,
   singleStageTemplate,
@@ -172,6 +173,70 @@ describe('sdlcPipelineWorkflow 端到端', () => {
       expect(final.stages.prepare?.status).toBe('done');
       expect(final.stages.build?.status).toBe('done');
       expect(final.stages.prepare?.failure?.attempts).toBe(1);
+    },
+    TEST_TIMEOUT,
+  );
+
+  // =========================================================================
+  // 2b. E1：CR 阶段 submitDecision reject 单独计数（maxCrRejects，独立于 maxRollbacks）
+  // =========================================================================
+
+  it(
+    'E1：CR 阶段 reject 打回单独计数，超 maxCrRejects 挂起人工（不再打回重跑）',
+    async () => {
+      const projectId = 'proj-cr-manual';
+      const template = crHumanGateTemplate(); // prepare(ai) → cr(humanGate → needs-review)
+      const { handle } = await startPipeline(client, projectId, templateInput(template), {
+        taskQueue: TASK_QUEUE,
+        maxCrRejects: 1,
+      });
+      await waitForPipeline(handle, (p) => p.stages['cr']?.status === 'needs-review');
+
+      // 第一次 reject：crCount=1 ≤ 1 → 正常打回重跑 → 再次 needs-review（attempts+1）
+      await handle.signal(submitDecisionSignal, {
+        requestId: 'r-cr-1',
+        projectId,
+        stageId: 'cr',
+        decision: {
+          decision: 'reject',
+          reviewer: 'reviewer',
+          comment: '再改一版',
+          timestamp: new Date().toISOString(),
+        },
+      });
+      const again = await waitForPipeline(
+        handle,
+        (p) =>
+          p.stages['cr']?.status === 'needs-review' &&
+          (p.stages['cr']?.failure?.attempts ?? 0) >= 1,
+      );
+      expect(again.stages['cr']?.failure?.attempts).toBe(1);
+
+      // 第二次 reject：crCount=2 > 1 → 不再打回，阶段保持 needs-review **挂起人工**（CR_REJECT_LIMIT 留痕）
+      await handle.signal(submitDecisionSignal, {
+        requestId: 'r-cr-2',
+        projectId,
+        stageId: 'cr',
+        decision: {
+          decision: 'reject',
+          reviewer: 'reviewer',
+          comment: '还是不行',
+          timestamp: new Date().toISOString(),
+        },
+      });
+      const limited = await waitForPipeline(
+        handle,
+        (p) => p.stages['cr']?.failure?.code === 'CR_REJECT_LIMIT',
+      );
+      expect(limited.stages['cr']?.status).toBe('needs-review');
+      expect(limited.stages['cr']?.failure?.reason).toContain('上限');
+
+      // 人工介入恢复路径：approve 放行 → done
+      await handle.signal(submitDecisionSignal, approve(projectId, 'cr', 'r-cr-ok'));
+      const final = await handle.result();
+      expect(final.stages['cr']?.status).toBe('done');
+      // 打回只发生 1 次（第二次被上限拦截，不重跑）：cr 执行 2 次（初跑 + 一次重跑）
+      expect(mocks.tool.calls.filter((c) => c.stageId === 'cr').length).toBe(2);
     },
     TEST_TIMEOUT,
   );

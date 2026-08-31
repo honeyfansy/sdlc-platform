@@ -22,6 +22,7 @@ import type {
   GateReport,
   StageConfig,
   StageContext,
+  StageNode,
   StageResult,
   TraceEvent,
 } from '@dlc/contracts';
@@ -274,6 +275,69 @@ export function reworkTemplate(): FlowTemplate {
         optional: false,
         mode: 'ai',
         rejectToStepKey: 'prepare',
+      },
+    ],
+  };
+}
+
+/** CR 回流模板（E1：CR 单独打回上限）：prepare → build → cr（stageId 含 'cr'，对齐 orc-flow 默认模板），cr 配置 rejectToStepKey='prepare'。 */
+export function crReworkTemplate(): FlowTemplate {
+  return {
+    id: 'test/cr-rework',
+    version: 'v1',
+    name: 'CR 回流链',
+    scope: 'project',
+    status: 'active',
+    nodes: [
+      {
+        stageId: 'prepare',
+        libraryRef: 'prepare',
+        dependsOn: [],
+        optional: false,
+        mode: 'ai',
+      },
+      {
+        stageId: 'build',
+        libraryRef: 'dev',
+        dependsOn: [{ nodeId: 'prepare', waitFor: 'all' }],
+        optional: false,
+        mode: 'ai',
+      },
+      {
+        stageId: 'cr', // stageId 含 'cr' → isCrStage 判定 true（对齐 orc-flow 默认模板）
+        libraryRef: 'cr' as StageNode['libraryRef'],
+        dependsOn: [{ nodeId: 'build', waitFor: 'all' }],
+        optional: false,
+        mode: 'ai',
+        rejectToStepKey: 'prepare',
+      },
+    ],
+  };
+}
+
+/** CR 人工把关模板（E1 人工裁决路径）：prepare → cr（humanGate enabled → needs-review）。 */
+export function crHumanGateTemplate(): FlowTemplate {
+  return {
+    id: 'test/cr-gate',
+    version: 'v1',
+    name: 'CR 人工把关链',
+    scope: 'project',
+    status: 'active',
+    nodes: [
+      {
+        stageId: 'prepare',
+        libraryRef: 'prepare',
+        dependsOn: [],
+        optional: false,
+        mode: 'ai',
+      },
+      {
+        stageId: 'cr', // stageId 含 'cr' → isCrStage 判定 true（对齐 orc-flow 默认模板）
+        libraryRef: 'cr' as StageNode['libraryRef'],
+        dependsOn: [{ nodeId: 'prepare', waitFor: 'all' }],
+        optional: false,
+        mode: 'ai',
+        config: { humanGate: { enabled: true } },
       },
     ],
   };

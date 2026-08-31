@@ -222,4 +222,86 @@ describe('gateManualStages 门控调度（阶段 2）', () => {
     },
     TEST_TIMEOUT,
   );
+
+  // =========================================================================
+  // B2：transitionStage 前置校验（prevCheckResult，prev hook 判定结果由 activity/客户端侧传入）
+  // =========================================================================
+
+  it(
+    'B2：prevCheckResult ok=false → 阶段 blocked 不流转（HOOK_PRE_BLOCKED，下游不推进）',
+    async () => {
+      const projectId = 'proj-prevblock';
+      const template: FlowTemplate = {
+        id: 'test/manual-single',
+        version: 'v1',
+        name: '单手动阶段',
+        scope: 'project',
+        status: 'active',
+        nodes: [
+          { stageId: 'prepare', libraryRef: 'prepare', dependsOn: [], optional: false, mode: 'manual' },
+        ],
+      };
+      const { handle } = await startPipeline(client, projectId, templateInput(template), {
+        taskQueue: TASK_QUEUE,
+        gateManualStages: true,
+      });
+      await waitForPipeline(handle, (p) => p.stages.prepare?.status === 'pending');
+
+      // prev hook 校验不过（客户端侧跑 hook 后把判定结果传入）→ blocked，**不流转**
+      await handle.signal(transitionStageSignal, {
+        requestId: 'r-prev',
+        projectId,
+        stageId: 'prepare',
+        prevCheckResult: { ok: false, violations: ['缺少需求文档', '缺少验收标准'] },
+      });
+      const final = await handle.result(); // blocked 为终态 → workflow 收尾返回
+      expect(final.stages.prepare?.status).toBe('blocked');
+      expect(final.stages.prepare?.failure?.code).toBe('HOOK_PRE_BLOCKED');
+      expect(final.stages.prepare?.failure?.reason).toBe('缺少需求文档; 缺少验收标准');
+      expect(mocks.tool.calls.length).toBe(0); // manual 阶段不跑执行体
+    },
+    TEST_TIMEOUT,
+  );
+
+  it(
+    'B2：prevCheckResult ok=true → 前置校验通过，正常流转 done（下游自动完成）',
+    async () => {
+      const projectId = 'proj-prevok';
+      const template = manualGateTemplate();
+      const { handle } = await startPipeline(client, projectId, templateInput(template), {
+        taskQueue: TASK_QUEUE,
+        gateManualStages: true,
+      });
+      await waitForPipeline(handle, (p) => p.stages.prepare?.status === 'pending');
+
+      await handle.signal(transitionStageSignal, {
+        requestId: 'r-prev-ok',
+        projectId,
+        stageId: 'prepare',
+        prevCheckResult: { ok: true, violations: [] },
+      });
+      const final = await handle.result();
+      expect(final.stages.prepare?.status).toBe('done');
+      expect(final.stages.build?.status).toBe('done');
+    },
+    TEST_TIMEOUT,
+  );
+
+  it(
+    'B2：prevCheckResult 缺省 undefined → 不做前置校验，正常流转（向后兼容旧调用方）',
+    async () => {
+      const projectId = 'proj-prevnone';
+      const template = manualGateTemplate();
+      const { handle } = await startPipeline(client, projectId, templateInput(template), {
+        taskQueue: TASK_QUEUE,
+        gateManualStages: true,
+      });
+      await waitForPipeline(handle, (p) => p.stages.prepare?.status === 'pending');
+      await handle.signal(transitionStageSignal, transition(projectId, 'prepare', 'r-none'));
+      const final = await handle.result();
+      expect(final.stages.prepare?.status).toBe('done');
+      expect(final.stages.build?.status).toBe('done');
+    },
+    TEST_TIMEOUT,
+  );
 });

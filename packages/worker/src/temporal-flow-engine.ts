@@ -48,6 +48,7 @@ import {
   sdlcPipelineWorkflow,
   submitDecisionSignal,
   transitionStageSignal,
+  type ReworkLimitsByStage,
 } from './workflows.js';
 import { startPipeline, toSnapshot, type PipelineTemplateInput } from './client.js';
 
@@ -76,6 +77,10 @@ export interface TemporalFlowEngineOptions {
   autoRework?: boolean;
   /** 单阶段回退次数上限（防死循环）；默认 3。 */
   maxRollbacks?: number;
+  /** CR 打回次数上限（E1，独立于 maxRollbacks）；默认 3。 */
+  maxCrRejects?: number;
+  /** 打回次数按阶段（模板）可配置（E2）：stageId → {maxRollbacks?, maxCrRejects?}（组合根按模板解析展开）。 */
+  reworkLimits?: ReworkLimitsByStage;
 }
 
 /**
@@ -112,6 +117,8 @@ export class TemporalFlowEngine implements FlowEngine {
   private readonly gateManualStages: boolean;
   private readonly autoRework: boolean;
   private readonly maxRollbacks: number;
+  private readonly maxCrRejects: number;
+  private readonly reworkLimits: ReworkLimitsByStage | undefined;
 
   constructor(options: TemporalFlowEngineOptions) {
     this.client =
@@ -126,6 +133,8 @@ export class TemporalFlowEngine implements FlowEngine {
     this.gateManualStages = options.gateManualStages ?? false;
     this.autoRework = options.autoRework ?? false;
     this.maxRollbacks = options.maxRollbacks ?? 3;
+    this.maxCrRejects = options.maxCrRejects ?? 3;
+    this.reworkLimits = options.reworkLimits;
   }
 
   // =========================================================================
@@ -145,6 +154,8 @@ export class TemporalFlowEngine implements FlowEngine {
         gateManualStages: this.gateManualStages,
         autoRework: this.autoRework,
         maxRollbacks: this.maxRollbacks,
+        maxCrRejects: this.maxCrRejects,
+        reworkLimits: this.reworkLimits,
       },
     );
     return { workflowId, alreadyRunning };

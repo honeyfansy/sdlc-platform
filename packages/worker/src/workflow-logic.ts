@@ -239,6 +239,32 @@ export function isManualStage(node: StageNode | undefined): boolean {
 }
 
 /**
+ * B2：transitionStage 前置校验失败落态（manual 阶段 prev hook 自检不通过）：
+ * pending → blocked（failure.code=HOOK_PRE_BLOCKED，retryable=true），**不流转**。
+ * 语义对齐 orc-flow transitionStage 的 `machine.block(running, {code:'HOOK_PRE_BLOCKED',...})`。
+ * 注：prev hook 实际执行在 activity/客户端侧（workflow sandbox 禁 I/O，不能调 hookRuntime），
+ * 本函数只收判定结果（prevCheckResult.violations）落态。
+ */
+export function prevCheckBlockedState(
+  state: StageState,
+  violations: readonly string[],
+  now: string,
+): StageState {
+  return {
+    ...state,
+    status: 'blocked',
+    failure: {
+      code: 'HOOK_PRE_BLOCKED',
+      reason: violations.join('; '),
+      retryable: true,
+      occurredAt: now,
+      attempts: 1,
+    },
+    updatedAt: now,
+  };
+}
+
+/**
  * 手动流转落态（transitionStage Signal）：in-progress → done。
  * manual 阶段的产物是人上传的文档（非 AI 生成），artifacts 置空；清 prevStatus（终态）。
  * 语义对齐 orc-flow transitionStage 的 `machine.complete({ ...running, artifacts: [] }, now)`。
@@ -412,6 +438,80 @@ export function shouldAutoRework(
   const target = node?.rejectToStepKey;
   if (target === undefined || target === stageId) return false;
   return rollbackCount <= maxRollbacks;
+}
+
+// ===========================================================================
+// E1/E2：CR 打回单独上限 + 打回次数按阶段（模板）可配置（对齐 orc-flow）
+// ===========================================================================
+
+/** E2：单阶段打回/回退上限覆盖（结构对齐 orc-config StageReworkLimits；字段缺省 = 引擎全局默认）。 */
+export interface StageReworkLimits {
+  maxRollbacks?: number;
+  maxCrRejects?: number;
+}
+
+/** E2：按阶段（模板）配置的打回/回退上限映射（workflow 输入纯数据；resolveReworkLimits 注入函数的 sandbox 等价）。 */
+export type ReworkLimitsByStage = Readonly<Record<string, StageReworkLimits>>;
+
+/**
+ * E1：CR 阶段判定 —— stageId 含 'cr' 或节点类型 libraryRef='cr'（阶段库先行；契约 libraryRef
+ * 联合冻结暂不含 'cr'，按字符串比较，语义对齐 orc-flow isCrStage）。
+ * 用于 CR 打回单独计数（maxCrRejects，独立于回退开发次数 maxRollbacks）。
+ */
+export function isCrStage(node: StageNode | undefined): boolean {
+  if (node === undefined) return false;
+  return node.libraryRef === ('cr' as StageNode['libraryRef']) || node.stageId.includes('cr');
+}
+
+/**
+ * E1：CR 打回下一计数判定（纯函数）——当前计数 +1，并判定是否超 maxCrRejects 上限。
+ * 语义对齐 orc-flow「crCount = (crRejectCounts.get(stageId) ?? 0) + 1; crCount > maxCrRejects」。
+ */
+export function nextCrRejectCount(
+  current: number | undefined,
+  maxCrRejects: number,
+): { count: number; overLimit: boolean } {
+  const count = (current ?? 0) + 1;
+  return { count, overLimit: count > maxCrRejects };
+}
+
+/**
+ * E2：解析某阶段回退/打回上限（reworkLimits[stageId] 覆盖 → 全局默认）。
+ * 语义对齐 orc-flow reworkLimitsFor（resolveReworkLimits 注入函数的纯数据等价：
+ * workflow sandbox 不能传函数，改传 reworkLimits 映射）。rollbackTo 按**目标阶段**、
+ * CR 打回检查按 **CR 阶段自身** 分别调用本函数解析。
+ */
+export function reworkLimitsFor(
+  stageId: string,
+  reworkLimits: ReworkLimitsByStage | undefined,
+  defaults: { maxRollbacks: number; maxCrRejects: number },
+): { maxRollbacks: number; maxCrRejects: number } {
+  const override = reworkLimits?.[stageId];
+  return {
+    maxRollbacks: override?.maxRollbacks ?? defaults.maxRollbacks,
+    maxCrRejects: override?.maxCrRejects ?? defaults.maxCrRejects,
+  };
+}
+
+/**
+ * E1：CR 打回超限落态（人工裁决路径 submitDecision reject 超 maxCrRejects）——
+ * 阶段保持 needs-review **挂起人工**，记录 failure.code=CR_REJECT_LIMIT 供观测
+ * 「评审持续不过，需人工介入」（不再打回重跑，防死循环；与 orc-flow 抛 StateGuardError
+ * 提请人工介入同语义，workflow Signal 侧以「不落态 + 留痕」表达）。
+ */
+export function crRejectLimitState(state: StageState, maxCrRejects: number): StageState {
+  const prev = state.failure;
+  return {
+    ...state,
+    failure: {
+      code: 'CR_REJECT_LIMIT',
+      reason: `CR 打回次数已达上限 ${maxCrRejects}，请人工介入（评审持续不过）`,
+      retryable: false,
+      occurredAt: prev?.occurredAt ?? workflowNow(),
+      attempts: (prev?.attempts ?? 0) + 1,
+    },
+    updatedAt: workflowNow(),
+  };
 }
 
 /** 打回共用：needs-review/failed/blocked → in-progress，attempts+1、保留最近 failure、版本递增。 */

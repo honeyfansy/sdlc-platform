@@ -14,6 +14,11 @@ export interface TemplateRepository {
   get(id: string, version: string): Promise<FlowTemplate | undefined>;
   /** 列出模板；不传 id 列出全部；按版本 新→旧 排序 */
   list(id?: string): Promise<FlowTemplate[]>;
+  /**
+   * 删除指定 id@version（物理删除；F-1004 版本行语义）。
+   * FlowTemplate 无 enabled 字段（契约冻结），故不做软删；不存在时静默成功（幂等）。
+   */
+  delete(id: string, version: string): Promise<void>;
 }
 
 const KEY_SEP = '\u0000';
@@ -66,5 +71,10 @@ export class InMemoryTemplateRepository implements TemplateRepository {
     return filtered
       .map((t) => structuredClone(t))
       .sort((a, b) => compareVersions(b.version, a.version));
+  }
+
+  /** 物理删除指定 id@version（Map delete；不存在时静默成功，幂等） */
+  async delete(id: string, version: string): Promise<void> {
+    this.store.delete(keyOf(id, version));
   }
 }

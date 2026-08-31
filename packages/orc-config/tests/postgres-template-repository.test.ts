@@ -182,4 +182,25 @@ describe('PostgresTemplateRepository（真实 Postgres 集成）', () => {
       }
     }
   });
+
+  it('delete：删除指定 id@version 版本行，同 id 其他版本与库中行数正确', async () => {
+    const repo = new PostgresTemplateRepository(pool);
+    await repo.save(canonicalTemplate('team/del', 'v1.0.0', 'active'));
+    await repo.save(canonicalTemplate('team/del', 'v1.1.0', 'draft'));
+    await repo.save(canonicalTemplate('team/other', 'v1.0.0'));
+
+    await repo.delete('team/del', 'v1.0.0');
+
+    expect(await repo.get('team/del', 'v1.0.0')).toBeUndefined();
+    expect((await repo.get('team/del', 'v1.1.0'))!.status).toBe('draft');
+    const { rows } = await pool.query<{ c: number }>(
+      'SELECT count(*)::int AS c FROM flow_template WHERE id = $1',
+      ['team/del'],
+    );
+    expect(rows[0]!.c).toBe(1); // 只剩 v1.1.0 一行
+
+    // 幂等：删除不存在的版本不抛错、不影响其他行
+    await expect(repo.delete('team/del', 'v9.9.9')).resolves.toBeUndefined();
+    expect((await repo.get('team/other', 'v1.0.0'))!.id).toBe('team/other');
+  });
 });

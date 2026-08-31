@@ -11,7 +11,11 @@ import { Client, WorkflowExecutionAlreadyStartedError, WorkflowIdReusePolicy } f
 import type { WorkflowHandle } from '@temporalio/client';
 import type { StageConfig, StageNode } from '@dlc/contracts';
 import type { ProjectTemplateSnapshot } from '@dlc/contracts-internal';
-import { sdlcPipelineWorkflow, type PipelineWorkflowInput } from './workflows.js';
+import {
+  sdlcPipelineWorkflow,
+  type PipelineWorkflowInput,
+  type ReworkLimitsByStage,
+} from './workflows.js';
 
 // ---------------------------------------------------------------------------
 // 类型
@@ -38,6 +42,10 @@ export interface StartPipelineOptions {
   autoRework?: boolean;
   /** 单阶段回退次数上限（防死循环）；默认 3。 */
   maxRollbacks?: number;
+  /** CR 打回次数上限（E1，独立于 maxRollbacks）；默认 3。 */
+  maxCrRejects?: number;
+  /** 打回次数按阶段（模板）可配置（E2）：stageId → {maxRollbacks?, maxCrRejects?} 纯数据映射。 */
+  reworkLimits?: ReworkLimitsByStage;
 }
 
 export interface StartPipelineResult {
@@ -86,6 +94,8 @@ export async function startPipeline(
       ...(options.gateManualStages !== undefined ? { gateManualStages: options.gateManualStages } : {}),
       ...(options.autoRework !== undefined ? { autoRework: options.autoRework } : {}),
       ...(options.maxRollbacks !== undefined ? { maxRollbacks: options.maxRollbacks } : {}),
+      ...(options.maxCrRejects !== undefined ? { maxCrRejects: options.maxCrRejects } : {}),
+      ...(options.reworkLimits !== undefined ? { reworkLimits: options.reworkLimits } : {}),
     },
   ];
   try {

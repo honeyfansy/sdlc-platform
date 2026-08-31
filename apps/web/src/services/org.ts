@@ -234,6 +234,100 @@ export function syncDingtalkUsers(): Promise<DingtalkSyncStats> {
   return dlcRequest<DingtalkSyncStats>('/api/v1/auth/dingtalk/sync', { method: 'POST' });
 }
 
+// ===========================================================================
+// flow 流程模板（FlowTemplate：真正驱动流程引擎的模板，GET/POST/PUT/DELETE/publish）
+// ===========================================================================
+
+export type FlowTemplateScope = 'global' | 'team' | 'project';
+export type FlowTemplateStatus = 'draft' | 'in-review' | 'active' | 'superseded';
+
+/** FlowTemplate 阶段节点（对齐 @dlc/contracts StageNode；前端不 import 后端包，见 typings.d.ts 约定）。 */
+export interface FlowTemplateNode {
+  stageId: string;
+  libraryRef: string;
+  dependsOn: { nodeId: string; waitFor: 'all' | 'any'; optional?: boolean; artifactTypes?: string[] }[];
+  optional?: boolean;
+  mode?: 'ai' | 'manual' | 'skip';
+}
+
+/** FlowTemplate（对齐 @dlc/contracts FlowTemplate；状态只经 publish 流转）。 */
+export interface FlowTemplate {
+  id: string;
+  version: string;
+  name: string;
+  scope: FlowTemplateScope;
+  nodes: FlowTemplateNode[];
+  status: FlowTemplateStatus;
+  changelog?: string;
+  createdAt?: string;
+  updatedAt?: string;
+}
+
+/** GET /api/v1/flow-templates：列表（?id= 过滤；版本 新→旧）。 */
+export function getFlowTemplates(id?: string): Promise<FlowTemplate[]> {
+  const qs = id ? `?id=${encodeURIComponent(id)}` : '';
+  return dlcRequest<FlowTemplate[]>(`/api/v1/flow-templates${qs}`, { method: 'GET' });
+}
+
+/** POST /api/v1/flow-templates 请求体：保存 draft（status 由服务端强制 draft）。 */
+export interface CreateFlowTemplateInput {
+  /** 缺省服务端生成 flow/{uuid}；如 team/qa、dlc/flight */
+  id?: string;
+  /** 缺省 v1.0.0 */
+  version?: string;
+  name: string;
+  scope?: FlowTemplateScope;
+  nodes: FlowTemplateNode[];
+  changelog?: string;
+}
+
+/** POST /api/v1/flow-templates：保存 draft（新建版本）。 */
+export function createFlowTemplate(input: CreateFlowTemplateInput): Promise<FlowTemplate> {
+  return dlcRequest<FlowTemplate>('/api/v1/flow-templates', { method: 'POST', data: input });
+}
+
+/** PUT /api/v1/flow-templates/:id 请求体：version 必填定位版本行；名称/范围/节点/changelog 覆盖。 */
+export interface UpdateFlowTemplateInput {
+  version: string;
+  name?: string;
+  scope?: FlowTemplateScope;
+  nodes?: FlowTemplateNode[];
+  changelog?: string;
+}
+
+/** PUT /api/v1/flow-templates/:id：更新指定版本（状态不变，发布走 publish）。 */
+export function updateFlowTemplate(id: string, input: UpdateFlowTemplateInput): Promise<FlowTemplate> {
+  return dlcRequest<FlowTemplate>(`/api/v1/flow-templates/${encodeURIComponent(id)}`, {
+    method: 'PUT',
+    data: input,
+  });
+}
+
+/** DELETE /api/v1/flow-templates/:id：?version= 删指定版本；缺省删该 id 全部版本。 */
+export function deleteFlowTemplate(id: string, version?: string): Promise<{ ok: boolean; deleted: number }> {
+  const qs = version ? `?version=${encodeURIComponent(version)}` : '';
+  return dlcRequest<{ ok: boolean; deleted: number }>(
+    `/api/v1/flow-templates/${encodeURIComponent(id)}${qs}`,
+    { method: 'DELETE' },
+  );
+}
+
+/** POST /api/v1/flow-templates/:id/publish 响应：draft→in-review→active 推进一档。 */
+export interface PublishFlowTemplateResult {
+  ok: boolean;
+  id: string;
+  version: string;
+  status: FlowTemplateStatus;
+}
+
+/** POST /api/v1/flow-templates/:id/publish：发布流转（draft→in-review→active，旧 active→superseded）。 */
+export function publishFlowTemplate(id: string, version: string): Promise<PublishFlowTemplateResult> {
+  return dlcRequest<PublishFlowTemplateResult>(
+    `/api/v1/flow-templates/${encodeURIComponent(id)}/publish`,
+    { method: 'POST', data: { version } },
+  );
+}
+
 export interface ApprovalResult {
   stageId: string;
   decision: ApprovalDecision;

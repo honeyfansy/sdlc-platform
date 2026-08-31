@@ -19,6 +19,7 @@ import { Client } from '@temporalio/client';
 import { executeStageActivity, setActivityDeps } from '../src/activities.js';
 import { startPipeline } from '../src/client.js';
 import {
+  crReworkTemplate,
   gateBlockedResult,
   makeMockDeps,
   reworkTemplate,
@@ -207,6 +208,123 @@ describe('autoRework 小循环自动回流（#2）', () => {
       // 不可重试 → 不自动回退：prepare/build 各只执行 1 次
       expect(mocks.tool.calls.filter((c) => c.stageId === 'prepare').length).toBe(1);
       expect(mocks.tool.calls.filter((c) => c.stageId === 'build').length).toBe(1);
+    },
+    TEST_TIMEOUT,
+  );
+
+  // =========================================================================
+  // E1：CR 阶段打回单独计数（maxCrRejects，独立于 maxRollbacks）
+  // =========================================================================
+
+  it(
+    'E1：CR 阶段 verdict=reject 自动回流受 maxCrRejects 单独上限约束（超限挂起人工）',
+    async () => {
+      const projectId = 'proj-cr-reject';
+      const template = crReworkTemplate();
+      mocks.tool.results['cr'] = {
+        status: 'FAILED',
+        artifacts: [],
+        failure: { code: 'EXEC_FAILED', reason: 'verdict=reject', retryable: true },
+        metrics: { tokens: 0, durationMs: 0, retries: 0 },
+      };
+
+      const { handle } = await startPipeline(client, projectId, templateInput(template), {
+        taskQueue: TASK_QUEUE,
+        autoRework: true,
+        maxCrRejects: 1,
+      });
+      const final = await handle.result();
+      expect(final.stages['cr']?.status).toBe('failed');
+      // CR 打回 1 次（count=1 ≤ 1）后第 2 次超限（count=2 > 1）：不再自动回流，阶段保持 failed 挂起人工
+      expect(mocks.tool.calls.filter((c) => c.stageId === 'prepare').length).toBe(2);
+      expect(mocks.tool.calls.filter((c) => c.stageId === 'build').length).toBe(2);
+      expect(mocks.tool.calls.filter((c) => c.stageId === 'cr').length).toBe(2);
+    },
+    TEST_TIMEOUT,
+  );
+
+  it(
+    'E1：非 CR 阶段打回不受 maxCrRejects 约束（仍按 maxRollbacks 回流）',
+    async () => {
+      const projectId = 'proj-cr-none';
+      const template = reworkTemplate(); // build（非 CR）失败回退 prepare
+      mocks.tool.results['build'] = {
+        status: 'FAILED',
+        artifacts: [],
+        failure: { code: 'EXEC_FAILED', reason: '持续失败', retryable: true },
+        metrics: { tokens: 0, durationMs: 0, retries: 0 },
+      };
+
+      const { handle } = await startPipeline(client, projectId, templateInput(template), {
+        taskQueue: TASK_QUEUE,
+        autoRework: true,
+        maxCrRejects: 1, // CR 上限极小也不影响非 CR 阶段
+        maxRollbacks: 2,
+      });
+      const final = await handle.result();
+      expect(final.stages.build?.status).toBe('failed');
+      // 非 CR 阶段走 maxRollbacks 上限：回退 2 次后停止（prepare/build 各 3 轮）
+      expect(mocks.tool.calls.filter((c) => c.stageId === 'prepare').length).toBe(3);
+      expect(mocks.tool.calls.filter((c) => c.stageId === 'build').length).toBe(3);
+    },
+    TEST_TIMEOUT,
+  );
+
+  // =========================================================================
+  // E2：打回次数按阶段（模板）可配置（reworkLimits 纯数据映射）
+  // =========================================================================
+
+  it(
+    'E2：reworkLimits 按目标阶段覆盖 maxRollbacks（rollbackTo 取目标阶段上限）',
+    async () => {
+      const projectId = 'proj-limits';
+      const template = reworkTemplate(); // build 回退目标 = prepare
+      mocks.tool.results['build'] = {
+        status: 'FAILED',
+        artifacts: [],
+        failure: { code: 'EXEC_FAILED', reason: '持续失败', retryable: true },
+        metrics: { tokens: 0, durationMs: 0, retries: 0 },
+      };
+
+      const { handle } = await startPipeline(client, projectId, templateInput(template), {
+        taskQueue: TASK_QUEUE,
+        autoRework: true,
+        // 全局默认 maxRollbacks=3，但目标阶段 prepare 覆盖为 1 → 回退 1 次后停止
+        reworkLimits: { prepare: { maxRollbacks: 1 } },
+      });
+      const final = await handle.result();
+      expect(final.stages.build?.status).toBe('failed');
+      // 回退 1 次（count=2 > 1 停止）：prepare/build 各 2 轮
+      expect(mocks.tool.calls.filter((c) => c.stageId === 'prepare').length).toBe(2);
+      expect(mocks.tool.calls.filter((c) => c.stageId === 'build').length).toBe(2);
+    },
+    TEST_TIMEOUT,
+  );
+
+  it(
+    'E2：reworkLimits 按 CR 阶段覆盖 maxCrRejects（CR 打回检查取 CR 阶段自身上限）',
+    async () => {
+      const projectId = 'proj-cr-limits';
+      const template = crReworkTemplate();
+      mocks.tool.results['cr'] = {
+        status: 'FAILED',
+        artifacts: [],
+        failure: { code: 'EXEC_FAILED', reason: 'verdict=reject', retryable: true },
+        metrics: { tokens: 0, durationMs: 0, retries: 0 },
+      };
+
+      const { handle } = await startPipeline(client, projectId, templateInput(template), {
+        taskQueue: TASK_QUEUE,
+        autoRework: true,
+        // 全局默认 maxCrRejects=3，但 CR 阶段覆盖为 2 → 打回 2 次后停止
+        reworkLimits: { 'cr': { maxCrRejects: 2 } },
+      });
+      const final = await handle.result();
+      expect(final.stages['cr']?.status).toBe('failed');
+      // CR 打回 2 次（count 1,2 ≤ 2）后第 3 次超限（count=3 > 2）：不再自动回流
+      expect(mocks.tool.calls.filter((c) => c.stageId === 'prepare').length).toBe(3);
+      expect(mocks.tool.calls.filter((c) => c.stageId === 'build').length).toBe(3);
+      expect(mocks.tool.calls.filter((c) => c.stageId === 'cr').length).toBe(3);
     },
     TEST_TIMEOUT,
   );
