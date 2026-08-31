@@ -2,11 +2,10 @@
  * @dlc/api 钉钉通讯录同步测试（mock 钉钉开放平台 HTTP，不落真实网络）。
  *
  * 覆盖（子部门递归同步）：
- *  - POST /api/v1/auth/dingtalk/sync 递归同步两级部门：一级（Team.parentId 空）+
- *    二级（Team.parentId = 一级团队 id）；
- *  - 团队树形端点：一级团队下正确嵌套二级小团队；
- *  - 用户按所属部门挂成员（一级 + 二级部门都拉用户）；
- *  - 更深部门层级不取：第三层部门存在也不请求 listsub（团队最多两级）；
+ *  - POST /api/v1/auth/dingtalk/sync 递归同步全部层级部门：一级（Team.parentId 空）+
+ *    二级（Team.parentId = 一级团队 id）；三级及更深不落 Team；
+ *  - 团队树形端点：一级团队下正确嵌套二级小团队（三层部门不落 Team）；
+ *  - 用户按所属部门挂成员（一级 + 二级部门挂自己团队，三级部门挂最近二级团队）；
  *  - 幂等：二次同步新建统计全 0；未配置 DINGTALK_* → 503。
  */
 import { afterAll, beforeAll, describe, expect, it, vi } from 'vitest';
@@ -19,7 +18,8 @@ function makeDingtalkMock() {
   const requestedDeptIds: number[] = [];
   // 部门树：root(1) → [101 机票团队, 102 酒店团队]
   //   → 101 → [1011 机票核心小组, 1012 机票支付小组]；102 → [1021 酒店预订小组]
-  // 第三层：1011 下还有 10111 —— 同步只取前两级，不该请求 listsub(dept_id=1011)
+  // 第三层：1011 下还有 10111 —— 全层级递归会请求 listsub(1011)/listsub(10111)；
+  // 10111 不落 Team，其成员（吴九）挂到最近二级团队 1011
   const subDepts = new Map<number, Array<{ dept_id: number; name: string }>>([
     [
       1,
@@ -50,6 +50,7 @@ function makeDingtalkMock() {
     [1011, [{ unionid: 'u-1011-1', name: '赵六' }]],
     [1012, [{ unionid: 'u-1012-1', name: '孙七' }]],
     [1021, [{ unionid: 'u-1021-1', name: '周八' }]],
+    [10111, [{ unionid: 'u-10111-1', name: '吴九' }]],
   ]);
 
   const fetchMock = vi.fn(async (input: string | URL | Request, init?: RequestInit) => {
@@ -126,9 +127,9 @@ describe('钉钉通讯录同步（子部门递归 + parent 关系）', () => {
     const r = await app.inject({ method: 'POST', url: '/api/v1/auth/dingtalk/sync' });
     expect(r.statusCode).toBe(200);
     const stats = r.json() as { syncedUsers: number; syncedTeams: number; syncedMembers: number };
-    expect(stats.syncedTeams).toBe(5); // 101/102 + 1011/1012/1021
-    expect(stats.syncedUsers).toBe(6); // 2 + 1 + 1 + 1 + 1
-    expect(stats.syncedMembers).toBe(6);
+    expect(stats.syncedTeams).toBe(5); // 101/102 + 1011/1012/1021（depth<=2；10111 不落 Team）
+    expect(stats.syncedUsers).toBe(7); // 2 + 1 + 1 + 1 + 1 + 1(10111)
+    expect(stats.syncedMembers).toBe(7);
 
     const teams = (await app.inject({ method: 'GET', url: '/api/v1/teams' })).json() as Team[];
     const t101 = teams.find((t) => t.code === '101')!;
@@ -146,22 +147,27 @@ describe('钉钉通讯录同步（子部门递归 + parent 关系）', () => {
     expect(t1021.parentId).toBe(t102.id);
   });
 
-  it('团队树形端点：一级团队下嵌套二级小团队（listsub 从未请求第三层）', async () => {
-    const tree = (await app.inject({ method: 'GET', url: '/api/v1/teams/tree' })).json() as {
+  it('团队树形端点：一级团队下嵌套二级小团队（全层级递归请求三层，但三层不落 Team）', async () => {
+    const tree = (await app.inject({ method: 'GET', url: '/api/v1/teams/tree' })).json() as Array<{
       code: string;
       parentId?: string;
-      children: { code: string }[];
-    }[];
+      children: Array<{ code: string; children: unknown[] }>;
+    }>;
     const root101 = tree.find((t) => t.code === '101')!;
     expect(root101.parentId).toBeUndefined();
     expect(root101.children.map((c) => c.code).sort()).toEqual(['1011', '1012']);
     const root102 = tree.find((t) => t.code === '102')!;
     expect(root102.children.map((c) => c.code)).toEqual(['1021']);
-    // 第三层部门存在但不请求（只取前两级）：从未 listsub(1011)
-    expect(mock.requestedDeptIds).not.toContain(1011);
+    // 全层级递归：第三层部门也会被 listsub（但不落 Team，树仍最多两级）
+    expect(mock.requestedDeptIds).toContain(1011);
+    expect(mock.requestedDeptIds).toContain(10111);
+    const t1011 = root101.children.find((t) => t.code === '1011')!;
+    expect(t1011.children).toEqual([]); // 10111 是第三层部门，不落 Team
+    const teams = (await app.inject({ method: 'GET', url: '/api/v1/teams' })).json() as Team[];
+    expect(teams.find((t) => t.code === '10111')).toBeUndefined();
   });
 
-  it('用户按所属部门挂成员：二级部门成员挂二级团队，一级团队只含直属成员', async () => {
+  it('用户按所属部门挂成员：二级部门挂二级团队、三级部门挂最近二级团队，一级团队只含直属成员', async () => {
     const teams = (await app.inject({ method: 'GET', url: '/api/v1/teams' })).json() as Team[];
     const t101 = teams.find((t) => t.code === '101')!;
     const t1011 = teams.find((t) => t.code === '1011')!;
@@ -175,7 +181,8 @@ describe('钉钉通讯录同步（子部门递归 + parent 关系）', () => {
     const m1011 = (await app.inject({ method: 'GET', url: `/api/v1/teams/${t1011.id}/members` })).json() as {
       user?: { name: string };
     }[];
-    expect(m1011.map((m) => m.user?.name)).toEqual(['赵六']);
+    // 10111（第三层部门，无自己的 team）的成员挂到最近二级团队 1011
+    expect(m1011.map((m) => m.user?.name).sort()).toEqual(['吴九', '赵六']);
 
     const m1021 = (await app.inject({ method: 'GET', url: `/api/v1/teams/${t1021.id}/members` })).json() as {
       user?: { name: string };
