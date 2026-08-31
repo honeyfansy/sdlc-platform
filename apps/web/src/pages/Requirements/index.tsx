@@ -380,7 +380,12 @@ export default function Requirements() {
               const isCurrent = a.stageId === approvalReq.currentStage;
               const canAct =
                 isCurrent && currentUser !== null && a.approvers.includes(currentUser.id);
-              const nameOf = (id: string) => users.find((u) => u.id === id)?.name ?? id;
+              const nameOf = (id: string) => {
+                const u = users.find((x) => x.id === id);
+                if (u) return u.name;
+                // 悬空 id（历史/测试数据、用户已删除）不再裸显 UUID，标注为未知用户并保留短 id 便于排查
+                return `未知用户（${id.slice(0, 8)}…）`;
+              };
               return (
                 <Card key={a.stageId} size="small" title={stageLabel(a.stageId)}>
                   <Space direction="vertical" size={4} style={{ display: 'flex' }}>
