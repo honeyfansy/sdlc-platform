@@ -39,6 +39,17 @@ export type {
   CoverageSummary,
 } from './coverage-gate.js';
 
+// 缺口⑨/⑩：工程+git+分支完整性（L2 规则 git-engineering-completeness）+
+// ArchitectureSchema 结构化校验（L2 规则 architecture-schema-valid）纯函数
+export { checkGitEngineeringCompleteness, validateArchitectureSchema } from './git-schema.js';
+export type {
+  ArchitectureSchemaViolation,
+  GitEngineeringCompletenessInput,
+  GitEngineeringCompletenessResult,
+  GitEngineeringViolation,
+  GitEngineeringViolationCode,
+} from './git-schema.js';
+
 // L3 评估器抽象 + 确定性 Mock + 证据链
 export { MockEvaluator, writeL3Evidence, MOCK_MODEL, MOCK_PROMPT_VERSION } from './l3.js';
 export type { L3Evaluator } from './types.js';

@@ -27,7 +27,6 @@
 import type {
   ArtifactStore,
   ConfigService,
-  QualityArchive,
   StageDocumentSource,
   ToolExecutor,
   ToolHealth,
@@ -60,7 +59,7 @@ import {
 import type { AuditRepository, FlowEngineOptions } from '@dlc/orc-flow';
 import { ObservabilityImpl } from '@dlc/observability';
 import { SidecarHttpClient } from '@dlc/tool-client';
-import { InMemoryQualityArchive } from '@dlc/quality-archive';
+import { InMemoryQualityArchive, type RequirementLearningArchive } from '@dlc/quality-archive';
 import {
   createInMemoryOrgRepository,
   DEFAULT_REQUIREMENT_TEMPLATE,
@@ -146,7 +145,7 @@ export interface ComposedRuntime {
   /** 审计仓储（Postgres 时暴露给 api 查询日志；测试无 pool 时 undefined）。 */
   auditRepository?: AuditRepository;
   /** 产物质量档案（M-QA-01：BHS+成败记录 + 双周汇总；供后续路由查询）。 */
-  qualityArchive: QualityArchive;
+  qualityArchive: RequirementLearningArchive;
   /** prompt 模板库（G-08 / WBS 3.6：promptRef → 模板 CRUD；G-20 模板库 UI 数据源）。 */
   promptLibrary: PromptLibrary;
   /** 知识库（G-01 / WBS 3.3：条目 CRUD + 检索 + AI 写回 + 导入；G-21 知识导入数据源）。 */

@@ -8,6 +8,7 @@
 import type { ArtifactRef } from '@dlc/contracts';
 import type { AcBaseline, AcMapping } from './coverage.js';
 import type { CoverageSummary } from './coverage-gate.js';
+import type { GitEngineeringCompletenessInput } from './git-schema.js';
 
 /** GateConfig[]（F-1002 三层合并产物）归并后的“有效门禁配置” */
 export interface EffectiveGateConfig {
@@ -56,10 +57,20 @@ export interface L2RuleInput {
   artifacts: ArtifactRef[];
   /** 上游产物引用（= StageContext.stageInputs），drift-check 用它推导 upstreamLatest */
   stageInputs: ArtifactRef[];
-  /** 规则字符串列表（如 'required-artifact-types:req-doc,arch-doc'、'based-on-key:req'、'drift-check'、'ac-mapping-coverage:80,60'） */
+  /** 规则字符串列表（如 'required-artifact-types:req-doc,arch-doc'、'based-on-key:req'、'drift-check'、'ac-mapping-coverage:80,60'、'git-engineering-completeness:report-only'、'architecture-schema-valid'） */
   rules: string[];
   /** ac-mapping-coverage 规则所需的覆盖率输入；声明了该规则但输入缺失 → 违规（只严不松，无法验证即不通过） */
   coverage?: L2CoverageRuleInput;
+  /**
+   * architecture-schema-valid 规则输入：架构 schema 文档（ArchitectureSchema，缺口⑩）；
+   * 声明了该规则但输入缺失 → 违规（只严不松，无法验证即不通过）
+   */
+  architectureSchema?: unknown;
+  /**
+   * git-engineering-completeness 规则输入：从架构 schema / 产物解析出的 repo/branch +
+   * 是否声明架构 schema（缺口⑨）；声明了该规则但输入缺失 → 违规（只严不松）
+   */
+  gitEngineering?: GitEngineeringCompletenessInput;
 }
 
 /** L3 评估器输入（评估器所见：产物引用 + 上下文 + 与 based_on 对齐的输入版本快照） */

@@ -47,6 +47,7 @@ import {
 import type { OrgRepository } from '@dlc/org';
 import type { PromptLibrary } from '@dlc/prompt-library';
 import type { KnowledgeLibrary } from '@dlc/knowledge-base';
+import type { RequirementLearningArchive } from '@dlc/quality-archive';
 import { registerOrgRoutes } from './org-routes.js';
 import { registerDingtalkRoutes } from './dingtalk.js';
 import { registerDingtalkSyncRoutes } from './dingtalk-sync.js';
@@ -55,6 +56,7 @@ import { registerPromptRoutes } from './prompt-routes.js';
 import { registerKnowledgeRoutes } from './knowledge-routes.js';
 import { registerApprovalRoutes } from './approval-routes.js';
 import { registerStageDocumentRoutes } from './stage-document-routes.js';
+import { registerLearningRoutes } from './learning-routes.js';
 
 /** 路由注入的装配结果（来自 compose.assemble()）。 */
 export interface AppDeps {
@@ -67,6 +69,8 @@ export interface AppDeps {
   promptLibrary: PromptLibrary;
   /** 知识库（G-01 / WBS 3.3：条目 CRUD + 检索 + 写回 + 导入）。 */
   knowledgeLibrary: KnowledgeLibrary;
+  /** 质量档案（M-QA-01：BHS+成败记录 + 学习闭环按需求评估）。 */
+  qualityArchive: RequirementLearningArchive;
   /** 审计仓储（Postgres 时供日志查询；测试无 pool 时 undefined）。 */
   auditRepository?: AuditRepository;
 }
@@ -226,6 +230,15 @@ export function buildApp(deps: AppDeps, options: BuildAppOptions = {}): FastifyI
   // =========================================================================
 
   registerStageDocumentRoutes(app, { org: deps.org });
+
+  // =========================================================================
+  // 学习闭环（缺口⑱⑲：按需求评估 + 高优先级提示 + AI 建议→人 review→经验入库）
+  // =========================================================================
+
+  registerLearningRoutes(app, {
+    qualityArchive: deps.qualityArchive,
+    knowledgeLibrary: deps.knowledgeLibrary,
+  });
 
   // =========================================================================
   // 观测 / 日志排查（观测诊断 + 最近审计记录）

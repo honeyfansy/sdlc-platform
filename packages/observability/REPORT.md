@@ -11,7 +11,7 @@
 | JSONL 事实文件（Claim Check） | `src/jsonl-sink.ts` | `JsonlSink` 接口 + `FileJsonlSink`（`{dir}/{traceId}/{yyyy-mm}/trace-{traceId}.jsonl`，月份 UTC 分区，`mkdir -p` + append-only）+ `MemoryJsonlSink`（单测 stub）；`sanitizePathSegment` 防路径穿越 |
 | 观测摘要 | `src/impl.ts` | `countTraceEvents`：按 type 分类计数（stage-start/end→stage，gate→gate，human-gate→humanGate，tool-call→toolCall）；`ObservabilityImpl.summarize` = 内存缓冲 + 已落盘 readTrace 合并重算（不重复、不丢失） |
 | OTLP exporter | `src/otlp.ts` | `OtlpExporter` 抽象 + `MockOtlpExporter`（默认，本地 stub）+ `HttpOtlpExporter`（真实 HTTP，Node 内置 `fetch`，**默认不启用**，需显式 endpoint 或 `DLC_OTLP_ENDPOINT` env）；`/api/public/otel/v1/traces` + `x-langfuse-ingestion-version: 4` 头；**必须解析 207 响应体 `errors` 数组**（假成功 bug 防护）；`toOtlpTracePayload` OTLP/JSON 转换（traceId 32 hex / spanId 16 hex） |
-| BHS | `src/bhs.ts` | `computeBhs` 纯函数：`100 - (Rf*15 + Rb*20 + Rh*30 + S*5 + T*2)`，clamp [0,100]；`extractBhsInputs` 从事件流提取 5 类指标（MVP 启发式，见文件头） |
+| BHS | `src/bhs.ts` | `computeBhs` 纯函数：总分 = `100 - Σ(维度扣分×权重)`，clamp [0,100]；权重可配置（默认 `DEFAULT_BHS_WEIGHTS` 15/20/30/5/2，试点后校准）；`computeDimensions` 出五独立维度分（0-100 不带权重）；`extractBhsInputs` 从事件流提取 5 类指标（MVP 启发式，行业命名 planAdherence/toolRepetition/toolHallucination/stepEfficiency/tokenAnomaly，见文件头） |
 | 成本归因（最小） | `src/cost.ts` | `sumTokens` / `tokensByTrace` / `costByTrace`（每百万 token 单价换算 USD） |
 | **成本治理闭环（B4）** | `src/cost.ts` | **F-701** `recordTokenCost`（token→费用，单位成本可配：env `DLC_TOKEN_COST_USD_PER_1K`，缺省占位常量 0.002）；**F-702** `attributeCost`（按 traceId 归因，projectId/stageId 维度留扩展点）；**F-703** `checkSoftThreshold`（累计 ≥ 软阈值 → breach+message，软阈值默认=硬阈值×0.8）；**F-704** `checkHardThreshold`（超支产 `PauseCommand`，**只产出不执行**）；`CostGovernor`（注入 unitCost/软硬阈值，组合 记录→归因→阈值判定→暂停命令，最小累计状态 + `reset`）。详见 `src/cost.md` |
 | 组合 | `src/impl.ts` | `class ObservabilityImpl implements Observability`：emit/emitBatch/summarize/flush 显式实现接缝；构造器注入 sink/exporter；缓冲超限自动落盘 |
@@ -28,7 +28,7 @@
 - `tests/jsonl-sink.test.ts`（9）：路径布局、append/flush/readTrace 往返、跨月分区、跨 trace 一批、traceStoreRef（落盘后/缓冲未落盘/重启回填）、无目录空读、路径净化、月份 UTC。
 - `tests/impl.test.ts`（10）：emit 计数、emitBatch 计数、多 trace 独立、flush 落盘 + summarize 不重复、flush 后新事件合并、flush 触发 exporter 一次、无缓冲不触发、**坏 parent/重复 spanId 事件 emit 不抛错且仍计数（旁路）**、bufferLimit 自动落盘。
 - `tests/otlp.test.ts`（9）：payload 转换（hex id/name/attributes/parent）、UUID 与短 id 确定性、Mock 记录、**207+errors→ok=false 解析 errors（假成功防护）**、207+空 errors→ok=true、200/500、网络异常 status=0、版本 4 头 + content-type + body、authToken 头。
-- `tests/bhs.test.ts`（11）：满分基线、5 类单项扣分、组合线性、clamp 0、干净执行全 0、Rf/Rb/Rh/S/T 提取、computeBhsFromEvents。
+- `tests/bhs.test.ts`（24）：满分基线、5 类单项扣分、组合线性、clamp 0、旧缩写 rf/rb/rh/s/t 兼容读入、默认权重常量、权重自定义（部分覆盖/全量/权重 0/默认等价）、五独立分 computeDimensions（全 100/独立/clamp/不带权重/旧名）、extractBhsInputs 行业命名提取（干净全 0/仅新名/五维提取）、computeBhsFromEvents（总分+五独立分+输入、权重透传）。
 - `tests/cost.test.ts`（20，其中 B4 新增 17）：sumTokens/tokensByTrace/costByTrace（P7 基础 3）+ F-701 换算与 env 默认 + F-702 traceId 归因 + F-703 软阈值（0.8×）+ F-704 超支产 PauseCommand/未超支 null + CostGovernor 组合流程（跨批累计、显式注入、reset、未配硬阈值恒 null）。
 
 ## 4. 旁路与安全约束
@@ -41,7 +41,7 @@
 
 1. **`TraceEvent` 无 `spanType` 字段**（设计文档 v0.3 契约#5 有 `spanType` + `type='trace'` 根事件，生成类型只有 `type`+`parentSpanId`）：本实现由 `type` 派生层级、trace 根为合成节点。若集成阶段需要显式 trace 根事件，需 contracts 侧补类型（见 `span-tree.ts` TODO(seams)）。
 2. **`TraceEvent` 无 `projectId`**：JSONL 目录按 traceId 分区（spec 允许 projectId or traceId），见 `jsonl-sink.ts` TODO(seams)；**成本归因（F-702）MVP 只能按 traceId**，projectId/stageId 维度待 contracts 补字段后扩展（见 `src/cost.md` 遗留 TODO）。
-3. **BHS 提取为 MVP 启发式**：Rf（stage 重入）、Rb（stage-end FAILED）、Rh（tool-call error/failed）、S（步数超预估）、T（token 超基线）——真实判定（plan 差异度、文件覆盖检测等）留集成阶段；`computeBhs` 公式本身精确。
+3. **BHS 提取为 MVP 启发式**：planAdherence（stage 重入，原 Rf）、toolRepetition（stage-end FAILED，原 Rb）、toolHallucination（tool-call error/failed，原 Rh）、stepEfficiency（步数超预估，原 S）、tokenAnomaly（token 超基线，原 T）——真实判定（plan 差异度、文件覆盖检测等）留集成阶段；`computeBhs` 公式本身精确。权重为默认占位（15/20/30/5/2），试点攒数据后校准；下游消费方（如 apps/web 手工同步的 BhsInputs 类型）需按新行业命名人工同步。
 4. **OTLP id 转换**：UUID 去横线直用；非 UUID 短 id 用 sha256 截断（确定性，理论碰撞风险，MVP 可接受）。
 5. **bufferLimit 自动落盘为 fire-and-forget**：`sink.append` 失败会把事件放回缓冲并记 persistenceFailures；同 trace 并发自动落盘存在理论重复追加窗口（append-only 幂等性由集成阶段与 at-least-once 语义对齐）。
 6. **OTLP 导出时机**：MVP 只在 `flush()` 批量导出（Activity 后置）；自动落盘不触发导出。

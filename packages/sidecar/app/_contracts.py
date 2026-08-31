@@ -19,6 +19,7 @@ if str(_GENERATED_DIR) not in sys.path:
 
 # noqa: E402 —— sys.path 注入必须在 import 之前完成
 from generated import (  # noqa: E402,F401
+    ArchitectureSchema,
     ArtifactRef,
     Decision,
     DecidedBy,
@@ -57,6 +58,7 @@ class SandboxConfig(BaseModel):
 
 
 __all__ = [
+    "ArchitectureSchema",
     "ArtifactRef",
     "Decision",
     "DecidedBy",

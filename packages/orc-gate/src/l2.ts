@@ -14,6 +14,14 @@
  *                                         covFront/covTotal + 单需求下限双条件，默认门禁线 80/下限 60，
  *                                         'block' 尾参 = V2 阻断模式；需 L2RuleInput.coverage 提供
  *                                         AC 基线 + 用例映射（缺输入即违规，只严不松）
+ *     git-engineering-completeness[:report-only]
+ *                                         缺口⑨：完整的「修改工程 + 工程 git + 分支」校验——
+ *                                         repo/branch 缺失 → 违规「工程 git/分支不完整」；
+ *                                         产物里没有架构 schema 声明 → 违规「缺架构 schema 声明」，
+ *                                         ':report-only' 参数 = 缺声明最多 flag（标红不阻断），
+ *                                         其余违规一律 block；需 L2RuleInput.gitEngineering
+ *     architecture-schema-valid          缺口⑩：ArchitectureSchema 结构化字段校验（projectId/repo/
+ *                                         branch 必填、repo 形如 git URL）；需 L2RuleInput.architectureSchema
  *   未知规则 = 违规（门禁只严不松 F-1002，避免静默降严）
  *
  * 注意：L2 只出判定（passed/violations），不写 StageState、不做状态转移（AT-3）。
@@ -24,6 +32,7 @@ import type { DriftCheckInput, DriftCheckResult } from '@dlc/contracts-internal'
 import { computeCoverage, MAX_ACS_PER_TEST_CASE } from './coverage.js';
 import { evaluateCoverageGate } from './coverage-gate.js';
 import type { CoverageGateResult } from './coverage-gate.js';
+import { checkGitEngineeringCompleteness, validateArchitectureSchema } from './git-schema.js';
 import type { L2Result, L2RuleInput } from './types.js';
 
 /** driftCheck 纯函数实际所需的最小输入（接缝 DriftCheckInput 的超集） */
@@ -87,6 +96,16 @@ function parseCoverageParams(param: string | undefined): {
 }
 
 /**
+ * 解析 git-engineering-completeness 规则参数：'report-only' → { reportOnly: true }。
+ * 语义：缺架构 schema 声明 → 标红不阻断（decision=flag）；不传该参数时缺声明与
+ * repo/branch 缺失一样按普通违规 block（只严不松）。未知 token 忽略（与覆盖率参数一致）。
+ */
+function parseGitParams(param: string | undefined): { reportOnly: boolean } {
+  if (!param) return { reportOnly: false };
+  return { reportOnly: param.split(',').some((t) => t.trim() === 'report-only') };
+}
+
+/**
  * L2 确定性规则求值：纯函数，同一输入 → 同一 violations。
  * 无规则 → 通过（空违规）；规则为空字符串被 mergeGateConfigs 过滤，此处防御性跳过。
  */
@@ -97,6 +116,10 @@ export function runL2(input: L2RuleInput): L2Result {
   let coverageGate: CoverageGateResult | undefined;
   /** 声明了覆盖率规则但输入缺失（report-only flag，不阻断——V1 语义） */
   let coverageMissing = false;
+  /** git-engineering-completeness：缺架构 schema 声明且 ':report-only' → 标红不阻断（最多 flag） */
+  let gitReportOnly = false;
+  /** git-engineering-completeness：repo/branch 缺失或缺输入等阻断违规 → 整体 block（优先于 report-only 语义） */
+  let gitBlocking = false;
 
   for (const rule of rules) {
     const [id, param] = splitRule(rule);
@@ -187,19 +210,58 @@ export function runL2(input: L2RuleInput): L2Result {
         }
         break;
       }
+      case 'git-engineering-completeness': {
+        // 缺口⑨：完整的「修改工程 + 工程 git + 分支」校验（对照架构 schema 声明）。
+        // ':report-only' 参数 = 缺架构 schema 声明最多 flag（标红不阻断）；repo/branch 缺失、
+        // 缺 git 工程信息输入等其余违规一律 block（只严不松，无法验证即不通过）。
+        const p = parseGitParams(param);
+        if (!input.gitEngineering) {
+          violations.push(
+            `规则 '${rule}': 缺少 git 工程信息输入（repo/branch/架构 schema 声明）—— 无法验证，只严不松`,
+          );
+          gitBlocking = true;
+          break;
+        }
+        const gitResult = checkGitEngineeringCompleteness(input.gitEngineering);
+        for (const v of gitResult.violations) {
+          violations.push(v.message);
+        }
+        if (gitResult.missingSchemaDeclaration && p.reportOnly) {
+          gitReportOnly = true; // 缺架构 schema 声明 + report-only → 标红不阻断（最多 flag）
+        } else if (!gitResult.complete) {
+          gitBlocking = true; // repo/branch 缺失或默认（非 report-only）缺声明 → block
+        }
+        break;
+      }
+      case 'architecture-schema-valid': {
+        // 缺口⑩：对着 ArchitectureSchema 结构化字段校验（projectId/repo/branch 必填、
+        // repo 形如 git URL）。声明了规则但缺 schema 输入 → 违规（只严不松，无法验证即不通过）。
+        if (input.architectureSchema === undefined) {
+          violations.push(`规则 '${rule}': 缺少架构 schema 输入（ArchitectureSchema 文档）—— 无法验证，只严不松`);
+          break;
+        }
+        for (const v of validateArchitectureSchema(input.architectureSchema)) {
+          violations.push(`架构 schema${v.path}: ${v.message}`);
+        }
+        break;
+      }
       default:
         violations.push(`未知 L2 规则 '${rule}'（门禁只严不松，拒绝静默降严）`);
     }
   }
 
-  // decision 仅当覆盖率规则未达标时存在（flag=report-only / block=V2），
-  // 由 GateChainImpl 用于 L2 非通过时的决策；普通规则违规一律 block（只严不松）。
+  // decision 仅当存在非阻断语义时输出（覆盖率未达标 / 缺覆盖率输入 / git 缺 schema 声明
+  // report-only），由 GateChainImpl 用于 L2 非通过时的决策；普通规则违规 + git repo/branch
+  // 缺失一律 block（只严不松）。git 阻断违规优先级最高：一旦存在整体 block，不允许被
+  // report-only 语义降级为 flag。
   const coverageDecision =
-    coverageGate && coverageGate.decision !== 'pass'
-      ? coverageGate.decision
-      : coverageMissing
-        ? 'flag' // 缺少覆盖率输入 = report-only（V1 不阻断），非普通违规 block
-        : undefined;
+    gitBlocking
+      ? undefined
+      : coverageGate && coverageGate.decision !== 'pass'
+        ? coverageGate.decision
+        : coverageMissing || gitReportOnly
+          ? 'flag' // 缺覆盖率输入 / git 缺 schema 声明（report-only）= 标红不阻断
+          : undefined;
 
   return {
     passed: violations.length === 0,

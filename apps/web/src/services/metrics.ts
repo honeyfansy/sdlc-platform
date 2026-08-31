@@ -7,13 +7,18 @@
  */
 import dlcRequest from '@/utils/request';
 
-/** BHS 五类扣分输入（Rf 语义回退 / Rb 实现回退 / Rh 幻觉回退 / S 冗余步数 / T token 异常）。 */
+/** BHS 五类扣分输入（行业命名对齐 DeepEval/RAGAS，见 observability/src/bhs.ts）。 */
 export interface BhsInputs {
-  rf: number;
-  rb: number;
-  rh: number;
-  s: number;
-  t: number;
+  /** 语义回退（Plan Adherence / Loop Detection） */
+  planAdherence: number;
+  /** 实现回退（Tool Repetition / Rework） */
+  toolRepetition: number;
+  /** 幻觉回退（Tool-level Hallucination） */
+  toolHallucination: number;
+  /** 冗余步数（Step Efficiency） */
+  stepEfficiency: number;
+  /** Token 异常消耗（Token Usage Anomaly） */
+  tokenAnomaly: number;
 }
 
 /** BHS 序列单点：一个 trace 的一次 BHS 计算。 */

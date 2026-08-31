@@ -33,6 +33,17 @@ REST 流程（PoC 已实测）：
   （越权即 OpenHandsError → 契约 FAILED）。
 非 readOnly 时保持原行为（产物从 workspace 收集），不动 OpenHands 真实调用链。
 
+git 集成（缺口⑧，见 ``app/git_workspace.py``）：**clone → checkout branch → commit**
+- repo/branch 来自架构 schema（ArchitectureSchema 的 repo/branch）：MVP 优先解析
+  StageContext.documents 里的架构/设计文档（content 为 JSON 时 model_validate_json），
+  回退环境变量 ``DLC_GIT_REPO`` / ``DLC_GIT_BRANCH``；完整架构 schema 结构化接线留阶段 2b；
+- AI 写代码前 ``_ensure_workspace`` 里 ``git clone`` 到 workspace，分支非默认时
+  ``git checkout -b {branch}``；
+- AI 写完产物后 execute 收尾 ``git add -A && git commit -m "feat({stageId}): AI 产物"``，
+  **commit 失败只记日志不抛**（旁路，不阻断产物收集）；
+- 沙箱只读（readOnly）兼容：readOnly 模式**不 clone 不 commit**（工作区只读，
+  产物走沙箱目录），clone/commit 均在非 readOnly 分支执行。
+
 AT-4：不自建锁、不持有跨请求共享状态；AT-6：业务状态 SUCCESS/FAILED 由路由映射 200。
 """
 
@@ -59,6 +70,7 @@ from ._contracts import (
     Type,
 )
 from .executor import StageExecutor
+from .git_workspace import GitError, clone_workspace, commit_workspace, resolve_repo_branch
 
 logger = logging.getLogger(__name__)
 
@@ -169,19 +181,25 @@ class OpenHandsExecutor(StageExecutor):
         if not self.llm_api_key:
             return self._failure("DLC_LLM_API_KEY 未配置，无法调用 LLM", started)
 
-        workspace_dir = self._ensure_workspace(context.projectId, conversation_id)
-        # G-16 沙箱只读：readOnly 时把可写根限定到 sandbox_root，工作区本体只读。
-        sandbox_dir = (
-            self._ensure_sandbox(context.projectId, conversation_id)
-            if self.read_only
-            else None
-        )
-        prompt = self._build_prompt(context, sandbox_dir=sandbox_dir)
+        # 缺口⑧：repo/branch 来源（架构 schema，MVP env+documents 解析，见 git_workspace）。
+        repo, branch = resolve_repo_branch(context)
         try:
+            workspace_dir = self._ensure_workspace(
+                context.projectId, conversation_id, repo=repo, branch=branch
+            )
+            # G-16 沙箱只读：readOnly 时把可写根限定到 sandbox_root，工作区本体只读。
+            sandbox_dir = (
+                self._ensure_sandbox(context.projectId, conversation_id)
+                if self.read_only
+                else None
+            )
+            prompt = self._build_prompt(context, sandbox_dir=sandbox_dir)
             cid = self._create_conversation(conversation_id, prompt, workspace_dir)
             self._run(cid)
             status = self._wait(cid)
         except (OpenHandsError, httpx.HTTPError) as exc:
+            # 覆盖 git clone 失败（GitError → OpenHandsError）与 Agent Server 调用失败，
+            # 一律折叠为契约 FAILED（不穿透路由）。
             return self._failure(f"OpenHands 调用失败：{type(exc).__name__}: {str(exc)[:300]}", started)
 
         if status not in ("finished", "completed"):
@@ -196,6 +214,10 @@ class OpenHandsExecutor(StageExecutor):
             conversation_id,
             sandbox_root=self.sandbox_root if sandbox_dir is not None else None,
         )
+        # 缺口⑧：AI 写完产物后 git commit（git add -A && git commit -m "feat({stageId}): AI 产物"）。
+        # 仅非 readOnly 且配置了 repo 时提交；失败只记日志不抛（旁路，不阻断产物收集）。
+        if repo and not self.read_only:
+            commit_workspace(workspace_dir, context.stageId.value)
         duration_ms = int((time.monotonic() - started) * 1000)
         return StageResult(
             status=Status1.SUCCESS,
@@ -328,10 +350,28 @@ class OpenHandsExecutor(StageExecutor):
             )
         return prompt
 
-    def _ensure_workspace(self, project_id: str, conversation_id: str) -> Path:
-        """宿主侧 workspace 目录（挂载到 Agent Server 容器 /workspace/{conversation_id}）。"""
+    def _ensure_workspace(
+        self,
+        project_id: str,
+        conversation_id: str,
+        repo: str | None = None,
+        branch: str | None = None,
+    ) -> Path:
+        """宿主侧 workspace 目录（挂载到 Agent Server 容器 /workspace/{conversation_id}）。
+
+        缺口⑧：配置了 repo 且**非 readOnly** 时，AI 写代码前先 ``git clone`` 到该目录，
+        分支非默认分支时 ``git checkout -b {branch}``；clone 失败抛 OpenHandsError
+        （配置了仓库却 clone 不了 → 契约 FAILED，比静默跑空更诚实）。
+        readOnly 模式不 clone（工作区只读，产物走沙箱目录），保持原 mkdir 行为。
+        """
         d = self.workspace_base / conversation_id
-        d.mkdir(parents=True, exist_ok=True)
+        if repo and not self.read_only:
+            try:
+                clone_workspace(repo, branch, d)
+            except GitError as exc:
+                raise OpenHandsError(f"git clone 失败：{exc}") from exc
+        else:
+            d.mkdir(parents=True, exist_ok=True)
         return d
 
     def _ensure_sandbox(self, project_id: str, conversation_id: str) -> Path:
