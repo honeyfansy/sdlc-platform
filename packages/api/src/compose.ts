@@ -307,6 +307,20 @@ export async function assemble(options: AssembleOptions = {}): Promise<ComposedR
     },
   };
 
+  // ---- C2：阶段负责人源（arch 负责人 username → archSchema.author → commit 作者）----
+  const stageOwnerSource = async (stageId: string, projectId: string): Promise<string | undefined> => {
+    try {
+      const assignments = await org.stageAssignments.listByRequirement(projectId);
+      const assignment = assignments.find((a) => a.stageId === stageId);
+      const ownerId = assignment?.ownerIds?.[0];
+      if (ownerId === undefined) return undefined;
+      const user = await org.users.get(ownerId);
+      return user?.username ?? user?.name;
+    } catch {
+      return undefined;
+    }
+  };
+
   // 校验历史（缺口⑤）：每次校验留痕，按需求查询/diff/导出。
   const validationHistory = new InMemoryValidationHistory();
 
@@ -333,6 +347,7 @@ export async function assemble(options: AssembleOptions = {}): Promise<ComposedR
       : {}),
     qualityArchive,
     stageDocumentSource,
+    stageOwnerSource,
     validationHistory,
     gateManualStages: options.gateManualStages ?? false, // 阶段 2 门控调度（生产 server.ts 显式 true）
     ...(options.namespace !== undefined ? { namespace: options.namespace } : {}),

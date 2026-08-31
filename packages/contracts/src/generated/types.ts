@@ -32,6 +32,10 @@ export interface ArchitectureSchema {
    * 测试命令
    */
   testCommand?: string;
+  /**
+   * 架构/设计阶段负责人用户名（C2：commit 作者，邮箱=username@pkfare.com）
+   */
+  author?: string;
 }
 /**
  * 契约#2 产物引用（Claim Check）
@@ -299,6 +303,7 @@ export interface StageContext {
     content: string;
   }[];
   archSchema?: ArchitectureSchema1;
+  stageSchema?: StageSchemaDefinition;
   traceId: string;
 }
 /**
@@ -326,6 +331,30 @@ export interface ArchitectureSchema1 {
    * 测试命令
    */
   testCommand?: string;
+  /**
+   * 架构/设计阶段负责人用户名（C2：commit 作者，邮箱=username@pkfare.com）
+   */
+  author?: string;
+}
+/**
+ * 当前阶段的 schema 定义文件（C1：每阶段各一套给 AI 的结构定义，默认+可覆盖，随模板快照）
+ */
+export interface StageSchemaDefinition {
+  id: string;
+  stageId: string;
+  /**
+   * schema 定义名（如「架构 schema」）
+   */
+  name?: string;
+  /**
+   * JSON Schema 定义内容（定义该阶段给 AI 的结构化字段）
+   */
+  schemaContent: string;
+  /**
+   * 该阶段负责人用户名（C2：commit 作者/流转 author，邮箱=username@pkfare.com）
+   */
+  author?: string;
+  version?: string;
 }
 /**
  * 人上传/粘贴的阶段文档（文档驱动 SDLC：每个阶段一份独立文档，产品随时上传/粘贴）
@@ -353,6 +382,26 @@ export interface StageResult {
   gateReport?: GateReport;
   failure?: Failure;
   metrics: Metrics;
+}
+/**
+ * 阶段 schema 定义文件（每个阶段给 AI 的结构化信息的 JSON Schema 定义；默认一套 + 负责人可覆盖，随模板快照锁定）
+ */
+export interface StageSchemaDefinition1 {
+  id: string;
+  stageId: string;
+  /**
+   * schema 定义名（如「架构 schema」）
+   */
+  name?: string;
+  /**
+   * JSON Schema 定义内容（定义该阶段给 AI 的结构化字段）
+   */
+  schemaContent: string;
+  /**
+   * 该阶段负责人用户名（C2：commit 作者/流转 author，邮箱=username@pkfare.com）
+   */
+  author?: string;
+  version?: string;
 }
 /**
  * 测试结果报告（测试阶段的产物：通过/失败清单 + 覆盖率 + 成功/失败率统计）

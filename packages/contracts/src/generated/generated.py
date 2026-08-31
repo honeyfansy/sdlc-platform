@@ -30,6 +30,10 @@ class ArchitectureSchema(BaseModel):
         None, description='CI 构建命令（CI 融入开发/测试阶段）'
     )
     testCommand: str | None = Field(None, description='测试命令')
+    author: str | None = Field(
+        None,
+        description='架构/设计阶段负责人用户名（C2：commit 作者，邮箱=username@pkfare.com）',
+    )
 
 
 class Type(Enum):
@@ -388,6 +392,23 @@ class Status1(Enum):
     NEEDS_REVIEW = 'NEEDS_REVIEW'
 
 
+class StageSchemaDefinition(BaseModel):
+    model_config = ConfigDict(
+        extra='forbid',
+    )
+    id: str
+    stageId: str
+    name: str | None = Field(None, description='schema 定义名（如「架构 schema」）')
+    schemaContent: str = Field(
+        ..., description='JSON Schema 定义内容（定义该阶段给 AI 的结构化字段）'
+    )
+    author: str | None = Field(
+        None,
+        description='该阶段负责人用户名（C2：commit 作者/流转 author，邮箱=username@pkfare.com）',
+    )
+    version: str | None = None
+
+
 class Status2(Enum):
     PENDING = 'pending'
     IN_PROGRESS = 'in-progress'
@@ -555,6 +576,10 @@ class StageContext(BaseModel):
     archSchema: ArchitectureSchema | None = Field(
         None,
         description='给 AI 的架构 schema 文档（工程/git/分支/测试服务依赖的结构化字段，直通执行上下文，替代 documents JSON 解析）',
+    )
+    stageSchema: StageSchemaDefinition | None = Field(
+        None,
+        description='当前阶段的 schema 定义文件（C1：每阶段各一套给 AI 的结构定义，默认+可覆盖，随模板快照）',
     )
     traceId: constr(pattern=r'^[0-9a-fA-F]{32}$')
 

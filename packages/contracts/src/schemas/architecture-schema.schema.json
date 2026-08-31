@@ -12,6 +12,7 @@
     "branch": { "type": "string", "description": "分支名（架构/设计文档里定义）" },
     "services": { "type": "array", "items": { "type": "string" }, "description": "测试所需运行服务/依赖关系" },
     "buildCommand": { "type": "string", "description": "CI 构建命令（CI 融入开发/测试阶段）" },
-    "testCommand": { "type": "string", "description": "测试命令" }
+    "testCommand": { "type": "string", "description": "测试命令" },
+    "author": { "type": "string", "description": "架构/设计阶段负责人用户名（C2：commit 作者，邮箱=username@pkfare.com）" }
   }
 }

@@ -78,6 +78,7 @@ import type {
   StageContext,
   StageNode,
   StageResult,
+  StageSchemaDefinition,
   StageState,
   TemplateRef,
   TraceEvent,
@@ -194,6 +195,17 @@ export interface FlowEngineOptions {
    */
   resolveStageInputFilter?: (stageId: string) => string[] | undefined;
   /**
+   * C1：读当前阶段的 schema 定义文件（StageSchemaDefinition，给 AI 的结构化定义）。
+   * 纯函数注入：给定 stageId，返回该阶段的 schema 定义（默认一套 + 负责人可覆盖）。
+   * buildStageContext 填 StageContext.stageSchema，供 sidecar 按定义交接结构化信息。
+   */
+  stageSchemaSource?: (stageId: string) => Promise<StageSchemaDefinition | undefined>;
+  /**
+   * C2：读阶段负责人用户名（架构/设计阶段负责人 → commit 作者 author，邮箱 username@pkfare.com）。
+   * 纯函数注入：给定 stageId + projectId，返回负责人用户名。buildStageContext 填 archSchema.author。
+   */
+  stageOwnerSource?: (stageId: string, projectId: string) => Promise<string | undefined>;
+  /**
    * 可选：打回/回退次数按阶段（模板）可配置（E2，MVP）。
    * 纯函数注入：给定 stageId 返回该阶段的回退上限覆盖 `{maxRollbacks, maxCrRejects}`，
    * 字段缺省 = 回退引擎全局默认（FlowEngineOptions.maxRollbacks / maxCrRejects）；
@@ -256,6 +268,12 @@ export class FlowEngineImpl implements FlowEngine {
   private readonly resolveReworkLimits:
     | ((stageId: string) => { maxRollbacks?: number; maxCrRejects?: number } | undefined)
     | undefined;
+  private readonly stageSchemaSource:
+    | ((stageId: string) => Promise<StageSchemaDefinition | undefined>)
+    | undefined;
+  private readonly stageOwnerSource:
+    | ((stageId: string, projectId: string) => Promise<string | undefined>)
+    | undefined;
   /** 校验历史记录 id 的进程内单调计数器（vh-<seq>，缺口⑤）。 */
   private validationSeq = 0;
 
@@ -281,6 +299,8 @@ export class FlowEngineImpl implements FlowEngine {
     this.autoRework = options.autoRework ?? false;
     this.resolveStageInputFilter = options.resolveStageInputFilter;
     this.resolveReworkLimits = options.resolveReworkLimits;
+    this.stageSchemaSource = options.stageSchemaSource;
+    this.stageOwnerSource = options.stageOwnerSource;
   }
 
   // =========================================================================
@@ -1135,6 +1155,26 @@ export class FlowEngineImpl implements FlowEngine {
         }
       }
     }
+    // C1：读当前阶段的 schema 定义文件（每阶段各一套给 AI 的结构定义，默认+可覆盖）。
+    let stageSchema: StageSchemaDefinition | undefined;
+    if (this.stageSchemaSource !== undefined) {
+      try {
+        stageSchema = await this.stageSchemaSource(stageId);
+      } catch {
+        // schema 源不可用：静默降级（旁路）。
+      }
+    }
+    // C2：读阶段负责人用户名，填 archSchema.author（commit 作者，邮箱 username@pkfare.com）。
+    if (archSchema !== undefined && this.stageOwnerSource !== undefined) {
+      try {
+        const owner = await this.stageOwnerSource('arch', runtime.projectId);
+        if (owner !== undefined && archSchema.author === undefined) {
+          archSchema = { ...archSchema, author: owner };
+        }
+      } catch {
+        // 负责人源不可用：静默降级。
+      }
+    }
     return {
       projectId: runtime.projectId,
       // TODO(seams): 模板 stageId 为自由字符串，而 StageContext.stageId 收窄为阶段库
@@ -1143,6 +1183,7 @@ export class FlowEngineImpl implements FlowEngine {
       stageInputs: inputs,
       ...(documents.length > 0 ? { documents } : {}),
       ...(archSchema !== undefined ? { archSchema } : {}),
+      ...(stageSchema !== undefined ? { stageSchema } : {}),
       traceId: traceIdFor(runtime.workflowId, stageId),
     };
   }

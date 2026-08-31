@@ -1,0 +1,17 @@
+{
+  "$schema": "http://json-schema.org/draft-07/schema#",
+  "$id": "https://dlc/contracts/stage-schema-definition.schema.json",
+  "title": "StageSchemaDefinition",
+  "description": "阶段 schema 定义文件（每个阶段给 AI 的结构化信息的 JSON Schema 定义；默认一套 + 负责人可覆盖，随模板快照锁定）",
+  "type": "object",
+  "required": ["id", "stageId", "schemaContent"],
+  "additionalProperties": false,
+  "properties": {
+    "id": { "type": "string" },
+    "stageId": { "type": "string" },
+    "name": { "type": "string", "description": "schema 定义名（如「架构 schema」）" },
+    "schemaContent": { "type": "string", "description": "JSON Schema 定义内容（定义该阶段给 AI 的结构化字段）" },
+    "author": { "type": "string", "description": "该阶段负责人用户名（C2：commit 作者/流转 author，邮箱=username@pkfare.com）" },
+    "version": { "type": "string" }
+  }
+}
