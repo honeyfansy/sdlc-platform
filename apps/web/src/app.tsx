@@ -1,7 +1,8 @@
 // 运行时配置
 
-import type { RunTimeLayoutConfig } from '@umijs/max';
+import { history, type RunTimeLayoutConfig } from '@umijs/max';
 import { App as AntdApp } from 'antd';
+import { loadCurrentUser } from '@/utils/auth';
 
 /**
  * 用 antd <App> 包裹整棵应用树，使 message/modal/notification 走 context
@@ -15,6 +16,17 @@ export function rootContainer(container: React.ReactNode) {
 // 更多信息见文档：https://umijs.org/docs/api/runtime-config#getinitialstate
 export async function getInitialState(): Promise<{ name: string }> {
   return { name: 'ai-dlc-l2' };
+}
+
+/**
+ * 路由守卫：未登录时跳转到 /login（登录页本身除外）。
+ * 登录态由 Login 页 saveCurrentUser 写入 localStorage，这里每次路由变化时校验。
+ */
+export function onRouteChange({ location }: { location: { pathname?: string } }) {
+  const pathname = location.pathname ?? '';
+  if (pathname !== '/login' && !loadCurrentUser()) {
+    history.push('/login');
+  }
 }
 
 export const layout: RunTimeLayoutConfig = () => {
