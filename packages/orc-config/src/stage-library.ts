@@ -1,5 +1,5 @@
 /**
- * M-ORC-05 — F-1000a 阶段库（9 预置阶段）。
+ * M-ORC-05 — F-1000a 阶段库（10 预置阶段）。
  *
  * 平台预置阶段库，团队只能从库中挑选组装（F-1000b），**不开放创建全新阶段**。
  * 每阶段自带：默认产物类型 / 门禁默认（L1/L2/L3）/ 人工把关默认（契约#4）/ 提示词默认 / 默认 mode / 默认 optional / 必做标记。
@@ -7,7 +7,12 @@
  */
 import type { FlowTemplate, GateConfig, HumanGateConfig } from '@dlc/contracts';
 
-/** 阶段库 id（与 @dlc/contracts 的 StageNode.libraryRef 一致，9 预置阶段） */
+/**
+ * 阶段库 id（10 预置阶段）。
+ * 注：'cr' 为阶段库先行（缺口⑦ 小循环：dev→cr→test）；@dlc/contracts 的
+ * StageNode.libraryRef 联合（契约已冻结）暂未含 'cr'，orc-flow 默认模板侧以
+ * `as StageNode['libraryRef']` 桥接（见 default-template.ts），契约解冻后移除。
+ */
 export type StageLibraryId =
   | 'prepare'
   | 'req'
@@ -15,6 +20,7 @@ export type StageLibraryId =
   | 'test-prep'
   | 'test-case'
   | 'dev'
+  | 'cr'
   | 'test'
   | 'doc'
   | 'cicd';
@@ -26,6 +32,7 @@ export const STAGE_LIBRARY_IDS: readonly StageLibraryId[] = [
   'test-prep',
   'test-case',
   'dev',
+  'cr',
   'test',
   'doc',
   'cicd',
@@ -54,7 +61,7 @@ export interface StageDefinition {
 }
 
 /**
- * F-1000a 阶段库（9 预置阶段）。
+ * F-1000a 阶段库（10 预置阶段）。
  *
  * 门禁/人工默认来源：§5.3 阶段库表（L1 规范 / L2 矛盾检测 / L3 shadow / 人工节点默认开关）。
  * 注：schema / evaluatorRef / promptRef 均为引用名占位，真实内容存储（schema 库 / 提示词仓库 /
@@ -146,11 +153,27 @@ export const STAGE_LIBRARY: Readonly<Record<StageLibraryId, StageDefinition>> = 
     defaultOptional: false,
     mandatory: true,
   },
+  cr: {
+    libraryRef: 'cr',
+    name: '代码评审（小循环）',
+    nature: 'ai-driven',
+    artifactTypes: ['code-review-result'],
+    // 评审结论由 CodeReviewResult（契约已冻结）承载：verdict=reject → 经节点 rejectToStepKey='dev'
+    // 打回开发（现有 rollbackTo + 人工 submitDecision reject 路径）。
+    // TODO(缺口⑦ 第 2 步)：自动回流 —— verdict=reject / failed>0 免人工 submitDecision 直接打回，
+    //   MVP 先走「needs-review/blocked + rejectToStepKey → 人工 submitDecision reject 打回」。
+    defaultGates: {},
+    defaultPromptRef: 'prompt/cr',
+    defaultHumanGate: { enabled: false },
+    defaultMode: 'ai',
+    defaultOptional: false,
+    mandatory: false,
+  },
   test: {
     libraryRef: 'test',
     name: '测试',
     nature: 'ai-driven',
-    artifactTypes: ['test-result'],
+    artifactTypes: ['test-result-report'],
     defaultGates: {},
     defaultPromptRef: 'prompt/test',
     defaultHumanGate: { enabled: false },

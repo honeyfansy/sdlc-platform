@@ -82,24 +82,34 @@ def _run_git(
 # ----------------------------------------------------------------------
 
 
-def _parse_arch_document(doc) -> tuple[str | None, str | None]:
-    """从单个文档尝试解析 ArchitectureSchema 的 repo/branch。
+def parse_arch_document(doc) -> ArchitectureSchema | None:
+    """把单个文档解析为 ArchitectureSchema（repo/branch/buildCommand 的**统一来源**）。
 
     只尝试**可能是架构/设计文档**的（stageId 为 arch，或标题含架构/architecture/design），
     content 须为 JSON 且能通过 ``ArchitectureSchema`` 校验（含必填 projectId/repo/branch）。
-    解析失败返回 (None, None)（不抛，静默跳过该文档）。
+    解析失败返回 None（不抛，静默跳过该文档）。
+
+    git_workspace（缺口⑧，repo/branch）与 ci_build（缺口⑯，buildCommand）共用本函数，
+    保证架构 schema 的文档解析方式单一（同一识别规则 + 同一校验）。
     """
     title = (doc.title or "").lower()
     if doc.stageId not in _ARCH_DOC_STAGE_IDS and not any(
         kw in title for kw in _ARCH_TITLE_KEYWORDS
     ):
-        return None, None
+        return None
     content = (doc.content or "").strip()
     if not content.startswith("{"):
-        return None, None  # 非 JSON 正文（markdown 等），跳过
+        return None  # 非 JSON 正文（markdown 等），跳过
     try:
-        arch = ArchitectureSchema.model_validate_json(content)
+        return ArchitectureSchema.model_validate_json(content)
     except ValueError:  # 非 JSON 或不符合 ArchitectureSchema（含必填 projectId/repo/branch）
+        return None
+
+
+def _parse_arch_document(doc) -> tuple[str | None, str | None]:
+    """从单个文档尝试解析 ArchitectureSchema 的 repo/branch（见 :func:`parse_arch_document`）。"""
+    arch = parse_arch_document(doc)
+    if arch is None:
         return None, None
     return (arch.repo or None), (arch.branch or None)
 

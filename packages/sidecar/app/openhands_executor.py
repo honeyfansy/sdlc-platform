@@ -44,6 +44,16 @@ git 集成（缺口⑧，见 ``app/git_workspace.py``）：**clone → checkout 
 - 沙箱只读（readOnly）兼容：readOnly 模式**不 clone 不 commit**（工作区只读，
   产物走沙箱目录），clone/commit 均在非 readOnly 分支执行。
 
+CI 构建融入（缺口⑯，见 ``app/ci_build.py``）：dev/test（及 cicd，即 _CODE_STAGES）
+阶段在 AI 产物生成后按架构 schema（ArchitectureSchema.buildCommand）执行构建：
+- buildCommand 来源（MVP 分层）：优先解析 StageContext.documents 里的架构/设计文档
+  （与 git_workspace 的 repo/branch 共用同一文档解析），回退环境变量
+  ``DLC_BUILD_COMMAND``；
+- 构建在**产物所在目录**执行（非 readOnly 为 workspace，readOnly 为沙箱目录），
+  失败（非零退出码）→ 契约 FAILED（failure.code='CI_BUILD_FAILED'，reason 含 stderr
+  摘要）；无 buildCommand → 跳过构建（不阻断）；
+- **CD 暂不做**（缺口⑯ 只融入 CI 构建，不涉及部署）。
+
 AT-4：不自建锁、不持有跨请求共享状态；AT-6：业务状态 SUCCESS/FAILED 由路由映射 200。
 """
 
@@ -70,6 +80,7 @@ from ._contracts import (
     Type,
 )
 from .executor import StageExecutor
+from .ci_build import BuildError, resolve_build_command, run_build
 from .git_workspace import GitError, clone_workspace, commit_workspace, resolve_repo_branch
 
 logger = logging.getLogger(__name__)
@@ -214,6 +225,22 @@ class OpenHandsExecutor(StageExecutor):
             conversation_id,
             sandbox_root=self.sandbox_root if sandbox_dir is not None else None,
         )
+        # 缺口⑯：CI 构建融入 dev/test 阶段（_CODE_STAGES = dev/test/cicd）——
+        # AI 产物生成后按架构 schema buildCommand 执行构建，在**产物所在目录**执行
+        # （非 readOnly 为 workspace，readOnly 为沙箱目录，产物与代码同处）。
+        # 构建失败（非零退出码）→ 契约 FAILED（code='CI_BUILD_FAILED'，reason 含 stderr
+        # 摘要，与 git clone 失败的折叠语义一致）；无 buildCommand → 跳过构建（不阻断）。
+        # CD 暂不做（见 app/ci_build.py）。
+        if context.stageId.value in _CODE_STAGES:
+            build_dir = sandbox_dir if sandbox_dir is not None else workspace_dir
+            build_command = resolve_build_command(context)
+            if build_command:
+                try:
+                    run_build(build_command, build_dir)
+                except BuildError as exc:
+                    return self._failure(
+                        f"CI 构建失败：{exc}", started, code="CI_BUILD_FAILED"
+                    )
         # 缺口⑧：AI 写完产物后 git commit（git add -A && git commit -m "feat({stageId}): AI 产物"）。
         # 仅非 readOnly 且配置了 repo 时提交；失败只记日志不抛（旁路，不阻断产物收集）。
         if repo and not self.read_only:
@@ -444,12 +471,12 @@ class OpenHandsExecutor(StageExecutor):
             )
         return artifacts
 
-    def _failure(self, reason: str, started: float) -> StageResult:
+    def _failure(self, reason: str, started: float, code: str = "OPENHANDS_FAILED") -> StageResult:
         duration_ms = int((time.monotonic() - started) * 1000)
-        logger.warning("OpenHandsExecutor FAILED: %s", reason)
+        logger.warning("OpenHandsExecutor FAILED（%s）: %s", code, reason)
         return StageResult(
             status=Status1.FAILED,
             artifacts=[],
-            failure=Failure(code="OPENHANDS_FAILED", reason=reason, retryable=True),
+            failure=Failure(code=code, reason=reason, retryable=True),
             metrics=Metrics(tokens=0, durationMs=duration_ms, retries=0),
         )

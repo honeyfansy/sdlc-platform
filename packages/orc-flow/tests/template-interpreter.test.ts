@@ -57,6 +57,27 @@ describe('buildExecutionPlan（Kahn 拓扑排序 + 环检测）', () => {
     expect(plan.orderedStageIds).toHaveLength(DEFAULT_TEMPLATE.nodes.length);
   });
 
+  it('小循环（缺口⑦）：默认模板 dev→cr→test 拓扑 + cr/test 均 rejectToStepKey=dev', () => {
+    const plan = buildExecutionPlan(DEFAULT_TEMPLATE);
+    const index = new Map(plan.orderedStageIds.map((id, i) => [id, i]));
+    const cr = plan.nodes.get('cr');
+    const test = plan.nodes.get('test');
+
+    // cr 存在且挂在 dev 之后（依赖 dev），test 依赖 cr（而非直接依赖 dev）
+    expect(cr).toBeDefined();
+    expect(cr?.dependsOn).toEqual([{ nodeId: 'dev', waitFor: 'all' }]);
+    expect(cr?.optional).toBe(false);
+    expect(cr?.mode).toBe('ai');
+    expect(test?.dependsOn.map((d) => d.nodeId)).toEqual(['cr', 'test-case']);
+    // 拓扑序：dev 先于 cr 先于 test
+    expect(index.get('dev')).toBeLessThan(index.get('cr') ?? -1);
+    expect(index.get('cr')).toBeLessThan(index.get('test') ?? -1);
+
+    // 失败打回（缺口⑦）：CR 不过 / 测试不过均打回 dev（StageNode 顶层 rejectToStepKey）
+    expect(cr?.rejectToStepKey).toBe('dev');
+    expect(test?.rejectToStepKey).toBe('dev');
+  });
+
   it('确定性：相同输入两次排序结果一致', () => {
     const a = buildExecutionPlan(DEFAULT_TEMPLATE);
     const b = buildExecutionPlan(DEFAULT_TEMPLATE);

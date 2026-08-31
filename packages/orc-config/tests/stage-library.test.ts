@@ -1,5 +1,5 @@
 /**
- * F-1000a 阶段库：9 预置阶段，各自带默认产物类型/门禁默认/人工把关默认/提示词默认。
+ * F-1000a 阶段库：10 预置阶段，各自带默认产物类型/门禁默认/人工把关默认/提示词默认。
  */
 import { describe, it, expect } from 'vitest';
 import {
@@ -9,9 +9,9 @@ import {
 } from '../src/stage-library.js';
 import { validateFlowTemplate } from '../src/validator.js';
 
-describe('F-1000a 阶段库（9 预置阶段）', () => {
-  it('恰好 9 个预置阶段，id 与 contracts 的 libraryRef 一致', () => {
-    expect(STAGE_LIBRARY_IDS).toHaveLength(9);
+describe('F-1000a 阶段库（10 预置阶段）', () => {
+  it('恰好 10 个预置阶段（cr 为阶段库先行；contracts libraryRef 联合解冻后对齐）', () => {
+    expect(STAGE_LIBRARY_IDS).toHaveLength(10);
     expect(Object.keys(STAGE_LIBRARY).sort()).toEqual([...STAGE_LIBRARY_IDS].sort());
     for (const id of STAGE_LIBRARY_IDS) {
       const def = STAGE_LIBRARY[id];
@@ -26,14 +26,30 @@ describe('F-1000a 阶段库（9 预置阶段）', () => {
     }
   });
 
-  it('必做/可选语义：test-case 必做、test-prep 与 cicd 可选，其余核心阶段必做', () => {
+  it('必做/可选语义：test-case 必做、test-prep/cr 与 cicd 可选，其余核心阶段必做', () => {
     expect(STAGE_LIBRARY['test-case'].mandatory).toBe(true);
     expect(STAGE_LIBRARY['test-prep'].mandatory).toBe(false);
     expect(STAGE_LIBRARY['test-prep'].defaultOptional).toBe(true);
     expect(STAGE_LIBRARY.cicd.mandatory).toBe(false);
+    expect(STAGE_LIBRARY.cr.mandatory).toBe(false); // 小循环 cr 可选（默认模板里启用）
     for (const id of ['prepare', 'req', 'arch', 'dev', 'test', 'doc'] as const) {
       expect(STAGE_LIBRARY[id].mandatory, `阶段 ${id} 应为必做`).toBe(true);
     }
+  });
+
+  it('小循环（缺口⑦）cr 阶段：代码评审（第二双眼睛），产出 code-review-result，打回语义默认不阻断', () => {
+    const cr = STAGE_LIBRARY.cr;
+    expect(cr.name).toBe('代码评审（小循环）');
+    expect(cr.nature).toBe('ai-driven');
+    expect(cr.artifactTypes).toEqual(['code-review-result']);
+    expect(cr.defaultPromptRef).toBe('prompt/cr');
+    expect(cr.defaultMode).toBe('ai');
+    expect(cr.defaultOptional).toBe(false);
+    expect(cr.defaultHumanGate?.enabled).toBe(false); // 评审结论（CodeReviewResult）驱动，人工 Gate 默认关
+  });
+
+  it('test 阶段默认产物类型为测试结果报告（TestResultReport，契约已冻结）', () => {
+    expect(STAGE_LIBRARY.test.artifactTypes).toEqual(['test-result-report']);
   });
 
   it('门禁默认符合 §5.3 表：test-case 带覆盖率门禁、dev 带 L3 shadow、test-case 人工把关阻断', () => {
