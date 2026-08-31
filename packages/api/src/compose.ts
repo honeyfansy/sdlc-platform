@@ -27,11 +27,12 @@
 import type {
   ArtifactStore,
   ConfigService,
+  FlowEngine,
   StageDocumentSource,
   ToolExecutor,
   ToolHealth,
 } from '@dlc/contracts-internal';
-import type { FlowTemplate, StageConfig, StageContext, StageResult } from '@dlc/contracts';
+import type { FlowTemplate, PipelineJson, StageConfig, StageContext, StageResult } from '@dlc/contracts';
 import { Pool } from 'pg';
 import {
   ArtifactStoreImpl,
@@ -70,6 +71,21 @@ import {
 } from '@dlc/org';
 import { InMemoryPromptLibrary, type PromptLibrary } from '@dlc/prompt-library';
 import { InMemoryKnowledgeLibrary, type KnowledgeLibrary } from '@dlc/knowledge-base';
+// #3 Temporal 统一：Temporal 模式（真实 Temporal client 启 workflow）的引擎实现。
+// AT-1 边界：api（组合根）允许 import @dlc/worker（见 eslint.config.js DEP_RULES + architecture-check.ts）。
+import { createTemporalFlowEngine } from '@dlc/worker';
+
+/**
+ * 引擎运行时视图：FlowEngine 写命令 + 只读观测方法（FlowEngineImpl 与 TemporalFlowEngine 均实现）。
+ * 只读方法返回类型为「同步值 | Promise」联合 —— 内存引擎同步返回、Temporal 引擎经 Query 异步返回，
+ * 路由层 await 后统一消费（Fastify async handler 自动展平）。
+ */
+export interface EngineRuntime extends FlowEngine {
+  getPipeline(projectId: string): PipelineJson | Promise<PipelineJson>;
+  isRunning(projectId: string): boolean | Promise<boolean>;
+  getStageConfigs(projectId: string): Record<string, StageConfig> | Promise<Record<string, StageConfig>>;
+  listRunningWorkflows(): string[] | Promise<string[]>;
+}
 
 /** 确定性成功结果（所有阶段缺省输出；真实边车返回前仅作占位）。 */
 export const MOCK_SUCCESS_RESULT: StageResult = {
@@ -126,12 +142,26 @@ export interface AssembleOptions {
   resolveTemplate?: (projectId: string) => Promise<FlowTemplate>;
   /** 门控调度（阶段 2）：true 时 manual 阶段等上传文档 + transitionStage 手动流转；默认 false（全自动）。 */
   gateManualStages?: boolean;
+  /**
+   * Temporal 模式（#3 Temporal 统一）：传入后 flowEngine 用 @dlc/worker 的 TemporalFlowEngine
+   * （真实 Temporal client 启 workflow：断点续跑 = durable execution，防双跑 = REJECT_DUPLICATE）；
+   * 缺省 undefined = FlowEngineImpl（orc-flow 内存引擎，测试/开发，现有用例零改动）。
+   * 装配时要求 worker 侧已起对应 Temporal worker（同 taskQueue）消费 workflow 任务。
+   */
+  temporal?: {
+    /** Temporal frontend gRPC 地址（如 127.0.0.1:7233；Connection.lazy 首次 RPC 才连接）。 */
+    address: string;
+    /** workflow 所在 taskQueue（与 worker 注册的 taskQueue 必须一致）。 */
+    taskQueue: string;
+    /** namespace（缺省 'default'，与 @dlc/worker server.ts 一致）。 */
+    namespace?: string;
+  };
 }
 
 /** assemble() 返回的装配结果（供路由注入 / 测试断言）。 */
 export interface ComposedRuntime {
-  /** 引擎实例（具体类，可调 getPipeline/isRunning/listRunningWorkflows）。 */
-  flowEngine: FlowEngineImpl;
+  /** 引擎实例（EngineRuntime：FlowEngine 写命令 + 只读观测；Temporal 模式 = TemporalFlowEngine）。 */
+  flowEngine: EngineRuntime;
   artifactStore: ArtifactStore;
   configService: ConfigService;
   observability: ObservabilityImpl;
@@ -253,7 +283,21 @@ export async function assemble(options: AssembleOptions = {}): Promise<ComposedR
     ...(options.now !== undefined ? { now: options.now } : {}),
     resolveTemplate: options.resolveTemplate ?? defaultResolveTemplate,
   };
-  const flowEngine = new FlowEngineImpl(flowEngineOptions);
+
+  // #3 Temporal 统一：Temporal 模式（真实 Temporal client 启 workflow，断点续跑/生产部署）
+  // 与内存模式（FlowEngineImpl，测试/开发）二选一；不传 temporal → 回退 FlowEngineImpl（向后兼容）。
+  let flowEngine: EngineRuntime;
+  if (options.temporal !== undefined) {
+    flowEngine = createTemporalFlowEngine({
+      address: options.temporal.address,
+      taskQueue: options.temporal.taskQueue,
+      namespace: options.temporal.namespace,
+      resolveTemplate: options.resolveTemplate ?? defaultResolveTemplate,
+      gateManualStages: options.gateManualStages ?? false,
+    });
+  } else {
+    flowEngine = new FlowEngineImpl(flowEngineOptions);
+  }
 
   return {
     flowEngine,

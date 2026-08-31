@@ -68,6 +68,9 @@ importers:
       '@dlc/tool-client':
         specifier: workspace:^
         version: link:../tool-client
+      '@dlc/worker':
+        specifier: workspace:^
+        version: link:../worker
       fastify:
         specifier: ^5.12.1
         version: 5.12.1

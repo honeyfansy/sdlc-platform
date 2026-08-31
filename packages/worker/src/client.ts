@@ -32,6 +32,12 @@ export interface StartPipelineOptions {
   namespace?: string;
   /** 复用策略（默认 REJECT_DUPLICATE —— 防双跑硬约束）。 */
   workflowIdReusePolicy?: WorkflowIdReusePolicy;
+  /** 门控调度（阶段 2）：manual 阶段不自动 advance，等 transitionStage Signal（默认 false 全自动）。 */
+  gateManualStages?: boolean;
+  /** 小循环自动回流（#2）：失败可重试 + rejectToStepKey → 自动回退重跑（默认 false）。 */
+  autoRework?: boolean;
+  /** 单阶段回退次数上限（防死循环）；默认 3。 */
+  maxRollbacks?: number;
 }
 
 export interface StartPipelineResult {
@@ -73,7 +79,15 @@ export async function startPipeline(
 ): Promise<StartPipelineResult> {
   const namespace = options.namespace ?? DEFAULT_NAMESPACE;
   const workflowId = `${namespace}:${projectId}`;
-  const args: [PipelineWorkflowInput] = [{ projectId, snapshot: toSnapshot(projectId, template) }];
+  const args: [PipelineWorkflowInput] = [
+    {
+      projectId,
+      snapshot: toSnapshot(projectId, template),
+      ...(options.gateManualStages !== undefined ? { gateManualStages: options.gateManualStages } : {}),
+      ...(options.autoRework !== undefined ? { autoRework: options.autoRework } : {}),
+      ...(options.maxRollbacks !== undefined ? { maxRollbacks: options.maxRollbacks } : {}),
+    },
+  ];
   try {
     const handle = await client.workflow.start(sdlcPipelineWorkflow, {
       workflowId,

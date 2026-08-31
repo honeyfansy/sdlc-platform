@@ -14,7 +14,7 @@ import type {
   Team,
   User,
 } from '@dlc/org';
-import type { FlowEngineImpl } from '@dlc/orc-flow';
+import type { EngineRuntime } from './compose.js';
 import { hashPassword, verifyPassword } from './password.js';
 
 /** 组织域资源不存在（应用层 404，经 app.ts 统一错误映射）。 */
@@ -81,7 +81,7 @@ interface CreateRequirementBody {
 
 export interface OrgRoutesDeps {
   org: OrgRepository;
-  flowEngine: FlowEngineImpl;
+  flowEngine: EngineRuntime;
 }
 
 /** 注册组织与需求管理路由（在 buildApp 内调用）。 */

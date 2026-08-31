@@ -39,6 +39,7 @@
     "@dlc/prompt-library": "workspace:^",
     "@dlc/quality-archive": "workspace:^",
     "@dlc/tool-client": "workspace:^",
+    "@dlc/worker": "workspace:^",
     "fastify": "^5.12.1",
     "pg": "^8.23.0"
   },

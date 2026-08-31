@@ -230,6 +230,27 @@ export function startState(state: StageState, now: string): StageState {
 }
 
 /**
+ * 门控调度判定（阶段 2）：manual 阶段在 gateManualStages 开启时不自动 advance，
+ * 停在 pending 等「上传文档 + transitionStage 手动流转」（语义对齐 orc-flow advance 的
+ * `gateManualStages && node.mode === 'manual'` 跳过分支）。
+ */
+export function isManualStage(node: StageNode | undefined): boolean {
+  return node?.mode === 'manual';
+}
+
+/**
+ * 手动流转落态（transitionStage Signal）：in-progress → done。
+ * manual 阶段的产物是人上传的文档（非 AI 生成），artifacts 置空；清 prevStatus（终态）。
+ * 语义对齐 orc-flow transitionStage 的 `machine.complete({ ...running, artifacts: [] }, now)`。
+ */
+export function completeManualState(state: StageState, now: string): StageState {
+  if (state.status !== 'in-progress') {
+    throw new Error(`非法转移 completeManual: 仅允许从 in-progress 转移，当前 ${state.status}`);
+  }
+  return { ...state, status: 'done', prevStatus: undefined, artifacts: [], updatedAt: now };
+}
+
+/**
  * 人工 Gate 三档判定（内联纯函数，语义逐一对齐 @dlc/contracts shouldRequestHumanGate）。
  * sandbox 红线：workflow 文件只 import `@dlc/contracts` 类型（import type），故判定逻辑内联。
  *
@@ -365,6 +386,32 @@ export function failState(state: StageState, error: unknown): StageState {
     failure: { code: 'ACTIVITY_ERROR', reason: message, retryable: true, attempts: 1 },
     updatedAt: workflowNow(),
   };
+}
+
+/**
+ * 小循环自动回流判定（#2，纯函数）：失败可重试 + 节点配置 rejectToStepKey + autoRework 开启
+ * + 未超回退上限 → true（workflow 据此 rollbackTo(rejectToStepKey) 自动回退重跑）。
+ * 语义对齐 orc-flow maybeAutoRework 的触发条件：
+ *  - autoRework 开启（默认 false = 保持人工 submitDecision 打回，向后兼容）；
+ *  - 阶段为 failed/blocked（GATE_BLOCKED/FAILED 落态；不涉及 needs-review）；
+ *  - failure.retryable !== false（不可重试失败走 back-to-spec 人工拍板，不自动回流）；
+ *  - 节点配置了 rejectToStepKey 且非当前阶段自身（回退点如 cr/test → dev）；
+ *  - 回退次数（rollbackCount）未超过 maxRollbacks（防死循环；超限挂起人工，不再自动回退）。
+ */
+export function shouldAutoRework(
+  stageId: string,
+  state: StageState,
+  node: StageNode | undefined,
+  autoRework: boolean,
+  rollbackCount: number,
+  maxRollbacks: number,
+): boolean {
+  if (!autoRework) return false;
+  if (state.status !== 'failed' && state.status !== 'blocked') return false;
+  if (state.failure?.retryable === false) return false;
+  const target = node?.rejectToStepKey;
+  if (target === undefined || target === stageId) return false;
+  return rollbackCount <= maxRollbacks;
 }
 
 /** 打回共用：needs-review/failed/blocked → in-progress，attempts+1、保留最近 failure、版本递增。 */

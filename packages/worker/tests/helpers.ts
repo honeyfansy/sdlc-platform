@@ -70,6 +70,9 @@ export function needsReviewResult(): StageResult {
 export class MockToolExecutor implements ToolExecutor {
   /** stageId → 固定 StageResult（缺省 SUCCESS）。 */
   results: Record<string, StageResult> = {};
+  /** stageId → 按调用顺序消费的结果队列（FIFO，shift 取用；缺省回退 results / SUCCESS）。
+   *  小循环自动回流测试用：同一阶段多次执行返回不同结果（如首次 FAILED、二次 SUCCESS）。 */
+  resultsQueue: Record<string, StageResult[]> = {};
   /** 记录每次执行（ctx.stageId + 调用的 cfg.humanGate），供断言「不自动重试」等。 */
   calls: Array<{ stageId: string; ctx: StageContext; cfg: StageConfig }> = [];
   /** 可选执行延迟（ms）——测试 pause 竞态用。 */
@@ -78,6 +81,11 @@ export class MockToolExecutor implements ToolExecutor {
   async executeStage(ctx: StageContext, cfg: StageConfig): Promise<StageResult> {
     if (this.delayMs > 0) await new Promise((r) => setTimeout(r, this.delayMs));
     this.calls.push({ stageId: ctx.stageId, ctx, cfg });
+    const queue = this.resultsQueue[ctx.stageId];
+    if (queue !== undefined && queue.length > 0) {
+      const queued = queue.shift();
+      if (queued !== undefined) return queued;
+    }
     return this.results[ctx.stageId] ?? MOCK_SUCCESS;
   }
 
@@ -211,6 +219,61 @@ export function twoStageTemplate(overrides: { prepareHumanGate?: boolean } = {})
         dependsOn: [{ nodeId: 'prepare', waitFor: 'all' }],
         optional: false,
         mode: 'ai',
+      },
+    ],
+  };
+}
+
+/** 门控手动模板（阶段 2）：prepare = manual（gateManualStages 开启时等 transitionStage）→ build = ai。 */
+export function manualGateTemplate(): FlowTemplate {
+  return {
+    id: 'test/manual-gate',
+    version: 'v1',
+    name: '门控手动链',
+    scope: 'project',
+    status: 'active',
+    nodes: [
+      {
+        stageId: 'prepare',
+        libraryRef: 'prepare',
+        dependsOn: [],
+        optional: false,
+        mode: 'manual',
+      },
+      {
+        stageId: 'build',
+        libraryRef: 'dev',
+        dependsOn: [{ nodeId: 'prepare', waitFor: 'all' }],
+        optional: false,
+        mode: 'ai',
+      },
+    ],
+  };
+}
+
+/** 回流模板（#2 小循环自动回流）：prepare → build，build 配置 rejectToStepKey='prepare'（失败回退重跑）。 */
+export function reworkTemplate(): FlowTemplate {
+  return {
+    id: 'test/rework',
+    version: 'v1',
+    name: '回流链',
+    scope: 'project',
+    status: 'active',
+    nodes: [
+      {
+        stageId: 'prepare',
+        libraryRef: 'prepare',
+        dependsOn: [],
+        optional: false,
+        mode: 'ai',
+      },
+      {
+        stageId: 'build',
+        libraryRef: 'dev',
+        dependsOn: [{ nodeId: 'prepare', waitFor: 'all' }],
+        optional: false,
+        mode: 'ai',
+        rejectToStepKey: 'prepare',
       },
     ],
   };

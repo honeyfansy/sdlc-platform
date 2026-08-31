@@ -84,6 +84,8 @@ const RULE_CONFIG = {
         '@dlc/observability',
         '@dlc/tool-client',
         '@dlc/org',
+        // #3 Temporal 统一：api 组合根允许 import worker 的 TemporalFlowEngine（真实 Temporal 执行体）
+        '@dlc/worker',
       ],
       worker: [
         CONTRACTS_EXTERNAL,

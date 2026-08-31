@@ -7,10 +7,11 @@
  *    workflow 重启/迁移后从最后一次 event 继续。
  *  - **Temporal Activity = 阶段执行单元**（见 activities.ts）：边车（ToolExecutor）+
  *    门禁（GateChain）+ 人工把关（HITL），I/O 密集全在 activity。
- *  - **Signal = 人工把关 / 干预**：submitDecision / retryStage / pauseStage / resumeStage；
+ *  - **Signal = 人工把关 / 干预**：submitDecision / retryStage / transitionStage（门控调度，
+ *    阶段 2：manual 阶段上传文档后手动流转）/ pauseStage / resumeStage；
  *    needs-review 用 `condition()` 挂起（零资源挂起，可等数天）。
- *  - **Query = 只读观测**：getPipeline（当前 PipelineJson）、isRunning；
- *    G-18 断点续跑显式观测点 getResumeCheckpoint —— 断点续跑底座 = Temporal durable
+ *  - **Query = 只读观测**：getPipeline（当前 PipelineJson）、isRunning、getStageConfigs（快照合并后
+ *    StageConfig）；G-18 断点续跑显式观测点 getResumeCheckpoint —— 断点续跑底座 = Temporal durable
  *    execution（workflow 状态在 history 快照，重启自动从最后 event 继续），本 Query 从
  *    stages 内存态推导「断点在哪、续跑从哪开始」，供 dashboard/控制面查询。
  *
@@ -59,12 +60,15 @@ import {
   applyDecision,
   buildPipelineJson,
   buildResumeCheckpoint,
+  completeManualState,
   createInitialState,
   failState,
   isAllTerminal,
+  isManualStage,
   isReady,
   nextStatus,
   retryState,
+  shouldAutoRework,
   shouldHumanGate,
   startState,
   topoOrder,
@@ -81,6 +85,18 @@ export type { ResumeCheckpoint } from './workflow-logic.js';
 export interface PipelineWorkflowInput {
   projectId: string;
   snapshot: ProjectTemplateSnapshot;
+  /**
+   * 门控调度（阶段 2）：true 时 manual 阶段不自动 advance，停在 pending 等
+   * transitionStage Signal（语义对齐 orc-flow FlowEngineOptions.gateManualStages）；默认 false 全自动。
+   */
+  gateManualStages?: boolean;
+  /**
+   * 小循环自动回流（#2）：true 时「失败可重试 + 节点配置 rejectToStepKey」自动回退重跑
+   * （语义对齐 orc-flow FlowEngineOptions.autoRework）；默认 false = 保持人工打回（向后兼容）。
+   */
+  autoRework?: boolean;
+  /** 单阶段回退次数上限（防死循环，对应 orc-flow maxRollbacks）；默认 3。 */
+  maxRollbacks?: number;
 }
 
 /** submitDecision Signal 载荷（AT-5 命令信封：requestId 幂等）。 */
@@ -97,6 +113,13 @@ export interface RetryStageSignalInput {
   projectId: string;
   stageId: string;
   reason?: string;
+}
+
+/** transitionStage Signal 载荷（门控调度阶段 2：manual 阶段人上传文档后手动流转，AT-5 幂等）。 */
+export interface TransitionStageSignalInput {
+  requestId: string;
+  projectId: string;
+  stageId: string;
 }
 
 /** pauseStage / resumeStage Signal 载荷（观测侧唯一反向控制 I-09）。 */
@@ -120,6 +143,8 @@ const { executeStageActivity } = proxyActivities<typeof activities>({
 export const submitDecisionSignal = defineSignal<[SubmitDecisionSignalInput]>('submitDecision');
 /** 显式重跑（仅 failed/blocked 有效）。 */
 export const retryStageSignal = defineSignal<[RetryStageSignalInput]>('retryStage');
+/** 手动流转 manual 阶段（门控调度阶段 2：上传文档后触发流转，pending→start→done）。 */
+export const transitionStageSignal = defineSignal<[TransitionStageSignalInput]>('transitionStage');
 /** 暂停（pending/in-progress 阶段冻结，不启动/挂起结果）。 */
 export const pauseStageSignal = defineSignal<[PauseStageSignalInput]>('pauseStage');
 /** 恢复。 */
@@ -128,6 +153,8 @@ export const resumeStageSignal = defineSignal<[PauseStageSignalInput]>('resumeSt
 export const getPipelineQuery = defineQuery<PipelineJson>('getPipeline');
 /** workflow 是否仍在运行（存在非终态阶段）。 */
 export const isRunningQuery = defineQuery<boolean>('isRunning');
+/** 快照的合并后 StageConfig（含 humanGate.tier 三档；对齐 FlowEngineImpl.getStageConfigs）。 */
+export const getStageConfigsQuery = defineQuery<Record<string, StageConfig>>('getStageConfigs');
 
 /**
  * G-18 断点续跑显式观测点（Query）。
@@ -161,6 +188,10 @@ export async function sdlcPipelineWorkflow(input: PipelineWorkflowInput): Promis
   const { projectId, snapshot } = input;
   // G-18：workflowId 供断点观测（确定性，replay 恒定；见 getResumeCheckpoint）。
   const workflowId = workflowInfo().workflowId;
+  // 门控调度（阶段 2）/ 小循环自动回流（#2）开关（语义对齐 orc-flow FlowEngineOptions）。
+  const gateManualStages = input.gateManualStages ?? false;
+  const autoRework = input.autoRework ?? false;
+  const maxRollbacks = input.maxRollbacks ?? 3;
   // Kahn 拓扑排序 + 环检测（F-1005 #1/#2）；有环 → workflow 直接失败（确定性错误）。
   const orderedStageIds = topoOrder(snapshot.nodes);
   const nodes = new Map<string, StageNode>(snapshot.nodes.map((n: StageNode) => [n.stageId, n]));
@@ -175,6 +206,10 @@ export async function sdlcPipelineWorkflow(input: PipelineWorkflowInput): Promis
   const paused = new Set<string>();
   const decided = new Set<string>();
   const pendingDecisions = new Map<string, HumanGateDecision>();
+  /** 已处理命令 requestId（AT-5 幂等；transitionStage 幂等去重）。 */
+  const processedRequests = new Set<string>();
+  /** 回退目标阶段 → 已回退次数（rejectToStepKey 防死循环阈值，语义对齐 orc-flow rollbackCounts）。 */
+  const rollbackCounts = new Map<string, number>();
 
   // ---- Signal / Query 处理器（同步、确定性；只改内存状态，不做 I/O）----
   setHandler(submitDecisionSignal, (sig: SubmitDecisionSignalInput) => {
@@ -198,6 +233,24 @@ export async function sdlcPipelineWorkflow(input: PipelineWorkflowInput): Promis
     }
   });
 
+  /**
+   * 手动流转 manual 阶段（门控调度，阶段 2；对齐 orc-flow transitionStage）：
+   * 人上传文档后触发 → pending→in-progress→done（manual 阶段产物是人上传的文档，无 AI 执行体；
+   * post hook 自检为**可选**：hookRuntime 未接线时跳过，留 activity 化后接入 —— 见文件头 TODO）。
+   * 仅 pending + mode=manual 阶段可流转；requestId 幂等（AT-5）；非法目标静默忽略（与其它
+   * Signal 处理器同风格，不因非法信号 fail workflow）。
+   */
+  setHandler(transitionStageSignal, (sig: TransitionStageSignalInput) => {
+    const cur = stages[sig.stageId];
+    if (cur === undefined) return;
+    if (processedRequests.has(sig.requestId)) return; // AT-5 幂等（先于状态守卫）
+    if (cur.status !== 'pending') return;
+    if (!isManualStage(nodes.get(sig.stageId))) return;
+    processedRequests.add(sig.requestId);
+    const now = workflowNow();
+    stages[sig.stageId] = completeManualState(startState(cur, now), now);
+  });
+
   setHandler(pauseStageSignal, (sig: PauseStageSignalInput) => {
     const cur = stages[sig.stageId];
     if (cur === undefined) return;
@@ -212,6 +265,8 @@ export async function sdlcPipelineWorkflow(input: PipelineWorkflowInput): Promis
 
   setHandler(getPipelineQuery, () => buildPipelineJson(projectId, snapshot.templateRef, stages));
   setHandler(isRunningQuery, () => !isAllTerminal(stages));
+  // 快照的合并后 StageConfig（含 humanGate.tier 三档；对齐 FlowEngineImpl.getStageConfigs）。
+  setHandler(getStageConfigsQuery, () => snapshot.stageConfigs);
   // G-18 断点续跑显式观测点：从 stages 内存态推导（纯函数、确定性，见 workflow-logic.ts）。
   setHandler(getResumeCheckpointQuery, () =>
     buildResumeCheckpoint(workflowId, projectId, orderedStageIds, stages),
@@ -227,6 +282,9 @@ export async function sdlcPipelineWorkflow(input: PipelineWorkflowInput): Promis
       if (paused.has(stageId)) continue;
       // pending 需过 readiness 门；in-progress（reject/retry 打回）直接重执行。
       if (cur.status === 'pending' && !isReady(stageId, stages, nodes).ready) continue;
+      // 门控调度（阶段 2）：gateManualStages 开启时 manual 阶段不自动跑，停在 pending 等
+      // transitionStage Signal（与 orc-flow advance 的跳过分支对齐）。
+      if (gateManualStages && isManualStage(nodes.get(stageId))) continue;
 
       await runStage(stageId);
       progressed = true;
@@ -239,8 +297,12 @@ export async function sdlcPipelineWorkflow(input: PipelineWorkflowInput): Promis
     }
 
     if (!progressed) {
-      // 无就绪可执行阶段（如 pause 冻结 / 等待外部信号）→ 挂起直到状态被信号改变。
-      await condition(() => hasSchedulableWork(orderedStageIds, stages, nodes, paused));
+      // 无就绪可执行阶段（如 pause 冻结 / 门控 manual 等待 transition / 等外部信号）→ 挂起直到
+      // 状态被信号改变。全部终态时立即唤醒收尾（transitionStage 可能让最后一个阶段直接终态，
+      // 此时 isAllTerminal 从 false 变 true，主循环需从 condition 挂起中醒来退出）。
+      await condition(
+        () => isAllTerminal(stages) || hasSchedulableWork(orderedStageIds, stages, nodes, paused, gateManualStages),
+      );
     }
   }
 
@@ -286,6 +348,46 @@ export async function sdlcPipelineWorkflow(input: PipelineWorkflowInput): Promis
           hash32hex(`${workflowInfo().workflowId}:${stageId}`),
         ),
       );
+    }
+    // 小循环自动回流（#2）：failed/blocked 可重试 + 节点配置 rejectToStepKey + autoRework
+    // → 自动回退重跑（受 maxRollbacks 防死循环，见 maybeAutoRework）。
+    await maybeAutoRework(stageId);
+  }
+
+  /**
+   * 小循环自动回流（#2）：失败/门禁阻断可重试 + 节点配置 rejectToStepKey → 自动
+   * rollbackTo(rejectToStepKey) 复位「目标→当前」区间为初始态，调度循环随后从目标重跑。
+   * 回退次数超过 maxRollbacks 时不再自动回退，阶段保持 failed/blocked **挂起人工**（防死循环）。
+   */
+  async function maybeAutoRework(stageId: string): Promise<void> {
+    const state = stages[stageId];
+    if (state === undefined) return;
+    const node = nodes.get(stageId);
+    const target = node?.rejectToStepKey;
+    if (target === undefined || target === stageId) return;
+    const count = (rollbackCounts.get(target) ?? 0) + 1;
+    if (!shouldAutoRework(stageId, state, node, autoRework, count, maxRollbacks)) return;
+    rollbackCounts.set(target, count);
+    rollbackTo(stageId, target);
+  }
+
+  /**
+   * 回退阶段点：重置「目标阶段 → 当前阶段」拓扑区间为初始态（mode:skip → skipped 终态），
+   * 由调度循环从目标阶段重新驱动（对齐 orc-flow rollbackTo；workflow 内对非法目标静默防御
+   * —— 不 fail workflow，区别于 orc-flow 抛 StateGuardError）。
+   */
+  function rollbackTo(fromStageId: string, targetStageId: string): void {
+    const targetIdx = orderedStageIds.indexOf(targetStageId);
+    const fromIdx = orderedStageIds.indexOf(fromStageId);
+    if (targetIdx < 0 || fromIdx < 0 || targetIdx > fromIdx) return; // 非法回退目标：静默忽略
+    const now = workflowNow();
+    for (let i = targetIdx; i <= fromIdx; i += 1) {
+      const stageId = orderedStageIds[i];
+      if (stageId === undefined) continue;
+      const node = nodes.get(stageId);
+      if (node !== undefined) {
+        stages[stageId] = createInitialState(node, now);
+      }
     }
   }
 
@@ -335,6 +437,7 @@ function hasSchedulableWork(
   stages: Readonly<Record<string, StageState>>,
   nodes: ReadonlyMap<string, StageNode>,
   paused: ReadonlySet<string>,
+  gateManualStages: boolean,
 ): boolean {
   return orderedStageIds.some((stageId) => {
     const cur = stages[stageId];
@@ -342,6 +445,8 @@ function hasSchedulableWork(
     if (cur.status !== 'pending' && cur.status !== 'in-progress') return false;
     if (paused.has(stageId)) return false;
     if (cur.status === 'pending' && !isReady(stageId, stages, nodes).ready) return false;
+    // 门控调度（阶段 2）：gateManualStages 开启时 manual 阶段不算可调度（等 transitionStage）。
+    if (gateManualStages && isManualStage(nodes.get(stageId))) return false;
     return true;
   });
 }

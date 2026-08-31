@@ -10,12 +10,14 @@
  *  - activities.ts      Temporal Activity（executeStageActivity：边车+门禁+人工把关登记）
  *  - worker.ts          Worker 启动（组合根装配，createWorker）
  *  - client.ts          Client 启动（startPipeline，REJECT_DUPLICATE 防双跑）
+ *  - temporal-flow-engine.ts  FlowEngine 接口的 Temporal 实现（TemporalFlowEngine，api 组合根接入）
  */
 export * from './workflow-logic.js';
 export * from './workflows.js';
 export * from './activities.js';
 export * from './worker.js';
 export * from './client.js';
+export * from './temporal-flow-engine.js';
 
 export const PACKAGE_NAME = '@dlc/worker';
 export const PACKAGE_VERSION = '0.1.0';

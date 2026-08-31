@@ -36,7 +36,8 @@ import type {
   TransitionStageInput,
 } from '@dlc/contracts-internal';
 import { StageNotFoundError, StateGuardError, WorkflowNotFoundError } from '@dlc/orc-flow';
-import type { AuditRepository, FlowEngineImpl, ValidationHistory } from '@dlc/orc-flow';
+import type { AuditRepository, ValidationHistory } from '@dlc/orc-flow';
+import type { EngineRuntime } from './compose.js';
 import { registerValidationHistoryRoutes } from './validation-history-routes.js';
 import {
   artifactPutBodySchema,
@@ -61,7 +62,7 @@ import { registerLearningRoutes } from './learning-routes.js';
 
 /** 路由注入的装配结果（来自 compose.assemble()）。 */
 export interface AppDeps {
-  flowEngine: FlowEngineImpl;
+  flowEngine: EngineRuntime;
   artifactStore: ArtifactStore;
   configService: ConfigService;
   observability: Observability;
@@ -294,7 +295,10 @@ function httpStatusForError(error: unknown): number {
   if (
     error instanceof WorkflowNotFoundError ||
     error instanceof StageNotFoundError ||
-    error instanceof ApiResourceNotFoundError
+    error instanceof ApiResourceNotFoundError ||
+    // Temporal 模式的引擎（TemporalFlowEngine）抛 @temporalio/common 的 WorkflowNotFoundError
+    // （name 同为 'WorkflowNotFoundError'）—— 按 name 识别为 404，与 orc-flow 版行为一致。
+    (error instanceof Error && error.name === 'WorkflowNotFoundError')
   ) {
     return 404;
   }
