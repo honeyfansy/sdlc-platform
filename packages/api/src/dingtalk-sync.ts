@@ -3,7 +3,7 @@
  *
  * 流程（企业自建应用 access_token + 通讯录只读权限）：
  *   POST /api/v1/auth/dingtalk/sync → 拿企业 access_token（gettoken）→
- *   拉部门（topapi/v2/department/listsub，dept_id=1 起）→ 逐部门拉用户
+ *   拉部门树（topapi/v2/department/listsub，dept_id=1 起递归前两级）→ 逐部门拉用户
  *   （topapi/v2/user/list，cursor 0 / size 100）→ upsert 到 @dlc/org 仓储：
  *   用户按 dingtalkUnionId 幂等、部门按 code=dept_id 幂等、成员按 teamId+userId 幂等。
  *
@@ -14,7 +14,10 @@
  * 说明：
  *  - 与 dingtalk.ts（登录）相互独立、不 import 它，避免耦合；只共享同一组
  *    DINGTALK_* 环境变量约定。
- *  - 用户分页已实现（has_more / next_cursor 循环）；部门多级递归仍留后续迭代。
+ *  - 用户分页已实现（has_more / next_cursor 循环）；部门递归前两级：一级 =
+ *    listsub(dept_id=1) 直系子部门（Team.parentId 空），二级 = 对每个一级部门再
+ *    listsub（Team.parentId = 一级团队 id）。钉钉更深的部门层级不落 Team
+ *    （org 团队模型最多两级，见 packages/org/src/types.ts 的 Team.parentId 注释）。
  */
 import type { FastifyInstance } from 'fastify';
 import type { OrgRepository, Team, TeamMember, User } from '@dlc/org';
@@ -67,16 +70,18 @@ async function fetchDingtalkToken(cfg: { appKey: string; appSecret: string }): P
 interface DingtalkDept {
   dept_id: number;
   name: string;
+  /** 上级部门 id（一级部门无/空；钉钉更深层级不取，团队最多两级）。 */
+  parent_dept_id?: number;
 }
 
-/** 拉根部门（dept_id=1）下全部子部门（listsub）。 */
-async function fetchDepartments(token: string): Promise<DingtalkDept[]> {
+/** 拉某部门的直系子部门（listsub 单层，不递归）。 */
+async function listSubDepartments(token: string, deptId: number): Promise<DingtalkDept[]> {
   const res = await fetch(
     `https://oapi.dingtalk.com/topapi/v2/department/listsub?access_token=${encodeURIComponent(token)}`,
     {
       method: 'POST',
       headers: { 'content-type': 'application/json' },
-      body: JSON.stringify({ dept_id: 1 }),
+      body: JSON.stringify({ dept_id: deptId }),
     },
   );
   const body = (await res.json()) as {
@@ -90,6 +95,24 @@ async function fetchDepartments(token: string): Promise<DingtalkDept[]> {
   return body.result
     .filter((d): d is { dept_id: number; name: string } => typeof d.dept_id === 'number' && typeof d.name === 'string')
     .map((d) => ({ dept_id: d.dept_id, name: d.name }));
+}
+
+/**
+ * 拉部门树（递归前两级）：一级 = listsub(dept_id=1) 的直系子部门（parent 空）；
+ * 二级 = 对每个一级部门再 listsub 一次（parent_dept_id = 一级部门 id）。
+ * 钉钉部门可能更深，但 org 团队模型最多两级（Team.parentId），第三层起的部门不落 Team
+ * （如需更深层级，需先扩展团队模型为多级——见 packages/org/src/types.ts 注释）。
+ */
+async function fetchDepartments(token: string): Promise<DingtalkDept[]> {
+  const level1 = await listSubDepartments(token, 1);
+  const all: DingtalkDept[] = [];
+  for (const dept of level1) {
+    all.push(dept);
+    // 递归第二层：一级部门下的子部门，parent 指向一级。
+    const level2 = await listSubDepartments(token, dept.dept_id);
+    all.push(...level2.map((d) => ({ ...d, parent_dept_id: dept.dept_id })));
+  }
+  return all;
 }
 
 interface DingtalkUser {
@@ -170,18 +193,31 @@ async function upsertUser(
   return { user, created: true };
 }
 
-/** upsert 部门：按 code=String(dept_id) 查，存在则跳过（幂等），否则新建。 */
+/**
+ * upsert 部门：按 code=String(dept_id) 查，存在则跳过（幂等），否则新建。
+ * parentId = 上级团队 id（二级部门传一级团队 id；一级部门不传 → Team.parentId 空）。
+ */
 async function upsertTeam(
   org: OrgRepository,
   dept: DingtalkDept,
+  parentId?: string,
 ): Promise<{ team: Team; created: boolean }> {
   const code = String(dept.dept_id);
   const existing = await org.teams.getByCode(code);
-  if (existing) return { team: existing, created: false };
+  if (existing) {
+    // 幂等：已存在则跳过；若旧数据缺 parentId（更早版本同步过的部门）则补上，保证树形关系正确
+    if (parentId !== undefined && (existing.parentId === undefined || existing.parentId === '')) {
+      const patched: Team = { ...existing, parentId, updatedAt: now() };
+      await org.teams.save(patched);
+      return { team: patched, created: false };
+    }
+    return { team: existing, created: false };
+  }
   const team: Team = {
     id: uuid(),
     code,
     name: dept.name,
+    ...(parentId !== undefined ? { parentId } : {}),
     createdAt: now(),
     updatedAt: now(),
   };
@@ -212,15 +248,31 @@ async function runDingtalkSync(org: OrgRepository, cfg: { appKey: string; appSec
 
   const stats: DingtalkSyncStats = { syncedUsers: 0, syncedTeams: 0, syncedMembers: 0 };
 
-  for (const dept of departments) {
-    const { team, created: teamCreated } = await upsertTeam(org, dept);
-    if (teamCreated) stats.syncedTeams += 1;
+  // 部门落 Team（两级）：先一级（parent 空）并记录 dept_id → teamId，再二级
+  // （parentId = 一级团队 id）。两级都落 Team，树形关系经 Team.parentId 表达。
+  const teamIdByDeptId = new Map<number, string>();
+  for (const dept of departments.filter((d) => d.parent_dept_id === undefined)) {
+    const { team, created } = await upsertTeam(org, dept);
+    if (created) stats.syncedTeams += 1;
+    teamIdByDeptId.set(dept.dept_id, team.id);
+  }
+  for (const dept of departments.filter((d) => d.parent_dept_id !== undefined)) {
+    // 一级部门因数据问题未落 Team 时，parentId 为空 → 该部门退化为一级团队（防御性兜底）
+    const parentId = teamIdByDeptId.get(dept.parent_dept_id as number);
+    const { team, created } = await upsertTeam(org, dept, parentId);
+    if (created) stats.syncedTeams += 1;
+    teamIdByDeptId.set(dept.dept_id, team.id);
+  }
 
+  // 用户按所属部门挂成员（一级 + 二级部门都拉用户）。
+  for (const dept of departments) {
+    const teamId = teamIdByDeptId.get(dept.dept_id);
+    if (teamId === undefined) continue; // 部门未落 Team（理论不出现，防御）
     const users = await fetchDeptUsers(token, dept.dept_id);
     for (const du of users) {
       const { user, created: userCreated } = await upsertUser(org, du);
       if (userCreated) stats.syncedUsers += 1;
-      if (await upsertMember(org, team.id, user.id)) stats.syncedMembers += 1;
+      if (await upsertMember(org, teamId, user.id)) stats.syncedMembers += 1;
     }
   }
 
