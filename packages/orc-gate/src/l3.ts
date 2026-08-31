@@ -1,8 +1,10 @@
 /**
  * @dlc/orc-gate — M-ORC-02 门禁编排：L3 AI 评估（挂载点 B：编排层回调）+ 证据链（F-405）。
  *
- * - L3Evaluator：评估器抽象接口（真实 LLM 接入留集成阶段，本包只定义契约）
- * - MockEvaluator：确定性评估器（同一输入 → 同一输出），MVP 用
+ * - L3Evaluator：评估器抽象接口（真实 LLM 实现见 l3-http.ts HttpLlmEvaluator，本文件只定义契约
+ *   + 确定性 MockEvaluator）
+ * - MockEvaluator：确定性评估器（同一输入 → 同一输出），MVP 默认；也是 HttpLlmEvaluator
+ *   缺 token/调用失败时的回退（旁路不阻断，记日志）
  * - writeL3Evidence：评估证据写入注入的 ArtifactStore（Claim Check，GateReport 只存引用）
  *
  * evidenceRef 格式（v0.3 §契约#3）：

@@ -17,6 +17,8 @@
  * - 只 import @dlc/contracts + @dlc/contracts-internal（AT-1）；不读配置库（AT-2）
  * - 只产 GateReport 判定，绝不写 StageState（AT-3）；GATE_BLOCKED 由编排层/HTTP 映射（AT-6）
  * - 依赖注入：ArtifactStore（存 evidence）+ Observability（gate 事件）+ L3Evaluator（默认 Mock）；
+ *   注入 HttpLlmEvaluator 即接入真实 LLM（缺 DLC_LLM_API_KEY/调用失败 → 评估器内部回退
+ *   MockEvaluator，旁路不阻断、记日志，见 l3-http.ts）；
  *   可选 L3RuleSet → RuleBasedL3Evaluator（LLM 标志门禁：只标记不阻断，规则集版本化，WBS 7.1）
  */
 
@@ -45,7 +47,8 @@ export interface GateChainDeps {
   artifactStore: ArtifactStore;
   /** 观测（gate 事件，异步旁路不阻塞主流程） */
   observability: Observability;
-  /** L3 评估器（缺省：注入 l3RuleSet 时用 RuleBasedL3Evaluator，否则 MockEvaluator，确定性） */
+  /** L3 评估器（缺省：注入 l3RuleSet 时用 RuleBasedL3Evaluator，否则 MockEvaluator，确定性；
+   *  注入 HttpLlmEvaluator → 真实 LLM，缺 token/调用失败自动回退 MockEvaluator，旁路不阻断） */
   l3Evaluator?: L3Evaluator;
   /** 可选：L3 规则集注入 → 构造 RuleBasedL3Evaluator（LLM 标志门禁：只标记不阻断，规则集版本化） */
   l3RuleSet?: L3RuleSet;

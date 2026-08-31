@@ -14,8 +14,7 @@
  * 说明：
  *  - 与 dingtalk.ts（登录）相互独立、不 import 它，避免耦合；只共享同一组
  *    DINGTALK_* 环境变量约定。
- *  - 分页（result.has_more / next_cursor）与部门多级递归留后续迭代，本骨架
- *    每部门只拉第一页。
+ *  - 用户分页已实现（has_more / next_cursor 循环）；部门多级递归仍留后续迭代。
  */
 import type { FastifyInstance } from 'fastify';
 import type { OrgRepository, Team, TeamMember, User } from '@dlc/org';
@@ -98,35 +97,53 @@ interface DingtalkUser {
   userid?: string;
 }
 
-/** 拉某个部门的用户（第一页；has_more / next_cursor 分页留后续迭代）。 */
+/** 拉某个部门的全部用户（has_more / next_cursor 分页循环）。 */
 async function fetchDeptUsers(token: string, deptId: number): Promise<DingtalkUser[]> {
-  const res = await fetch(
-    `https://oapi.dingtalk.com/topapi/v2/user/list?access_token=${encodeURIComponent(token)}`,
-    {
-      method: 'POST',
-      headers: { 'content-type': 'application/json' },
-      body: JSON.stringify({ dept_id: deptId, cursor: 0, size: 100 }),
-    },
-  );
-  const body = (await res.json()) as {
-    errcode?: number;
-    errmsg?: string;
-    result?: { list?: Array<{ unionid?: string; name?: string; avatar?: string; userid?: string }> };
-  };
-  if (apiFailed(body, res) || !Array.isArray(body.result?.list)) {
-    throw dingtalkError(`钉钉拉部门用户失败: ${body.errmsg ?? res.status}`);
+  const all: DingtalkUser[] = [];
+  let cursor = 0;
+  let hasMore = true;
+  while (hasMore) {
+    const res = await fetch(
+      `https://oapi.dingtalk.com/topapi/v2/user/list?access_token=${encodeURIComponent(token)}`,
+      {
+        method: 'POST',
+        headers: { 'content-type': 'application/json' },
+        body: JSON.stringify({ dept_id: deptId, cursor, size: 100 }),
+      },
+    );
+    const body = (await res.json()) as {
+      errcode?: number;
+      errmsg?: string;
+      result?: {
+        list?: Array<{ unionid?: string; name?: string; avatar?: string; userid?: string }>;
+        has_more?: boolean;
+        next_cursor?: number;
+      };
+    };
+    if (apiFailed(body, res) || !Array.isArray(body.result?.list)) {
+      throw dingtalkError(`钉钉拉部门用户失败: ${body.errmsg ?? res.status}`);
+    }
+    all.push(
+      ...body.result.list
+        .filter(
+          (u): u is { unionid: string; name: string; avatar?: string; userid?: string } =>
+            typeof u.unionid === 'string' && typeof u.name === 'string',
+        )
+        .map((u) => ({
+          unionid: u.unionid,
+          name: u.name,
+          ...(u.avatar ? { avatar: u.avatar } : {}),
+          ...(u.userid ? { userid: u.userid } : {}),
+        })),
+    );
+    // 分页：has_more 且 next_cursor 合法则继续，否则结束。
+    if (body.result.has_more === true && typeof body.result.next_cursor === 'number') {
+      cursor = body.result.next_cursor;
+    } else {
+      hasMore = false;
+    }
   }
-  return body.result.list
-    .filter(
-      (u): u is { unionid: string; name: string; avatar?: string; userid?: string } =>
-        typeof u.unionid === 'string' && typeof u.name === 'string',
-    )
-    .map((u) => ({
-      unionid: u.unionid,
-      name: u.name,
-      ...(u.avatar ? { avatar: u.avatar } : {}),
-      ...(u.userid ? { userid: u.userid } : {}),
-    }));
+  return all;
 }
 
 /** upsert 用户：按 dingtalkUnionId 查，存在则跳过（幂等），否则新建。 */

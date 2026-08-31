@@ -20,7 +20,8 @@ const DEFAULT_DATABASE_URL = 'postgresql://dlc:dlc-dev-password@127.0.0.1:5432/d
 
 const port = Number(process.env.PORT ?? 3000);
 const host = process.env.HOST ?? '0.0.0.0';
-const sidecarBaseUrl = process.env.DLC_SIDECAR_BASE;
+// #1 真 AI 默认：缺省接真实 sidecar（OpenHands 执行体），DLC_SIDECAR_BASE 显式覆盖；设空串或 DLC_SIDECAR_BASE= 可回退 mock。
+const sidecarBaseUrl = process.env.DLC_SIDECAR_BASE ?? 'http://localhost:8000';
 const databaseUrl = process.env.DATABASE_URL ?? DEFAULT_DATABASE_URL;
 
 const runtime = await assemble({

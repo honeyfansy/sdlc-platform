@@ -182,4 +182,38 @@ describe('InMemoryKnowledgeLibrary', () => {
     expect(a.map((x) => x.id)).toEqual(b.map((x) => x.id)); // 确定性：两次调用结果一致
     expect(a.every((x) => x.status === 'pending' || x.status === undefined)).toBe(true);
   });
+
+  it('searchSemantic：同义词命中（中英同义），无关条目不返回', async () => {
+    const lib = new InMemoryKnowledgeLibrary();
+    await lib.save(makeEntry({ id: 'k1', title: '机票改签', content: '允许免费改签一次', tags: ['flight'] }));
+    await lib.save(makeEntry({ id: 'k2', title: '退票流程', content: '未出行可退票', tags: ['flight'] }));
+
+    // 中文同义：变更 ↔ 改签
+    expect((await lib.searchSemantic('变更')).map((e) => e.id)).toEqual(['k1']);
+    // 英文同义：reschedule ↔ 改签 / refund ↔ 退票
+    expect((await lib.searchSemantic('reschedule')).map((e) => e.id)).toEqual(['k1']);
+    expect((await lib.searchSemantic('refund')).map((e) => e.id)).toEqual(['k2']);
+    // 无关联词 → 空
+    expect(await lib.searchSemantic('行李')).toHaveLength(0);
+    expect(await lib.searchSemantic('   ')).toHaveLength(0);
+  });
+
+  it('searchSemantic：按相关度排序（标题命中 > 仅内容命中）', async () => {
+    const lib = new InMemoryKnowledgeLibrary();
+    await lib.save(makeEntry({ id: 'title-hit', title: '机票改签规则', content: '改签说明', tags: ['flight'] }));
+    await lib.save(makeEntry({ id: 'content-only', title: '酒店政策', content: '改签说明', tags: ['hotel'] }));
+
+    const ids = (await lib.searchSemantic('改签')).map((e) => e.id);
+    expect(ids).toEqual(['title-hit', 'content-only']);
+  });
+
+  it('search() 保持字面关键词检索（向后兼容）：同义词不扩展、大小写不敏感', async () => {
+    const lib = new InMemoryKnowledgeLibrary();
+    await lib.save(makeEntry({ id: 'k1', title: '机票改签', content: '允许免费改签一次', tags: ['flight'] }));
+
+    // 字面无「变更」→ 关键词检索不命中（语义检索才命中，见上）
+    expect(await lib.search('变更')).toHaveLength(0);
+    expect(await lib.search('改签')).toHaveLength(1);
+    expect(await lib.search('FLIGHT')).toHaveLength(1);
+  });
 });

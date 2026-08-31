@@ -19,14 +19,31 @@
  * 审核模式可配置（默认人工）：导入走「清洗 → 人工 Gate 批准 → 入库」流水线（approveImport 即
  * 人工 Gate 的批准入口）；自动审核模式（按 space/type 配置审核比例与规则自动放行）留集成阶段。
  *
- * MVP 检索 = 关键词匹配 title/content/tags（大小写不敏感），不接 embedding；
- * embedding/语义检索 + 检索质量指标（命中率 / NDCG 等）留集成阶段（见文件尾 TODO）。
+ * 检索（双轨）：
+ *  - search()         关键词匹配 title/content/tags（大小写不敏感，MVP，向后兼容）；
+ *  - searchSemantic() 语义近似检索（本地确定性：词干化 + 同义词表 + TF-IDF 余弦，
+ *                      见 semantic.ts；真实 embedding/向量检索接向量库留集成阶段）。
+ * 检索质量指标（命中率 / NDCG 等）留集成阶段。
  *
- * 与 @dlc/org、@dlc/prompt-library 同一模式：抽象接口 + InMemory 实现（叶子包，只依赖
- * @dlc/contracts + @dlc/contracts-internal），组合根（@dlc/api）注入真实实现。
- * 纯 TS，无 sql（build 不 cpSync）；Postgres 持久化留 TODO（见 InMemoryKnowledgeLibrary）。
+ * 与 @dlc/org 同一模式：抽象接口 + InMemory / Postgres 双实现（叶子包，只依赖
+ * @dlc/contracts + @dlc/contracts-internal + pg），组合根（@dlc/api）注入真实实现；
+ * Postgres 实现见 postgres-knowledge-repository.ts + src/sql/001-knowledge.sql，
+ * compose 接线（ensureKnowledgeSchema + 注入 PostgresKnowledgeLibrary）由 @dlc/api 组合根完成。
  */
 import type { ArtifactRef } from '@dlc/contracts';
+import { rankSemantic } from './semantic.js';
+import {
+  DEFAULT_CONFIDENCE,
+  cleanProjectSpecific,
+  now,
+  stableHash,
+  unionTags,
+  uuid,
+} from './util.js';
+
+// re-export：cleanProjectSpecific 原本就是本包公共导出（清洗规则），保持公共面稳定。
+export { cleanProjectSpecific };
+export * from './postgres-knowledge-repository.js';
 
 /** 来源引用：支持契约#2 产物 artifactId（ArtifactRef.artifactId）或外部 URL / 文件名。 */
 export type KnowledgeSourceRef = string | ArtifactRef['artifactId'];
@@ -100,6 +117,8 @@ export interface KnowledgeLibrary {
   list(filter?: KnowledgeListFilter): Promise<KnowledgeEntry[]>;
   /** 关键词检索 title/content/tags（MVP，不接 embedding）。 */
   search(query: string): Promise<KnowledgeEntry[]>;
+  /** 语义检索（MVP 本地确定性近似：词干化 + 同义词表 + TF-IDF 余弦；真实 embedding/向量检索留集成阶段）。 */
+  searchSemantic(query: string): Promise<KnowledgeEntry[]>;
   /** AI 写回三语义（add 新增 / update 覆盖 / merge 合并；永不物理删除）。 */
   writeBack(w: KnowledgeWriteBack): Promise<KnowledgeEntry>;
   /** 导入队列（原始记录，只读）：未批准/未驳回的待审核项。 */
@@ -113,31 +132,9 @@ export interface KnowledgeLibrary {
 }
 
 // ===========================================================================
-// 工具（纯函数）
+// 工具（纯函数）：stableHash / unionTags / now / uuid / DEFAULT_CONFIDENCE /
+// cleanProjectSpecific 已抽到 util.ts（InMemory 与 Postgres 双实现共享），见文件头 import。
 // ===========================================================================
-
-/** 确定性字符串哈希（djb2 变体）：同 id 恒同值，供 10% 抽检确定性取样。 */
-function stableHash(str: string): number {
-  let h = 5381;
-  for (let i = 0; i < str.length; i++) {
-    h = ((h * 33) ^ str.charCodeAt(i)) >>> 0;
-  }
-  return h;
-}
-
-function unionTags(base: string[], extra?: string[]): string[] {
-  return [...new Set([...base, ...(extra ?? [])])];
-}
-
-function now(): string {
-  return new Date().toISOString();
-}
-
-function uuid(): string {
-  return crypto.randomUUID();
-}
-
-const DEFAULT_CONFIDENCE = 0.5;
 
 function cloneEntry(e: KnowledgeEntry): KnowledgeEntry {
   return { ...e, tags: [...e.tags] };
@@ -147,30 +144,15 @@ function cloneImportItem(i: KnowledgeImportItem): KnowledgeImportItem {
   return { ...i, tags: i.tags ? [...i.tags] : undefined };
 }
 
-/**
- * MVP 清洗（去「项目特定信息」的简单规则，approveImport 入库前执行）：
- *  - strip 内容中形如 `project=xxx` / `projectId=xxx` 的键值片段；
- *  - strip 内容中形如 `http://internal/...` 的内网地址（保留外部 public 链接）；
- *  - 压缩多余空白。
- * 集成阶段：换成可配置规则集（按 space/type 分级清洗 + 清洗前后 diff 供人工复核）。
- */
-export function cleanProjectSpecific(content: string): string {
-  return content
-    .replace(/(^|[\s,;])(project(?:Id)?)=[^\s,;]+/gi, '$1')
-    .replace(/https?:\/\/internal\S*/gi, '')
-    .replace(/[ \t]{2,}/g, ' ')
-    .trim();
-}
-
 // ===========================================================================
 // InMemory 实现（测试/默认，重启不持久）
 // ===========================================================================
 
 /**
  * InMemory 知识库（测试/默认实现，重启不持久）。
- * TODO(集成阶段)：Postgres 持久化 —— 与 @dlc/org 的 postgres-org-repository.ts 同一模式，
- * 新增 postgres-knowledge-repository.ts 实现同一 KnowledgeLibrary 接口（签名零改动），
- * 组合根（@dlc/api compose）注入真实实现；entries / importItems 两张表 + 状态迁移。
+ * Postgres 持久化实现见 postgres-knowledge-repository.ts（同 KnowledgeLibrary 接口、
+ * 签名零改动，entries / importItems 两张表 + 状态迁移）；组合根（@dlc/api compose）
+ * 注入真实实现。
  */
 export class InMemoryKnowledgeLibrary implements KnowledgeLibrary {
   /** 整合内容条目（唯一检索入口）。 */
@@ -210,6 +192,12 @@ export class InMemoryKnowledgeLibrary implements KnowledgeLibrary {
         return haystack.includes(q);
       })
       .map(cloneEntry);
+  }
+
+  async searchSemantic(query: string): Promise<KnowledgeEntry[]> {
+    // 本地确定性语义近似（词干化 + 同义词表 + TF-IDF 余弦，见 semantic.ts）；
+    // 真实 embedding / 向量检索（接向量库）留集成阶段。
+    return rankSemantic(query, [...this.entries.values()]);
   }
 
   async writeBack(w: KnowledgeWriteBack): Promise<KnowledgeEntry> {

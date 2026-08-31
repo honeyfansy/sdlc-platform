@@ -415,23 +415,12 @@ export class InMemoryQualityArchive implements QualityArchive {
 }
 
 /**
- * Postgres 质量档案（TODO）：MVP 只做内存实现 + 本 SQL 占位，不接真实 Postgres。
- * 集成阶段接线：
- *   1) ensureQualitySchema(pool) 幂等执行 src/sql/001-quality-archive.sql
- *      （CREATE TABLE IF NOT EXISTS quality_archive，append-only，旁路写入）；
- *   2) PostgresQualityArchive implements QualityArchive：
- *      - recordArtifactQuality → INSERT（失败只记日志不抛，与内存版同为旁路）；
- *      - summarizeSince → SELECT ... WHERE timestamp >= $1 GROUP BY stage_id
- *        聚合 done/blocked/failed + AVG(bhs_score)，suggestions 复用 generateQualitySuggestions；
- *      - 学习闭环（缺口⑱⑲）：evaluateRequirement/listHighPriority/submitOptimization 同表
- *        按需求聚合（需求即项目：project_id 即 requirement_id），复用
- *        buildRequirementEvaluation / determineRequirementPriority；经验入库经 KnowledgeLibrary。
+ * Postgres 质量档案（真实持久化）：ensureQualitySchema + PostgresQualityArchive 在
+ * ./postgres-quality-archive.js（与 org 的 postgres 模式一致：DDL 真源 src/sql/001-quality-archive.sql，
+ * 幂等建表；PostgresQualityArchive implements QualityArchive + RequirementLearningArchive 双接口，
+ * 组合根注入真实实现，签名零改动）。
  */
-export async function ensureQualitySchema(_pool: import('pg').Pool): Promise<void> {
-  // TODO(Postgres)：幂等执行 src/sql/001-quality-archive.sql（见上方接线说明）。
-  // MVP 不落真实 DDL，留空占位——避免未接线的 DDL 假执行。
-  return;
-}
-
 export const PACKAGE_NAME = '@dlc/quality-archive';
 export const PACKAGE_VERSION = '0.1.0';
+
+export * from './postgres-quality-archive.js';

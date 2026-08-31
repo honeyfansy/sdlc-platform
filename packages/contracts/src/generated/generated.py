@@ -552,6 +552,10 @@ class StageContext(BaseModel):
         None,
         description='上游阶段人上传的文档正文（文档驱动 SDLC：AI/校验据此读上游文档实际内容）',
     )
+    archSchema: ArchitectureSchema | None = Field(
+        None,
+        description='给 AI 的架构 schema 文档（工程/git/分支/测试服务依赖的结构化字段，直通执行上下文，替代 documents JSON 解析）',
+    )
     traceId: constr(pattern=r'^[0-9a-fA-F]{32}$')
 
 

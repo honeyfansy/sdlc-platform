@@ -118,7 +118,8 @@ class GatePrReportResponse(BaseModel):
     summary="执行阶段（M-TOOL-01 / I-20）",
 )
 def run_stage(payload: StageRunRequest) -> StageRunResponse:
-    """执行一个阶段：确定性 conversation_id + StageExecutor（默认 Mock）。"""
+    """执行一个阶段：确定性 conversation_id + StageExecutor（默认 OpenHands 真 AI；
+    MockExecutor 仅显式 ``DLC_EXECUTOR=mock`` 才启用，供测试/CI）。"""
     conversation_id = generate_conversation_id(
         payload.context.projectId,
         payload.context.stageId.value,

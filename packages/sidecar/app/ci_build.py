@@ -46,18 +46,21 @@ class BuildError(Exception):
 
 
 def resolve_build_command(context: StageContext) -> str | None:
-    """buildCommand 来源（MVP 分层，注释即接线说明）：
+    """buildCommand 来源（#6 架构 schema 直通，分层）：
 
-    1. **优先**：遍历 ``context.documents`` 找架构/设计文档（ArchitectureSchema 的
-       buildCommand，content 为 JSON 时解析）；命中即返回；
-    2. **回退**：环境变量 ``DLC_BUILD_COMMAND``。
+    1. **优先**：``context.archSchema``（StageContext 直接暴露 ArchitectureSchema 的 buildCommand）；
+    2. **回退**：遍历 ``context.documents`` 找架构/设计文档（content 为 JSON 时解析）；
+    3. **回退**：环境变量 ``DLC_BUILD_COMMAND``。
 
     返回 None 表示未配置构建命令 → 调用方跳过构建（不阻断阶段）。
     """
+    arch = getattr(context, "archSchema", None)
+    if arch is not None and getattr(arch, "buildCommand", None):
+        return arch.buildCommand
     for doc in context.documents or []:
-        arch = parse_arch_document(doc)
-        if arch is not None and arch.buildCommand:
-            return arch.buildCommand
+        parsed = parse_arch_document(doc)
+        if parsed is not None and parsed.buildCommand:
+            return parsed.buildCommand
     return os.environ.get(_BUILD_CMD_ENV)
 
 

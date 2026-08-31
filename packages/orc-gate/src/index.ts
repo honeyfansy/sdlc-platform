@@ -6,7 +6,8 @@
  * 只产判定，不写 StageState（AT-3）；GATE_BLOCKED 走 200 业务体由编排层/HTTP 层映射（AT-6）。
  *
  * 依赖注入：构造 GateChainImpl 时注入 ArtifactStore（存 evidence）+ Observability（gate 事件）
- * + 可选 L3Evaluator（缺省 MockEvaluator，确定性，不起真实 LLM）。
+ * + 可选 L3Evaluator（缺省 MockEvaluator，确定性；注入 HttpLlmEvaluator 即接入真实 LLM，
+ * 缺 token/调用失败自动回退 MockEvaluator，旁路不阻断）。
  */
 
 export { PACKAGE_NAME, PACKAGE_VERSION } from './package-info.js';
@@ -22,7 +23,7 @@ export { driftCheck, runL2 } from './l2.js';
 // 缺口③ 门禁 hook 化：L1/L2/L3 封装成可组装校验 hook（pre/post 可挂，与 GateChain 并存：
 // GateChain=ArtifactRef 级全量校验，GateHook=string[] 级可组装校验）
 export { createGateHooks, gateHooks, GATE_L1_HOOK_ID, GATE_L2_HOOK_ID, GATE_L3_HOOK_ID } from './gate-hook.js';
-export type { GateHook, GateHookOptions } from './gate-hook.js';
+export type { GateHook, GateHookOptions, GateHookRunResult } from './gate-hook.js';
 
 // B1 覆盖率门禁：AC 基线结构 + 用例计划完整度（AC 映射率）纯函数 + report-only 门禁判定
 export {
@@ -68,6 +69,19 @@ export type {
 // L3 评估器抽象 + 确定性 Mock + 证据链
 export { MockEvaluator, writeL3Evidence, MOCK_MODEL, MOCK_PROMPT_VERSION } from './l3.js';
 export type { L3Evaluator } from './types.js';
+
+// L3 真实 LLM 评估器（任务 #5：GateChainImpl 注入 l3Evaluator 即接入真实 LLM；
+// 缺 DLC_LLM_API_KEY / 调用失败 → 回退 MockEvaluator，旁路不阻断、记日志）
+export {
+  HttpLlmEvaluator,
+  createHttpLlmEvaluator,
+  buildHttpLlmPrompt,
+  extractJsonObject,
+  DEFAULT_L3_LLM_BASE_URL,
+  DEFAULT_L3_LLM_MODEL,
+  HTTP_LLM_PROMPT_VERSION,
+} from './l3-http.js';
+export type { HttpLlmEvaluatorOptions } from './l3-http.js';
 
 // L3 规则集（WBS 7.1 LLM 标志风险：只标记不阻断，规则集版本化演进；
 // 真实 LLM 评估由 plugin-runtime gate-l3 provider-llm 承载，此处是 orc-gate 侧确定性规则集）

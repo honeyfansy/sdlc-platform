@@ -9,8 +9,16 @@
  *   失败模式，聚合 Top-N（复用 plugin-runtime failure-modes 语义：code / seen / lastSeen，
  *   按 seen 降序——4.4 双周汇总「top 失败模式」口径）。
  *
- * v1 范围：单轨度量（全量事件流聚合）。三轨度量（AI 产出质量 / 前后对比 / 团队对比）
- * 与对照组数据在集成阶段接入（TraceEvent 补 projectId 字段后可按项目/团队过滤）。
+ * v2 范围：单轨度量（全量事件流聚合）+ 三轨度量**只读纯函数**（零契约变更，独立输出）：
+ * - aggregateAiOutputQuality：① AI 产出质量（Gate 拒收率 / 返工率 / 边界泄漏）
+ * - aggregateBeforeAfter：② 前后对比（基线 vs 接入后，delta/deltaPct，与 baseline-scripts
+ *   baselineGrade 同语义；本包为叶子依赖不 import baseline-scripts，本地实现等价口径）
+ * - aggregateTeamComparison：③ 团队对比（接入 vs 未接入，按 projectId/stageId 前缀近似分组）
+ * - buildThreeTrackMetrics / ThreeTrackMetrics：三轨组装（MetricsSummary 不扩展，避免契约变更）
+ *
+ * MVP 数据源仍是 TraceEvent：projectId 缺字段（P7 已知 TODO）时用 stageId/traceId 前缀或
+ * schemaless group 字段近似分组；对照组数据（未接入团队基线 / 历史缺陷库回溯）留集成阶段
+ * （见 THREE_TRACK_CONTROL_GROUP_NOTE）。
  *
  * 旁路原则：本层只读，不改变事件流、不写任何状态；聚合失败不影响主流程。
  */
@@ -237,6 +245,323 @@ export function buildMetricsSummary(
 }
 
 // ===========================================================================
+// 三轨度量（G-06 v2）：① AI 产出质量 ② 前后对比 ③ 团队对比
+// 零契约变更：MetricsSummary 不扩展，三轨聚合独立输出 ThreeTrackMetrics。
+// MVP 数据源仍是 TraceEvent；projectId 缺字段（P7 已知 TODO）时用
+// stageId/traceId 前缀或 schemaless group 字段近似分组；对照组数据留集成阶段。
+// ===========================================================================
+
+/** 轨道① AI 产出质量：Gate 拒收率 / 返工率 / 边界泄漏。 */
+export interface AiOutputQuality {
+  /** Gate 总次数（type='gate' 事件数） */
+  gateTotal: number;
+  /** Gate 拦截次数（status ∈ block/blocked/fail/failed/error/failure） */
+  gateBlocked: number;
+  /** Gate 拒收率（%）= gateBlocked / gateTotal × 100；无 gate → 0 */
+  gateRejectionRate: number;
+  /** 返工次数：同一 stageId 多次 stage-start（第 1 次不计，每次重入计 1） */
+  reworkCount: number;
+  /** 返工率（%）= reworkCount / 总 stage-start 数 × 100；无 stage-start → 0 */
+  reworkRate: number;
+  /**
+   * 边界泄漏率（%）。MVP 恒 0 —— TODO(integration)：需缺陷库数据
+   * （postRelease 缺陷 / 总缺陷，baseline-scripts computeDefectLeakage 口径），
+   * 集成阶段接入后替换为真实值。
+   */
+  boundaryLeakage: number;
+}
+
+/**
+ * 轨道①聚合：Gate 拒收率（block 数 / 总 gate 数）、返工率（同 stageId 多次 stage-start = 返工）、
+ * 边界泄漏（TODO 注释：需缺陷库数据，MVP 恒 0）。
+ */
+export function aggregateAiOutputQuality(events: TraceEvent[]): AiOutputQuality {
+  let gateTotal = 0;
+  let gateBlocked = 0;
+  let totalStageStarts = 0;
+  const stageStarts = new Map<string, number>();
+
+  for (const event of events) {
+    switch (event.type) {
+      case 'gate':
+        gateTotal += 1;
+        if (isBlockStatus(event.status)) gateBlocked += 1;
+        break;
+      case 'stage-start': {
+        totalStageStarts += 1;
+        const stageId = event.stageId ?? '';
+        stageStarts.set(stageId, (stageStarts.get(stageId) ?? 0) + 1);
+        break;
+      }
+      default:
+        break;
+    }
+  }
+
+  const reworkCount = [...stageStarts.values()].reduce(
+    (acc, count) => acc + Math.max(0, count - 1),
+    0,
+  );
+
+  return {
+    gateTotal,
+    gateBlocked,
+    gateRejectionRate: percent(gateBlocked, gateTotal),
+    reworkCount,
+    reworkRate: percent(reworkCount, totalStageStarts),
+    // TODO(integration)：边界泄漏需缺陷库数据（postRelease/total，computeDefectLeakage 口径），MVP 恒 0。
+    boundaryLeakage: 0,
+  };
+}
+
+/** 轨道② 前后对比单指标：与 baseline-scripts baselineGrade 同语义（delta / deltaPct / improved）。 */
+export interface BeforeAfterMetric {
+  /** 指标名（如 bhs / gateRejectionRate / reworkRate / boundaryLeakage） */
+  metric: string;
+  /** 基线值（接入前快照） */
+  baseline: number;
+  /** 当前值（接入后快照） */
+  current: number;
+  /** 前后差 = current - baseline */
+  delta: number;
+  /** 相对基线变化百分比 = (delta / baseline) × 100；baseline = 0 → 0（除零守卫） */
+  deltaPct: number;
+  /** 是否改善 = delta < 0（lower-is-better：拒收率/返工率/泄漏率下降即改善，与 baselineGrade 一致） */
+  improved: boolean;
+}
+
+/** 轨道② 前后对比结果：基线 vs 接入后。 */
+export interface BeforeAfterComparison {
+  /** 基线、当前双侧都有的指标（按 metric 名升序） */
+  metrics: BeforeAfterMetric[];
+  /** 仅基线侧存在（接入后已移除）的指标名 */
+  removedMetrics: string[];
+  /** 仅当前侧新增（基线缺失）的指标名 */
+  addedMetrics: string[];
+  /** 汇总计数：改善 / 持平 / 回退（= delta < 0 / = 0 / > 0） */
+  summary: { improved: number; unchanged: number; regressed: number };
+}
+
+/**
+ * 轨道②聚合：基线度量快照 vs 当前度量快照，逐指标前后对比。
+ * 语义复用 baseline-scripts 的 baselineGrade（delta = current - baseline；
+ * deltaPct 除零守卫；improved = delta < 0）。本包为叶子依赖（AT-1 边界），
+ * 不 import baseline-scripts，本地实现等价口径。
+ */
+export function aggregateBeforeAfter(
+  baseline: Record<string, number>,
+  current: Record<string, number>,
+): BeforeAfterComparison {
+  const metricNames = new Set([...Object.keys(baseline), ...Object.keys(current)]);
+  const metrics: BeforeAfterMetric[] = [];
+  const removedMetrics: string[] = [];
+  const addedMetrics: string[] = [];
+
+  for (const metric of metricNames) {
+    const base = baseline[metric];
+    const cur = current[metric];
+    if (base === undefined) {
+      addedMetrics.push(metric);
+      continue;
+    }
+    if (cur === undefined) {
+      removedMetrics.push(metric);
+      continue;
+    }
+    const delta = cur - base;
+    const deltaPct = base === 0 ? 0 : (delta / base) * 100;
+    metrics.push({ metric, baseline: base, current: cur, delta, deltaPct, improved: delta < 0 });
+  }
+
+  metrics.sort((a, b) => a.metric.localeCompare(b.metric));
+  removedMetrics.sort();
+  addedMetrics.sort();
+
+  let improved = 0;
+  let unchanged = 0;
+  let regressed = 0;
+  for (const m of metrics) {
+    if (m.delta < 0) improved += 1;
+    else if (m.delta === 0) unchanged += 1;
+    else regressed += 1;
+  }
+
+  return { metrics, removedMetrics, addedMetrics, summary: { improved, unchanged, regressed } };
+}
+
+/** 轨道③ 团队分组规则：MVP 用 stageId/traceId 前缀 + schemaless group 字段近似（projectId 缺字段）。 */
+export interface TeamGroupRule {
+  /** 团队名（输出 TeamComparisonStats.name，保持 teamGroups 顺序） */
+  name: string;
+  /** 接入状态标注：true = 已接入 AI，false = 未接入（对照组）；仅标注，不参与计算 */
+  aiIntegrated?: boolean;
+  /** projectId 前缀（TraceEvent 无 projectId，P7 已知 TODO；集成阶段补字段后生效） */
+  projectIdPrefix?: string;
+  /** stageId 前缀（如 teamA-req / teamA-dev 归属 teamA） */
+  stageIdPrefix?: string;
+  /** traceId 前缀 */
+  traceIdPrefix?: string;
+  /** MVP 近似：事件 schemaless 的 group 字段（TraceEvent 无该字段，与集成后 projectId 对齐） */
+  group?: string;
+}
+
+/** 轨道③ 单团队统计。 */
+export interface TeamComparisonStats {
+  /** 团队名 */
+  name: string;
+  /** 接入状态标注（对照分组依据；MVP 仅标注） */
+  aiIntegrated?: boolean;
+  /** 命中该团队规则的事件数 */
+  eventCount: number;
+  /** 命中事件的去重 trace 数 */
+  traceCount: number;
+  /** 平均 BHS（0-100）：命中事件按 trace 分组算分后取均值；无事件 → 0 */
+  averageBhs: number;
+  /** 命中事件中 type='gate' 数 */
+  gateTotal: number;
+  /** 命中事件中 Gate 拦截数 */
+  gateBlocked: number;
+  /** Gate 拒收率（%）= gateBlocked / gateTotal × 100；无 gate → 0 */
+  gateRejectionRate: number;
+}
+
+/** 轨道③ 团队对比结果。 */
+export interface TeamComparisonResult {
+  /** 按 teamGroups 顺序的团队统计（空规则 → []） */
+  teams: TeamComparisonStats[];
+  /** 未命中任何团队规则的事件数（近似分组覆盖率可见性） */
+  unassignedEvents: number;
+}
+
+/** 事件是否命中团队规则：任一配置维度命中即归属（group 精确 → projectId 前缀 → stageId 前缀 → traceId 前缀）；无配置 → 不命中。 */
+function matchesTeamRule(event: TraceEvent, rule: TeamGroupRule): boolean {
+  if (rule.group !== undefined) {
+    const group = (event as TraceEvent & { group?: unknown }).group;
+    if (group === rule.group) return true;
+  }
+  if (rule.projectIdPrefix !== undefined) {
+    const projectId = (event as TraceEvent & { projectId?: unknown }).projectId;
+    if (typeof projectId === 'string' && projectId.startsWith(rule.projectIdPrefix)) return true;
+  }
+  if (rule.stageIdPrefix !== undefined && event.stageId?.startsWith(rule.stageIdPrefix)) return true;
+  if (rule.traceIdPrefix !== undefined && event.traceId.startsWith(rule.traceIdPrefix)) return true;
+  return false;
+}
+
+/**
+ * 轨道③聚合：按 teamGroups 规则把事件近似分组（MVP：stageId/traceId 前缀或 group 字段），
+ * 每组统计 BHS 均值与 Gate 拒收率（对照组留集成阶段，见 THREE_TRACK_CONTROL_GROUP_NOTE）。
+ * 事件按 teamGroups 顺序**首中即归属**（不重复计数）；未命中任何团队的事件计入 unassignedEvents。
+ */
+export function aggregateTeamComparison(
+  events: TraceEvent[],
+  teamGroups: TeamGroupRule[] = [],
+): TeamComparisonResult {
+  const buckets = new Map<string, TraceEvent[]>();
+  let unassignedEvents = 0;
+
+  for (const event of events) {
+    let owner: string | undefined;
+    for (const rule of teamGroups) {
+      if (matchesTeamRule(event, rule)) {
+        owner = rule.name;
+        break;
+      }
+    }
+    if (owner === undefined) {
+      unassignedEvents += 1;
+      continue;
+    }
+    const bucket = buckets.get(owner);
+    if (bucket) bucket.push(event);
+    else buckets.set(owner, [event]);
+  }
+
+  const teams: TeamComparisonStats[] = teamGroups.map((rule) => {
+    const matched = buckets.get(rule.name) ?? [];
+    let gateTotal = 0;
+    let gateBlocked = 0;
+    for (const event of matched) {
+      if (event.type !== 'gate') continue;
+      gateTotal += 1;
+      if (isBlockStatus(event.status)) gateBlocked += 1;
+    }
+    return {
+      name: rule.name,
+      aiIntegrated: rule.aiIntegrated,
+      eventCount: matched.length,
+      traceCount: new Set(matched.map((e) => e.traceId)).size,
+      averageBhs: aggregateBhsSeries(matched).average,
+      gateTotal,
+      gateBlocked,
+      gateRejectionRate: percent(gateBlocked, gateTotal),
+    };
+  });
+
+  return { teams, unassignedEvents };
+}
+
+/** 对照组数据说明（轨道②基线来源 / 轨道③对照组留集成阶段）。 */
+export const THREE_TRACK_CONTROL_GROUP_NOTE =
+  '对照组数据留集成阶段：未接入团队（aiIntegrated:false）基线采集与历史缺陷库回溯（baseline-scripts 基线策略 A/B）接入后启用；MVP 按 stageId/traceId 前缀或 group 字段近似分组。';
+
+/** 三轨度量聚合结果（G-06 v2）：① 产出质量 ② 前后对比 ③ 团队对比 + 对照组说明。 */
+export interface ThreeTrackMetrics {
+  /** 轨道①：AI 产出质量（Gate 拒收率 / 返工率 / 边界泄漏） */
+  aiOutputQuality: AiOutputQuality;
+  /** 轨道②：前后对比（基线 vs 接入后） */
+  beforeAfter: BeforeAfterComparison;
+  /** 轨道③：团队对比（接入 vs 未接入；MVP 按前缀近似分组） */
+  teamComparison: TeamComparisonStats[];
+  /** 未命中任何团队规则的事件数 */
+  unassignedEvents: number;
+  /** 对照组说明（真实对照组数据留集成阶段） */
+  controlGroupNote: string;
+  /** 聚合时间戳（ISO） */
+  generatedAt: string;
+}
+
+/** buildThreeTrackMetrics 选项：基线快照 / 当前侧快照覆盖 / 团队分组 / 时间戳注入。 */
+export interface BuildThreeTrackMetricsOptions {
+  /** 基线度量快照（如 baseline-scripts BaselineFile.metrics）；缺省 {} → 全部指标记 addedMetrics */
+  baseline?: Record<string, number>;
+  /** 当前侧度量快照覆盖（缺省由 events 计算 bhs / gateRejectionRate / reworkRate / boundaryLeakage） */
+  currentMetrics?: Record<string, number>;
+  /** 团队分组规则（缺省 → teamComparison 为空、事件全归 unassignedEvents） */
+  teamGroups?: TeamGroupRule[];
+  /** 聚合时间戳（缺省 now；注入以便确定性单测） */
+  generatedAt?: string;
+}
+
+/**
+ * 三轨度量组装：① 产出质量 + ② 前后对比（默认当前指标集 = bhs / gateRejectionRate /
+ * reworkRate / boundaryLeakage）+ ③ 团队对比。MetricsSummary 不扩展（零契约变更）。
+ */
+export function buildThreeTrackMetrics(
+  events: TraceEvent[],
+  options: BuildThreeTrackMetricsOptions = {},
+): ThreeTrackMetrics {
+  const quality = aggregateAiOutputQuality(events);
+  const currentMetrics =
+    options.currentMetrics ??
+    {
+      bhs: aggregateBhsSeries(events).average,
+      gateRejectionRate: quality.gateRejectionRate,
+      reworkRate: quality.reworkRate,
+      boundaryLeakage: quality.boundaryLeakage,
+    };
+  const comparison = aggregateTeamComparison(events, options.teamGroups ?? []);
+  return {
+    aiOutputQuality: quality,
+    beforeAfter: aggregateBeforeAfter(options.baseline ?? {}, currentMetrics),
+    teamComparison: comparison.teams,
+    unassignedEvents: comparison.unassignedEvents,
+    controlGroupNote: THREE_TRACK_CONTROL_GROUP_NOTE,
+    generatedAt: options.generatedAt ?? new Date().toISOString(),
+  };
+}
+
+// ===========================================================================
 // 内部工具
 // ===========================================================================
 
@@ -247,6 +572,12 @@ function latestTimestamp(events: TraceEvent[]): string {
     if (event.timestamp > latest) latest = event.timestamp;
   }
   return latest;
+}
+
+/** 百分比（%）：part/total × 100，clamp [0,100]；total ≤ 0 → 0（除零守卫）。 */
+function percent(part: number, total: number): number {
+  if (total <= 0) return 0;
+  return Math.min(100, Math.max(0, (part / total) * 100));
 }
 
 const BLOCK_STATUSES = new Set(['BLOCK', 'BLOCKED', 'FAIL', 'FAILED', 'ERROR', 'FAILURE']);

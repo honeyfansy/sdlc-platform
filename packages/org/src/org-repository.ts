@@ -20,8 +20,10 @@ import type {
 // 下游（inmemory/postgres/api）需要这些数据模型类型，从本模块 re-export 统一入口。
 export type {
   ApprovalLog,
+  ApprovalRule,
   ApprovalTicket,
   ApprovalTicketDecision,
+  ApprovalTicketVote,
   Requirement,
   RequirementTemplate,
   RequirementTemplateStage,

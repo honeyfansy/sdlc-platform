@@ -28,7 +28,8 @@ conversationId 以 `StageRunResponse(StageResult)` 超集字段返回（编排�
 - `OpenHandsExecutor` —— **主执行体**（`app/openhands_executor.py`）：经 Agent Server REST 驱动
   OpenHands agent（沙箱 + 多步工具 + 事件流 + hooks 门禁 + 动作级确认），真实读写文件。
   `DLC_EXECUTOR=openhands` 启用（详见第 6 节）。
-- `get_executor()` 工厂：`DLC_EXECUTOR=mock|openhands`（默认 mock，每次调用读环境变量；
+- `get_executor()` 工厂：`DLC_EXECUTOR=mock|openhands`（**默认 openhands —— 默认真 AI（OpenHands），
+  mock 仅显式 `DLC_EXECUTOR=mock` 才启用（测试/CI）**；每次调用读环境变量；
   `get_executor(name)` 可显式覆盖；`openhands` 分支延迟 import 避免循环引用）。
 
 ## 2. 架构红线遵守
@@ -54,7 +55,8 @@ conversationId 以 `StageRunResponse(StageResult)` 超集字段返回（编排�
 4. AT-6：`FAILED/GATE_BLOCKED/NEEDS_REVIEW` 三态（+SUCCESS）→ 一律 HTTP 200；GATE_BLOCKED 携带 gateReport 且无 failure。
 5. `/v1/health`：DLC_MODEL_TEMPLATE 设置 → 断言值；缺失 → ok=true 且 modelTemplate=null。
 6. `/v1/stages/{id}/confirm`：带/不带请求体 → ack JSON（acknowledged/stageId/policy/timestamp）。
-7. 执行器单测：工厂默认 Mock；DLC_EXECUTOR=openhands → OpenHandsExecutor；conversation_id 确定性单测。
+7. 执行器单测：工厂默认 OpenHands（真 AI 即默认执行体）；`DLC_EXECUTOR=mock` 显式启用
+   Mock（契约测试统一走 mock 以保确定性）；conversation_id 确定性单测。
 
 `tests/test_openhands_executor.py`（6 个，注入 mock httpx 客户端，不起真实 Agent Server/LLM）覆盖：
 1. 工厂选择 `get_executor("openhands")` 返回真实实现。
@@ -146,7 +148,8 @@ Agent Server 非 2xx / agent 未完成（error/超时）/ llm_api_key 缺失。
 
 1. `/v1/stages/{id}/confirm` 为 MVP 桩：ConfirmationPolicy 的二次确认规则、幂等记录（AT-5 requestId）
    由编排层/集成阶段补全；当前仅 ack（OpenHands 侧有 `/events/respond_to_confirmation` 端点可接）。
-2. `DLC_MOCK_RESULT_STATUS` 为测试接缝环境变量；生产部署默认 `DLC_EXECUTOR=openhands`。
+2. `DLC_MOCK_RESULT_STATUS` 为测试接缝环境变量；`DLC_EXECUTOR` 缺省即 `openhands`（默认真 AI），
+   mock 仅显式 `DLC_EXECUTOR=mock` 启用（测试/CI）。
 3. 依赖版本按本地 `.venv` 锁定（pydantic 2.13.5 等）；若 contracts 生成链更新 generated.py，
    本包无需改动（只读引用），仅需 `pip install -r requirements.txt` 对齐 pydantic 版本。
 4. 合同命名建议：`conversationId` 若需与 TS `ToolExecutor` 客户端（contracts-internal seams）严格对齐，

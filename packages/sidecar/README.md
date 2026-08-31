@@ -31,6 +31,13 @@ pip install -r ../packages/contracts/requirements.txt
 > 注：`requirements.txt` 当前放在 `packages/contracts/` 下（S0-2 生成链依赖锁定），
 > S0 完成后可随 sidecar 迁移/复制。
 
+## 执行器选择（#1 默认真 AI）
+
+- **默认执行体 = OpenHandsExecutor（真 AI）**：`DLC_EXECUTOR` 缺省即 `openhands`，
+  经 Agent Server REST 驱动 OpenHands agent 真实完成阶段任务（沙箱 + 多步工具 + 事件流 + hooks 门禁）。
+- **MockExecutor 仅显式启用**：`DLC_EXECUTOR=mock`（确定性产出、无外部依赖，**仅测试/CI 用**；
+  `DLC_MOCK_RESULT_STATUS` 可覆盖四值业务状态，供集成验证 AT-6）。
+
 ## 目录占位
 
 - 本目录当前仅此 README；Python 源码、pyproject/依赖清单由后续任务（P 阶段 / S0-2 收尾）落盘。

@@ -28,7 +28,11 @@ REST 流程（PoC 已实测）：
 （``DLC_WORKSPACE_READONLY`` / ``sandbox_root``），防 AI 越权写生产文件。
 ``read_only=True`` 时执行体：
 - 对话 prompt 注入「工作区只读，产物写入请走沙箱目录」约束；
+- **#13 OS 级只读**：把 workspace 树递归 chmod 为只读（等价 ``chmod -R a-w``，
+  MVP 用文件权限近似——生产应由 Agent Server 把 workspace 以**容器只读挂载**承载，
+  文件权限对 root/其他 uid 进程可被绕过），AI 即使绕过 prompt 也无法在 OS 层写工作区；
 - 把可写根限定到 sandbox_root（默认 /tmp/dlc-sandbox），工作区本体只读；
+  **沙箱目录（sandbox_root）不受只读 chmod 影响，保持可写**；
 - 产物只从沙箱目录收集，且每产物路径强制校验必须在 sandbox_root 内
   （越权即 OpenHandsError → 契约 FAILED）。
 非 readOnly 时保持原行为（产物从 workspace 收集），不动 OpenHands 真实调用链。
@@ -71,6 +75,7 @@ from __future__ import annotations
 import hashlib
 import logging
 import os
+import stat
 import time
 from datetime import datetime, timezone
 from pathlib import Path
@@ -132,6 +137,66 @@ _DEFAULT_TOOLS = [
     {"name": "file_editor", "params": {}},
     {"name": "terminal", "params": {}},
 ]
+
+
+# ----------------------------------------------------------------------
+# #13 沙箱 OS 级只读（readOnly 模式的权限兜底，MVP）
+# ----------------------------------------------------------------------
+
+
+def _strip_write_bits(path: Path) -> None:
+    """去掉单个路径的写位（等价 chmod a-w；文件与目录通用）。
+
+    跳过符号链接（不改变链接目标权限）。失败只记日志不抛——文件权限是尽力而为的
+    近似，真正的隔离应由生产环境的容器只读挂载承载。
+    """
+    try:
+        st = path.lstat()
+    except OSError:
+        return
+    if stat.S_ISLNK(st.st_mode):
+        return
+    try:
+        os.chmod(path, stat.S_IMODE(st.st_mode) & ~0o222)
+    except OSError as exc:
+        logger.warning("chmod 只读失败 %s: %s", path, exc)
+
+
+def _make_tree_readonly(root: Path) -> None:
+    """把 root 下的文件与目录递归置为只读（等价 ``chmod -R a-w``）。
+
+    #13 沙箱 OS 级只读（MVP）：readOnly 模式把 workspace 树权限设为只读——AI 即使
+    绕过 prompt 约束，在 OS 层也无法写工作区（文件覆盖写、目录内新建/删除均被拒）。
+    **生产应由容器只读挂载（bind mount ro）承载**：文件权限对 root/其他 uid 进程
+    可被绕过，此处仅是 MVP 的本地近似。只作用于传入的 workspace 树，
+    **不 touch 沙箱目录（sandbox_root）——沙箱必须保持可写**（产物/构建落点）。
+    """
+    for dirpath, dirnames, filenames in os.walk(root):
+        for name in dirnames + filenames:
+            _strip_write_bits(Path(dirpath) / name)
+    _strip_write_bits(root)
+
+
+def _add_owner_write(path: Path) -> None:
+    """恢复 owner 写位（u+w，不改 group/other 位）。失败静默（尽力而为）。"""
+    try:
+        os.chmod(path, stat.S_IMODE(path.lstat().st_mode) | 0o200)
+    except OSError:
+        pass
+
+
+def _ensure_tree_writable(root: Path) -> None:
+    """恢复 root 树 owner 写位（u+w）：非 readOnly 运行前调用。
+
+    防上一次 readOnly 运行遗留的只读权限（#13 chmod -R a-w）阻断后续 clone/写产物；
+    目录不存在则跳过。
+    """
+    if not root.exists():
+        return
+    for dirpath, dirnames, filenames in os.walk(root):
+        for name in dirnames + filenames:
+            _add_owner_write(Path(dirpath) / name)
+    _add_owner_write(root)
 
 
 class OpenHandsError(Exception):
@@ -437,16 +502,27 @@ class OpenHandsExecutor(StageExecutor):
         缺口⑧：配置了 repo 且**非 readOnly** 时，AI 写代码前先 ``git clone`` 到该目录，
         分支非默认分支时 ``git checkout -b {branch}``；clone 失败抛 OpenHandsError
         （配置了仓库却 clone 不了 → 契约 FAILED，比静默跑空更诚实）。
-        readOnly 模式不 clone（工作区只读，产物走沙箱目录），保持原 mkdir 行为。
+        readOnly 模式不 clone（工作区只读，产物走沙箱目录），保持原 mkdir 行为；
+        **#13 OS 级只读**：readOnly 时把 workspace 树递归 chmod 为只读（等价
+        ``chmod -R a-w``，生产应由容器只读挂载承载，MVP 用文件权限近似）；
+        非 readOnly 先恢复 owner 写位（防上一次 readOnly 运行遗留的只读权限阻断
+        clone/写产物）。**沙箱目录（sandbox_root）不受影响，保持可写**。
         """
         d = self.workspace_base / conversation_id
         if repo and not self.read_only:
+            _ensure_tree_writable(d)
             try:
                 clone_workspace(repo, branch, d)
             except GitError as exc:
                 raise OpenHandsError(f"git clone 失败：{exc}") from exc
         else:
             d.mkdir(parents=True, exist_ok=True)
+        if self.read_only:
+            _make_tree_readonly(d)
+        else:
+            # 恢复 owner 写位（只加 u+w，幂等）：readOnly 遗留的只读权限不能阻断
+            # 后续非只读运行的 clone/写产物；克隆出的新目录本就可写，此处为 no-op。
+            _ensure_tree_writable(d)
         return d
 
     def _ensure_sandbox(self, project_id: str, conversation_id: str) -> Path:

@@ -24,8 +24,11 @@ import type {
   UserRepository,
 } from './org-repository.js';
 import { ApprovalTicketStateError } from './org-repository.js';
+import { settleApproval } from './approval-rule.js';
 import type {
   ApprovalLog,
+  ApprovalRule,
+  ApprovalTicketVote,
   Requirement,
   RequirementTemplate,
   RequirementTemplateStage,
@@ -248,6 +251,7 @@ interface TeamMemberRow {
   team_id: string;
   user_id: string;
   role: TeamMember['role'];
+  functional_role: string | null;
   created_at: Date | null;
 }
 
@@ -257,6 +261,7 @@ function rowToMember(row: TeamMemberRow): TeamMember {
     teamId: row.team_id,
     userId: row.user_id,
     role: row.role,
+    ...(row.functional_role != null ? { functionalRole: row.functional_role } : {}),
     ...(iso(row.created_at) !== undefined ? { createdAt: iso(row.created_at) } : {}),
   };
 }
@@ -266,12 +271,13 @@ class PostgresTeamMemberRepository implements TeamMemberRepository {
 
   async save(member: TeamMember): Promise<void> {
     await this.pool.query(
-      `INSERT INTO team_member (id, team_id, user_id, role, created_at)
-       VALUES ($1, $2, $3, $4, $5)
+      `INSERT INTO team_member (id, team_id, user_id, role, functional_role, created_at)
+       VALUES ($1, $2, $3, $4, $5, $6)
        ON CONFLICT (team_id, user_id) DO UPDATE SET
-         role       = EXCLUDED.role,
-         created_at = EXCLUDED.created_at`,
-      [member.id, member.teamId, member.userId, member.role, member.createdAt ?? null],
+         role             = EXCLUDED.role,
+         functional_role  = EXCLUDED.functional_role,
+         created_at       = EXCLUDED.created_at`,
+      [member.id, member.teamId, member.userId, member.role, member.functionalRole ?? null, member.createdAt ?? null],
     );
   }
 
@@ -284,7 +290,7 @@ class PostgresTeamMemberRepository implements TeamMemberRepository {
 
   async listByTeam(teamId: string): Promise<TeamMember[]> {
     const { rows } = await this.pool.query<TeamMemberRow>(
-      `SELECT id, team_id, user_id, role, created_at FROM team_member WHERE team_id = $1`,
+      `SELECT id, team_id, user_id, role, functional_role, created_at FROM team_member WHERE team_id = $1`,
       [teamId],
     );
     return rows.map(rowToMember);
@@ -292,7 +298,7 @@ class PostgresTeamMemberRepository implements TeamMemberRepository {
 
   async listByUser(userId: string): Promise<TeamMember[]> {
     const { rows } = await this.pool.query<TeamMemberRow>(
-      `SELECT id, team_id, user_id, role, created_at FROM team_member WHERE user_id = $1`,
+      `SELECT id, team_id, user_id, role, functional_role, created_at FROM team_member WHERE user_id = $1`,
       [userId],
     );
     return rows.map(rowToMember);
@@ -564,6 +570,8 @@ interface ApprovalTicketRow {
   status: ApprovalTicket['status'];
   requester_id: string;
   approver_ids: string[];
+  approval_rule: ApprovalRule | null;
+  approvals: ApprovalTicketVote[] | null;
   decision: ApprovalTicket['decision'] | null;
   comment: string | null;
   created_at: Date | null;
@@ -571,7 +579,7 @@ interface ApprovalTicketRow {
 }
 
 const APPROVAL_TICKET_COLUMNS =
-  'id, requirement_id, operation, risk, description, status, requester_id, approver_ids, decision, comment, created_at, decided_at';
+  'id, requirement_id, operation, risk, description, status, requester_id, approver_ids, approval_rule, approvals, decision, comment, created_at, decided_at';
 
 function rowToApprovalTicket(row: ApprovalTicketRow): ApprovalTicket {
   return {
@@ -583,6 +591,8 @@ function rowToApprovalTicket(row: ApprovalTicketRow): ApprovalTicket {
     status: row.status,
     requesterId: row.requester_id,
     approverIds: row.approver_ids,
+    ...(row.approval_rule != null ? { approvalRule: row.approval_rule } : {}),
+    ...(row.approvals != null ? { approvals: row.approvals } : {}),
     ...(row.decision != null ? { decision: row.decision } : {}),
     ...(row.comment != null ? { comment: row.comment } : {}),
     ...(iso(row.created_at) !== undefined ? { createdAt: iso(row.created_at) } : {}),
@@ -597,8 +607,8 @@ class PostgresApprovalTicketRepository implements ApprovalTicketRepository {
     await this.pool.query(
       `INSERT INTO approval_ticket
          (id, requirement_id, operation, risk, description, status, requester_id,
-          approver_ids, decision, comment, created_at, decided_at)
-       VALUES ($1,$2,$3,$4,$5,$6,$7,$8::jsonb,$9,$10,$11,$12)
+          approver_ids, approval_rule, approvals, decision, comment, created_at, decided_at)
+       VALUES ($1,$2,$3,$4,$5,$6,$7,$8::jsonb,$9,$10::jsonb,$11,$12,$13,$14)
        ON CONFLICT (id) DO UPDATE SET
          requirement_id = EXCLUDED.requirement_id,
          operation      = EXCLUDED.operation,
@@ -607,6 +617,8 @@ class PostgresApprovalTicketRepository implements ApprovalTicketRepository {
          status         = EXCLUDED.status,
          requester_id   = EXCLUDED.requester_id,
          approver_ids   = EXCLUDED.approver_ids,
+         approval_rule  = EXCLUDED.approval_rule,
+         approvals      = EXCLUDED.approvals,
          decision       = EXCLUDED.decision,
          comment        = EXCLUDED.comment,
          decided_at     = EXCLUDED.decided_at`,
@@ -619,6 +631,8 @@ class PostgresApprovalTicketRepository implements ApprovalTicketRepository {
         ticket.status,
         ticket.requesterId,
         JSON.stringify(ticket.approverIds),
+        ticket.approvalRule ?? null,
+        ticket.approvals !== undefined ? JSON.stringify(ticket.approvals) : null,
         ticket.decision ?? null,
         ticket.comment ?? null,
         ticket.createdAt ?? null,
@@ -661,26 +675,71 @@ class PostgresApprovalTicketRepository implements ApprovalTicketRepository {
   }
 
   async decide(id: string, decision: ApprovalTicketDecision): Promise<ApprovalTicket> {
-    // 原子裁决：仅 pending 命中更新（状态机在 SQL 侧保证，避免读-改-写竞态）
-    const { rows } = await this.pool.query<ApprovalTicketRow>(
-      `UPDATE approval_ticket
-          SET status = $2, decision = $3, comment = $4, decided_at = $5
-        WHERE id = $1 AND status = 'pending'
-        RETURNING ${APPROVAL_TICKET_COLUMNS}`,
-      [
-        id,
-        decision.decision === 'approve' ? 'approved' : 'rejected',
-        decision.decision,
-        decision.comment?.trim() || null,
-        new Date().toISOString(),
-      ],
-    );
-    if (rows[0] !== undefined) return rowToApprovalTicket(rows[0]);
-    // 未命中：不存在 vs 已终态 分流（路由层已预检 404，这里兜底）
-    const existing = await this.get(id);
-    if (existing === undefined) throw new Error(`审批单不存在: ${id}`);
-    const done = existing.status === 'approved' ? '已通过' : '已驳回';
-    throw new ApprovalTicketStateError(`审批单 ${id} ${done}，不可重复裁决`);
+    // 事务 + 行级锁（SELECT ... FOR UPDATE）：读-改-写原子完成，
+    // 避免并发投票互相覆盖（多审批人语义下投票逐票累积，状态机 + 定案在事务内计算）。
+    const client = await this.pool.connect();
+    try {
+      await client.query('BEGIN');
+      const { rows } = await client.query<ApprovalTicketRow>(
+        `SELECT ${APPROVAL_TICKET_COLUMNS} FROM approval_ticket WHERE id = $1 FOR UPDATE`,
+        [id],
+      );
+      const row = rows[0];
+      if (row === undefined) {
+        await client.query('ROLLBACK');
+        throw new Error(`审批单不存在: ${id}`);
+      }
+      const ticket = rowToApprovalTicket(row);
+      if (ticket.status !== 'pending') {
+        await client.query('ROLLBACK');
+        const done = ticket.status === 'approved' ? '已通过' : '已驳回';
+        throw new ApprovalTicketStateError(`审批单 ${id} ${done}，不可重复裁决`);
+      }
+      const rule = ticket.approvalRule ?? 'any';
+      if (!ticket.approverIds.includes(decision.approverId)) {
+        await client.query('ROLLBACK');
+        throw new Error(`审批人 ${decision.approverId} 不在审批名单`);
+      }
+      const votes = ticket.approvals ?? [];
+      if (votes.some((v) => v.approverId === decision.approverId)) {
+        await client.query('ROLLBACK');
+        throw new ApprovalTicketStateError(`审批人 ${decision.approverId} 已裁决，不可重复投票`);
+      }
+      const vote: ApprovalTicketVote = {
+        approverId: decision.approverId,
+        decision: decision.decision,
+        ...(decision.comment?.trim() ? { comment: decision.comment.trim() } : {}),
+        decidedAt: new Date().toISOString(),
+      };
+      const nextVotes = [...votes, vote];
+      const outcome = settleApproval(rule, nextVotes, ticket.approverIds);
+      const { rows: updated } = await client.query<ApprovalTicketRow>(
+        `UPDATE approval_ticket
+            SET status = $2, decision = $3, comment = $4, decided_at = $5, approvals = $6::jsonb
+          WHERE id = $1
+          RETURNING ${APPROVAL_TICKET_COLUMNS}`,
+        [
+          id,
+          outcome.settled && outcome.status !== undefined ? outcome.status : 'pending',
+          outcome.settled ? (outcome.status === 'approved' ? 'approve' : 'reject') : null,
+          outcome.settled ? (vote.comment ?? null) : null,
+          outcome.settled ? vote.decidedAt : null,
+          JSON.stringify(nextVotes),
+        ],
+      );
+      const updatedRow = updated[0];
+      if (updatedRow === undefined) {
+        await client.query('ROLLBACK');
+        throw new Error(`审批单更新失败: ${id}`);
+      }
+      await client.query('COMMIT');
+      return rowToApprovalTicket(updatedRow);
+    } catch (err) {
+      await client.query('ROLLBACK').catch(() => undefined);
+      throw err;
+    } finally {
+      client.release();
+    }
   }
 }
 

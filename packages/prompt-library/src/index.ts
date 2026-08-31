@@ -65,3 +65,5 @@ export class InMemoryPromptLibrary implements PromptLibrary {
     return [...this.store.values()].map((t) => ({ ...t, tags: t.tags ? [...t.tags] : undefined }));
   }
 }
+
+export * from './postgres-prompt-library.js';

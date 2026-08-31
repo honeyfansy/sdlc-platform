@@ -28,16 +28,18 @@
  *            默认规则 = git-engineering-completeness（只严不松：缺 repo/branch/架构 schema 声明即违规）。
  *            违规 → violations（post hook 可阻断）。
  *   gate:l3  phase='post'（构造可指定 'pre'）
- *            L3 评估（默认 l3-rules-v1 规则集 RuleBasedL3Evaluator）：桥接 string[] → L3EvaluationInput
- *            （stageInputs 空，上游对照留 GateChain），命中规则 → violations 标记风险，但 ok 恒 true
- *            —— LLM 标志门禁：只标记不阻断，由人裁决。
+ *            L3 评估（默认 l3-rules-v1 规则集 RuleBasedL3Evaluator；可注入 HttpLlmEvaluator
+ *            接真实 LLM）：桥接 string[] → L3EvaluationInput（stageInputs 空，上游对照留 GateChain）。
+ *            L3 = LLM 标志门禁：只标记不阻断，由人裁决 —— flag 不进阻断聚合（见下）。
  *
- * ── L3「只标记不阻断」与 HookRuntime 聚合的边界说明 ──────────────────────
- *   gate:l3 自身返回 { ok: true, violations }（不阻断语义在 hook 层成立，violations 供观测/人裁决）；
- *   而 DefaultHookRuntime.runHooks 的聚合语义是「violations 非空 → 整体 ok=false」（零契约变更前提
- *   下无法区分阻断/非阻断 violations）。因此编排层若要把 L3 当纯标志（不阻断流转），应把 gate:l3
- *   从阻断性 runHooks 判定里摘出（单独 runHooks 走监控路径），或按 violations 前缀（gate:l3）自行
- *   区分；与 gate:l1/l2 同挂在一个阻断判定里时按现有聚合语义视为可阻断。
+ * ── L3 flag 不进阻断聚合（任务 #15 边界修复）──────────────────────────────
+ *   gate:l3 的 run 恒返回 { ok: true, violations: [] }：命中规则的风险**不写进 violations**，
+ *   而是写入独立的 `flags` 字段（GateHookRunResult.flags，结构等价下的额外输出）+ console/log
+ *   输出。plugin-runtime 的 StageHook 接口无 flags 字段，DefaultHookRuntime.runHooks 聚合只读
+ *   ok/violations —— 因此 gate:l3 的 flag 永不进入「violations 非空 → 整体 ok=false」的阻断聚合，
+ *   gate:l1/l2（阻断）与 gate:l3（标志）同挂时，只有 l1/l2 的违规阻断流转；L3 风险仅标记供
+ *   观测/人裁决（看板标红 + 入监控），与 GateChain shadow 模式 decision=flag 语义一致。
+ *   （旧语义：gate:l3 把风险写进 violations，runHooks 聚合会把 L3 flag 误计入阻断 —— 已修复。）
  *
  * 注：本文件不 import plugin-runtime（AT-1 依赖边界：orc-gate 只允许 @dlc/contracts /
  * @dlc/contracts-internal），GateHook 接口是 plugin-runtime StageHook 的结构等价本地声明
@@ -58,9 +60,21 @@ export const GATE_L1_HOOK_ID = 'gate:l1';
 export const GATE_L2_HOOK_ID = 'gate:l2';
 export const GATE_L3_HOOK_ID = 'gate:l3';
 
+/** hook run 的返回（GateHook 本地声明；flags 为 L3 独立标志通道，plugin-runtime StageHook 无此字段） */
+export interface GateHookRunResult {
+  /** 是否阻断：false = 有阻断性违规（post hook 可阻断）；gate:l3 恒 true（只标记不阻断） */
+  ok: boolean;
+  /** 阻断性违规明细（进入 runHooks 阻断聚合；gate:l3 恒空数组，flag 不进聚合） */
+  violations: string[];
+  /** 非阻断风险标志（仅 gate:l3 输出：L3 flag 不进阻断聚合，供观测/人裁决；结构等价下为额外字段） */
+  flags?: string[];
+}
+
 /**
  * 与 plugin-runtime hook-runtime 的 StageHook 结构等价（本地声明，避免 orc-gate → plugin-runtime
  * 的逆向依赖；AT-1 依赖边界：orc-gate 只允许 @dlc/contracts / @dlc/contracts-internal）。
+ * 结构等价成立：run 返回类型多了可选 flags 仍是 StageHook.run 返回类型（ok/violations）的子类型，
+ * provider 处直接赋给 StageHook[] 不受影响；runHooks 聚合只读 ok/violations。
  */
 export interface GateHook {
   /** hook 唯一 id（'gate:l1' / 'gate:l2' / 'gate:l3'） */
@@ -68,7 +82,7 @@ export interface GateHook {
   /** 挂载阶段：'pre' = 产物生成前（查前一阶段）；'post' = 产物生成后（门禁，可阻断） */
   phase: 'pre' | 'post';
   /** 执行一次门禁 hook：artifacts 为该阶段产物清单（string[]，视为产物内容/文档） */
-  run(input: { stageId: string; artifacts: string[]; source?: string }): Promise<{ ok: boolean; violations: string[] }>;
+  run(input: { stageId: string; artifacts: string[]; source?: string }): Promise<GateHookRunResult>;
 }
 
 /** createGateHooks 配置：每层可覆盖 phase（默认 'post'）；L2 可换规则集；L3 可换评估器 */
@@ -353,12 +367,19 @@ function createL3Hook(phase: 'pre' | 'post', evaluator: L3Evaluator): GateHook {
         traceId: stageId,
       };
       const evaluation = await evaluator.evaluate(input);
-      const violations = evaluation.flagged
+      // L3 flag 不进阻断聚合（任务 #15）：命中规则的风险**不写进 violations**（violations 恒空），
+      // 而是写入独立 flags 通道 + console/log 输出 —— plugin-runtime StageHook 无 flags 字段，
+      // DefaultHookRuntime.runHooks 聚合只读 ok/violations → gate:l3 恒 ok=true + violations=[]，
+      // 与 gate:l1/l2（阻断）同挂时只有 l1/l2 的违规阻断；L3 风险仅标记供观测/人裁决。
+      const flags = evaluation.flagged
         ? [`gate:l3: stage '${stageId}' L3 风险标记（只标记不阻断）: ${evaluation.reasoning}`]
         : [];
-      // L3 = LLM 标志门禁：ok 恒 true（不阻断），violations 标记风险供人裁决。
-      // 注意：DefaultHookRuntime.runHooks 按「violations 非空 → 整体 ok=false」聚合（见文件头边界说明）。
-      return { ok: true, violations };
+      if (flags.length > 0) {
+        // 风险信息经独立通道输出（观测/人裁决可见，不进阻断聚合）
+        console.warn(`[gate:l3] stage '${stageId}' L3 风险标记（只标记不阻断，不阻断流转）: ${flags[0]}`);
+      }
+      // L3 = LLM 标志门禁：ok 恒 true + violations 恒空（不阻断），flags 标记风险供人裁决。
+      return { ok: true, violations: [], flags };
     },
   };
 }

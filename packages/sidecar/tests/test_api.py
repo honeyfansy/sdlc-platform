@@ -21,6 +21,16 @@ client = TestClient(app)
 TRACE_ID = "0123456789abcdef0123456789abcdef"
 
 
+@pytest.fixture(autouse=True)
+def _mock_executor_for_contract_tests(monkeypatch):
+    """HTTP 契约测试显式启用 MockExecutor（#1 默认真 AI 后，mock 仅显式 ``DLC_EXECUTOR=mock`` 启用）。
+
+    契约测试需要确定性产物与四值业务状态，故统一走 mock；执行器工厂单测在用例体内
+    显式覆盖 env（删除/设置），不受本 fixture 影响（用例体内操作后执行）。
+    """
+    monkeypatch.setenv("DLC_EXECUTOR", "mock")
+
+
 def _valid_payload(**overrides):
     """合法请求体（与 generated.py StageContext/StageConfig 对齐）。"""
     payload = {
@@ -246,9 +256,20 @@ def _models():
     )
 
 
-def test_executor_factory_default_mock():
+def test_executor_factory_default_openhands(monkeypatch):
+    """#1 默认真 AI：DLC_EXECUTOR 缺省 → OpenHandsExecutor（真 AI 即默认执行体）。"""
+    from app.executor import get_executor
+    from app.openhands_executor import OpenHandsExecutor
+
+    monkeypatch.delenv("DLC_EXECUTOR", raising=False)
+    assert isinstance(get_executor(), OpenHandsExecutor)
+
+
+def test_executor_factory_mock_explicit(monkeypatch):
+    """MockExecutor 仅显式 ``DLC_EXECUTOR=mock`` 才启用（测试/CI）。"""
     from app.executor import MockExecutor, get_executor
 
+    monkeypatch.setenv("DLC_EXECUTOR", "mock")
     assert isinstance(get_executor(), MockExecutor)
 
 

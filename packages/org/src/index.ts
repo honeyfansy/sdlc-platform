@@ -10,5 +10,7 @@ export const PACKAGE_VERSION = '0.1.0';
 export * from './types.js';
 export * from './org-repository.js';
 export * from './default-template.js';
+export * from './raci-approvers.js';
+export * from './approval-rule.js';
 export * from './inmemory-org-repository.js';
 export * from './postgres-org-repository.js';

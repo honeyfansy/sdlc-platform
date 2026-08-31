@@ -21,6 +21,15 @@
  * 产物 type 白名单筛选 stageInputs（见 buildStageContext）；缺省 undefined =
  * 全量附带（向后兼容）。模板级声明字段（StageConfigOverride 加 requiredUpstreamTypes）
  * 留契约解冻后。
+ *
+ * 小循环自动回流（#2）：cr 产出 CodeReviewResult.verdict=reject（映射为 GATE_BLOCKED/FAILED）、
+ * test 产出 TestResultReport.failed>0（映射为 FAILED/GATE_BLOCKED）且失败可重试
+ * （failure.retryable=true）时，若 FlowEngineOptions.autoRework=true（默认 false，向后兼容）
+ * 则**免人工自动打回 dev 重跑**：applyResult 的 GATE_BLOCKED / FAILED retryable 分支检测到
+ * 节点配置了 rejectToStepKey → 自动 rollbackTo(rejectToStepKey) 重跑（audit action='rollback'），
+ * 受 maxRollbacks 防死循环（超限挂起人工，不再自动回退）。autoRework=false 时保持人工
+ * submitDecision reject/request-changes 打回（小循环失败是判断策略：由执行体把
+ * verdict=reject / failed>0 重写为 retryable 失败，引擎据此自动回流）。
  */
 import type {
   ArtifactQualityEntry,
@@ -43,6 +52,7 @@ import type {
   TransitionStageInput,
 } from '@dlc/contracts-internal';
 import type {
+  ArchitectureSchema,
   ArtifactRef,
   Failure,
   FlowTemplate,
@@ -91,6 +101,16 @@ export interface FlowEngineOptions {
    * 提请人工（抛 StateGuardError），不再自动回退。默认 3。
    */
   maxRollbacks?: number;
+  /**
+   * 小循环自动回流（#2）：true 时开启「CR/测试失败免人工自动打回 dev 重跑」。
+   * cr 产出 CodeReviewResult.verdict=reject（映射 GATE_BLOCKED/FAILED）、
+   * test 产出 TestResultReport.failed>0（映射 FAILED/GATE_BLOCKED）且失败可重试
+   * （failure.retryable=true）时，若阶段节点配置了 rejectToStepKey，applyResult
+   * 自动 rollbackTo(rejectToStepKey) 重跑（audit action='rollback'），受 maxRollbacks
+   * 防死循环（超限挂起人工，不再自动回退）。默认 false = 保持人工 submitDecision
+   * 打回（向后兼容）。
+   */
+  autoRework?: boolean;
   /**
    * 可选：pipeline 状态快照持久化（读模型外置第三步，project_snapshot）。
    * 缺省 undefined = 不持久化（向后兼容，现有用例零改动）。注入后每次状态变更
@@ -187,6 +207,7 @@ export class FlowEngineImpl implements FlowEngine {
   private readonly stageDocumentSource: StageDocumentSource | undefined;
   private readonly gateManualStages: boolean;
   private readonly maxRollbacks: number;
+  private readonly autoRework: boolean;
   private readonly resolveStageInputFilter:
     | ((stageId: string) => string[] | undefined)
     | undefined;
@@ -211,6 +232,7 @@ export class FlowEngineImpl implements FlowEngine {
     this.stageDocumentSource = options.stageDocumentSource;
     this.gateManualStages = options.gateManualStages ?? false;
     this.maxRollbacks = options.maxRollbacks ?? 3;
+    this.autoRework = options.autoRework ?? false;
     this.resolveStageInputFilter = options.resolveStageInputFilter;
   }
 
@@ -610,6 +632,49 @@ export class FlowEngineImpl implements FlowEngine {
     });
   }
 
+  /**
+   * 小循环自动回流（#2）：CR/测试失败免人工自动打回 dev 重跑，受 maxRollbacks 防死循环。
+   *
+   * 触发条件（全部满足才自动回流）：
+   *  - autoRework 开启（默认 false = 保持人工 submitDecision 打回，向后兼容）；
+   *  - 失败可重试（retryable !== false；不可重试失败走 back-to-spec 人工拍板）；
+   *  - 阶段节点配置了 rejectToStepKey（回退点，如 cr/test → dev）且非当前阶段自身。
+   *
+   * 满足则自动 rollbackTo(rejectToStepKey) 复位「目标→当前」区间为 pending 并 advance
+   * 重跑（audit action='rollback'，由 rollbackTo 记录）；回退次数超过 maxRollbacks 时
+   * rollbackTo 抛 StateGuardError → 捕获后保持当前阶段 failed/blocked **挂起人工**
+   * （不再自动回退，防死循环）。
+   */
+  private async maybeAutoRework(
+    runtime: WorkflowRuntime,
+    stageId: string,
+    failure: NonNullable<StageState['failure']>,
+    reason: string,
+  ): Promise<void> {
+    if (!this.autoRework) return;
+    if (failure.retryable === false) return;
+    const node = runtime.snapshot.nodes.find((n) => n.stageId === stageId);
+    const target = node?.rejectToStepKey;
+    if (target === undefined || target === stageId) return;
+    try {
+      await this.rollbackTo(runtime, stageId, target, `自动回流: ${reason}`);
+      await this.advance(runtime);
+      await this.persist(runtime);
+    } catch (err) {
+      if (err instanceof StateGuardError && err.message.includes('回退次数已达上限')) {
+        // 超 maxRollbacks：自动回流停止，阶段保持 failed/blocked 挂起人工（防死循环）。
+        await this.audit(runtime, {
+          action: 'rollback',
+          actor: 'system',
+          stageId,
+          reason: `自动回流超过 maxRollbacks=${this.maxRollbacks}，挂起人工: ${err.message}`,
+        });
+        return;
+      }
+      throw err;
+    }
+  }
+
   /** 执行单个阶段：状态机置 in-progress → pre hooks → 执行（ToolExecutor）→ post hooks → 门禁 → 人工/完成落态。 */
   private async runStage(
     runtime: WorkflowRuntime,
@@ -718,6 +783,8 @@ export class FlowEngineImpl implements FlowEngine {
       await this.emit(runtime, 'stage-end', stageId, 'failed');
       await this.persist(runtime); // failed 落态快照外置
       await this.recordQuality(runtime, stageId, ctx, cfg, result, 'failed');
+      // 小循环自动回流（#2）：可重试失败 + 节点配置 rejectToStepKey + autoRework → 免人工自动打回重跑。
+      await this.maybeAutoRework(runtime, stageId, failure, failure.reason ?? '执行失败');
       return;
     }
 
@@ -753,6 +820,8 @@ export class FlowEngineImpl implements FlowEngine {
       });
       await this.persist(runtime); // blocked 落态快照外置
       await this.recordQuality(runtime, stageId, ctx, cfg, result, 'blocked');
+      // 小循环自动回流（#2）：门禁阻断可重试 + 节点配置 rejectToStepKey + autoRework → 免人工自动打回重跑。
+      await this.maybeAutoRework(runtime, stageId, failure, failure.reason ?? '门禁拦截');
       return;
     }
 
@@ -894,6 +963,7 @@ export class FlowEngineImpl implements FlowEngine {
         : stageInputs;
     // M-DOC-01：读上游阶段人上传的文档正文（文档驱动 SDLC），供 AI 读上游文档 / 校验查文档。
     const documents: NonNullable<StageContext['documents']> = [];
+    let archSchema: ArchitectureSchema | undefined;
     if (this.stageDocumentSource !== undefined) {
       for (const upstreamId of upstreamStageIds) {
         try {
@@ -901,6 +971,21 @@ export class FlowEngineImpl implements FlowEngine {
           documents.push(
             ...docs.map((d) => ({ stageId: d.stageId, title: d.title, content: d.content })),
           );
+          // 缺口⑥/#6：从上游 arch 阶段的文档解析「给 AI 的架构 schema」（ArchitectureSchema JSON），
+          // 直通 StageContext.archSchema（替代 sidecar 的 documents JSON 解析 hack）。
+          if (upstreamId === 'arch' && archSchema === undefined) {
+            for (const d of docs) {
+              try {
+                const parsed = JSON.parse(d.content) as ArchitectureSchema;
+                if (typeof parsed?.repo === 'string' && typeof parsed?.branch === 'string') {
+                  archSchema = parsed;
+                  break;
+                }
+              } catch {
+                // 非 JSON 文档：跳过。
+              }
+            }
+          }
         } catch {
           // 文档源不可用：静默降级为空（旁路，不阻断主流程）。
         }
@@ -913,6 +998,7 @@ export class FlowEngineImpl implements FlowEngine {
       stageId: stageId as StageContext['stageId'],
       stageInputs: inputs,
       ...(documents.length > 0 ? { documents } : {}),
+      ...(archSchema !== undefined ? { archSchema } : {}),
       traceId: traceIdFor(runtime.workflowId, stageId),
     };
   }

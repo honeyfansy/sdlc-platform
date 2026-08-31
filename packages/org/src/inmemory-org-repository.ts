@@ -9,6 +9,7 @@ import type {
   ApprovalTicketDecision,
   ApprovalTicketListFilter,
   ApprovalTicketRepository,
+  ApprovalTicketVote,
   Requirement,
   RequirementListFilter,
   RequirementRepository,
@@ -27,6 +28,7 @@ import type {
   UserRepository,
 } from './org-repository.js';
 import { ApprovalTicketStateError } from './org-repository.js';
+import { settleApproval } from './approval-rule.js';
 
 class InMemoryUserRepository implements UserRepository {
   private readonly store = new Map<string, User>();
@@ -190,12 +192,26 @@ class InMemoryApprovalTicketRepository implements ApprovalTicketRepository {
   private readonly store = new Map<string, ApprovalTicket>();
 
   async save(ticket: ApprovalTicket): Promise<void> {
-    this.store.set(ticket.id, { ...ticket, approverIds: [...ticket.approverIds] });
+    this.store.set(ticket.id, {
+      ...ticket,
+      approverIds: [...ticket.approverIds],
+      ...(ticket.approvals !== undefined
+        ? { approvals: ticket.approvals.map((v) => ({ ...v })) }
+        : {}),
+    });
   }
 
   async get(id: string): Promise<ApprovalTicket | undefined> {
     const t = this.store.get(id);
-    return t === undefined ? undefined : { ...t, approverIds: [...t.approverIds] };
+    return t === undefined
+      ? undefined
+      : {
+          ...t,
+          approverIds: [...t.approverIds],
+          ...(t.approvals !== undefined
+            ? { approvals: t.approvals.map((v) => ({ ...v })) }
+            : {}),
+        };
   }
 
   async list(filter: ApprovalTicketListFilter = {}): Promise<ApprovalTicket[]> {
@@ -211,7 +227,13 @@ class InMemoryApprovalTicketRepository implements ApprovalTicketRepository {
           Number(b.status === 'pending') - Number(a.status === 'pending') ||
           (b.createdAt ?? '').localeCompare(a.createdAt ?? ''),
       )
-      .map((t) => ({ ...t, approverIds: [...t.approverIds] }));
+      .map((t) => ({
+        ...t,
+        approverIds: [...t.approverIds],
+        ...(t.approvals !== undefined
+          ? { approvals: t.approvals.map((v) => ({ ...v })) }
+          : {}),
+      }));
   }
 
   async decide(id: string, decision: ApprovalTicketDecision): Promise<ApprovalTicket> {
@@ -223,15 +245,46 @@ class InMemoryApprovalTicketRepository implements ApprovalTicketRepository {
       const done = ticket.status === 'approved' ? '已通过' : '已驳回';
       throw new ApprovalTicketStateError(`审批单 ${id} ${done}，不可重复裁决`);
     }
-    const decided: ApprovalTicket = {
-      ...ticket,
-      status: decision.decision === 'approve' ? 'approved' : 'rejected',
+    const rule = ticket.approvalRule ?? 'any';
+    if (!ticket.approverIds.includes(decision.approverId)) {
+      throw new Error(`审批人 ${decision.approverId} 不在审批名单`);
+    }
+    const votes = ticket.approvals ?? [];
+    if (votes.some((v) => v.approverId === decision.approverId)) {
+      throw new ApprovalTicketStateError(`审批人 ${decision.approverId} 已裁决，不可重复投票`);
+    }
+    const vote: ApprovalTicketVote = {
+      approverId: decision.approverId,
       decision: decision.decision,
       ...(decision.comment?.trim() ? { comment: decision.comment.trim() } : {}),
       decidedAt: new Date().toISOString(),
     };
-    this.store.set(decided.id, { ...decided, approverIds: [...decided.approverIds] });
-    return { ...decided, approverIds: [...decided.approverIds] };
+    const nextVotes = [...votes, vote];
+    const outcome = settleApproval(rule, nextVotes, ticket.approverIds);
+    const decided: ApprovalTicket = {
+      ...ticket,
+      approvals: nextVotes,
+      ...(outcome.settled && outcome.status !== undefined
+        ? {
+            status: outcome.status,
+            decision: outcome.status === 'approved' ? 'approve' : 'reject',
+            ...(vote.comment !== undefined ? { comment: vote.comment } : {}),
+            decidedAt: vote.decidedAt,
+          }
+        : {}),
+    };
+    const storedApprovals = nextVotes.map((v) => ({ ...v }));
+    const stored: ApprovalTicket = {
+      ...decided,
+      approverIds: [...decided.approverIds],
+      approvals: storedApprovals,
+    };
+    this.store.set(stored.id, stored);
+    return {
+      ...stored,
+      approverIds: [...stored.approverIds],
+      approvals: storedApprovals,
+    };
   }
 }
 

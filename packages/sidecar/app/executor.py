@@ -1,13 +1,15 @@
 """StageExecutor 抽象与实现（M-TOOL-01）。
 
 - :class:`StageExecutor` —— 执行器抽象（构造器注入点）。
-- :class:`MockExecutor` —— 确定性产出（无外部依赖），测试/CI 用。
-- :class:`OpenHandsExecutor` —— **主执行体**（``app/openhands_executor.py``）：经 Agent Server
-  REST 驱动 OpenHands agent（沙箱 + 多步工具 + 事件流 + hooks 门禁）。``DLC_EXECUTOR=openhands`` 启用。
+- :class:`OpenHandsExecutor` —— **默认真 AI 执行体**（``app/openhands_executor.py``）：
+  经 Agent Server REST 驱动 OpenHands agent（沙箱 + 多步工具 + 事件流 + hooks 门禁）。
+  ``DLC_EXECUTOR`` 缺省即 ``openhands`` —— 真 AI 是默认执行体。
+- :class:`MockExecutor` —— 确定性产出（无外部依赖），**仅测试/CI 用**：
+  显式 ``DLC_EXECUTOR=mock`` 才启用。
 
 测试接缝：
-- ``DLC_EXECUTOR=mock|openhands`` —— 选择执行器（默认 mock），
-  也可 ``get_executor(name)`` 显式传入覆盖。
+- ``DLC_EXECUTOR=mock|openhands`` —— 选择执行器（**默认 openhands**：默认真 AI（OpenHands），
+  mock 仅显式 ``DLC_EXECUTOR=mock`` 启用，供测试/CI），也可 ``get_executor(name)`` 显式传入覆盖。
 - ``DLC_MOCK_RESULT_STATUS`` —— 覆盖 Mock 结果状态
   （SUCCESS/FAILED/GATE_BLOCKED/NEEDS_REVIEW），用于集成验证 AT-6
   （四值业务状态 HTTP 一律 200）。
@@ -198,16 +200,17 @@ class MockExecutor(StageExecutor):
 
 
 def get_executor(name: str | None = None) -> StageExecutor:
-    """执行器工厂：``DLC_EXECUTOR`` 选择 mock|openhands（默认 mock，每次调用读取环境变量）。
+    """执行器工厂：``DLC_EXECUTOR`` 选择 mock|openhands（**默认 openhands —— 默认真 AI（OpenHands），
+    mock 仅显式 ``DLC_EXECUTOR=mock`` 才启用（测试/CI），每次调用读取环境变量）。
 
-    ``name`` 参数可显式覆盖环境变量（测试接缝：``get_executor("openhands")``）。
+    ``name`` 参数可显式覆盖环境变量（测试接缝：``get_executor("mock")`` / ``get_executor("openhands")``）。
     ``openhands`` 分支延迟 import ``OpenHandsExecutor``：避免循环引用。
     """
-    selected = (name or os.environ.get(_EXECUTOR_ENV, "mock")).strip().lower()
-    if selected == "openhands":
-        from .openhands_executor import OpenHandsExecutor
+    selected = (name or os.environ.get(_EXECUTOR_ENV, "openhands")).strip().lower()
+    if selected == "mock":
+        return MockExecutor()
+    if selected != "openhands":
+        logger.warning("未知执行器 %r，回退 OpenHandsExecutor", selected)
+    from .openhands_executor import OpenHandsExecutor
 
-        return OpenHandsExecutor()
-    if selected != "mock":
-        logger.warning("未知执行器 %r，回退 MockExecutor", selected)
-    return MockExecutor()
+    return OpenHandsExecutor()

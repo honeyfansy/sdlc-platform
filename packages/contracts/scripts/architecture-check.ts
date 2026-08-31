@@ -65,6 +65,8 @@ const RULE_CONFIG = {
       'prompt-library': [CONTRACTS_EXTERNAL, CONTRACTS_INTERNAL],
       // G-01 知识库（叶子包）：条目 CRUD + 检索 + AI 写回 + 导入
       'knowledge-base': [CONTRACTS_EXTERNAL, CONTRACTS_INTERNAL],
+      // #12 工具包 v1（叶子包）：试点资产分级打包
+      'toolkit': [CONTRACTS_EXTERNAL],
       // Cordis 插件运行时：seam Provider + 编排层装配插件
       'plugin-runtime': [CONTRACTS_EXTERNAL, CONTRACTS_INTERNAL, '@dlc/tool-client', '@dlc/observability', '@dlc/orc-artifact', '@dlc/orc-gate', '@dlc/orc-flow', '@dlc/orc-config', '@dlc/orc-human'],
       // 组合根：api/worker 装配全部编排模块（依赖注入接线，AT-1 唯一放开的出口）

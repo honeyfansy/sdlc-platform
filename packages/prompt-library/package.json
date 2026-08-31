@@ -19,14 +19,15 @@
     "node": ">=24.0.0"
   },
   "scripts": {
-    "build": "tsc -p tsconfig.json",
+    "build": "tsc -p tsconfig.json && node -e \"require('node:fs').cpSync('src/sql','dist/sql',{recursive:true})\"",
     "lint": "eslint \"src/**/*.ts\"",
     "test": "vitest run --passWithNoTests",
     "clean": "rm -rf dist"
   },
   "dependencies": {
     "@dlc/contracts": "workspace:^",
-    "@dlc/contracts-internal": "workspace:^"
+    "@dlc/contracts-internal": "workspace:^",
+    "pg": "^8.23.0"
   },
   "devDependencies": {
     "@types/node": "^24.13.3",

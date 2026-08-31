@@ -114,6 +114,20 @@ export function failedResult(stageId: string, code = 'EXEC_FAILED', reason = '�
   };
 }
 
+/** 默认 GATE_BLOCKED 结果：门禁/产物校验拦截（cr verdict=reject / test failed>0 的映射之一）。 */
+export function blockedResult(
+  stageId: string,
+  code = 'GATE_BLOCKED',
+  reason = '门禁拦截',
+): StageResult {
+  return {
+    status: 'GATE_BLOCKED',
+    artifacts: [],
+    failure: { code, reason, retryable: true },
+    metrics: { tokens: 50, durationMs: 5, retries: 0 },
+  };
+}
+
 export function needsReviewResult(stageId: string): StageResult {
   return { ...successResult(stageId), status: 'NEEDS_REVIEW' };
 }
@@ -346,6 +360,8 @@ export function createHarness(opts?: {
   resolveTemplate?: (projectId: string) => Promise<FlowTemplate>;
   /** 单阶段回退次数上限（默认 3，测防死循环阈值用）。 */
   maxRollbacks?: number;
+  /** 小循环自动回流（#2）：true 时 CR/测试失败免人工自动打回 dev 重跑（默认 false 向后兼容）。 */
+  autoRework?: boolean;
   /** 可选：注入状态快照存储（读模型外置验证用）。 */
   pipelineStateStore?: PipelineStateStore;
   /** 可选：注入审计日志仓储（审计链落库验证用）。 */
@@ -376,6 +392,7 @@ export function createHarness(opts?: {
     namespace: opts?.namespace,
     resolveTemplate: opts?.resolveTemplate,
     maxRollbacks: opts?.maxRollbacks,
+    autoRework: opts?.autoRework,
     pipelineStateStore: opts?.pipelineStateStore,
     auditRepository: opts?.auditRepository,
     validationHistory,

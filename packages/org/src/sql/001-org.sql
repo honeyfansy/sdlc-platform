@@ -11,8 +11,10 @@
 --   - requirement.project_id 唯一：需求即项目，一个需求跑一条流程。
 --   - requirement.lifecycle = draft/active/done/archived/cancelled；current_stage 表示进行到哪个阶段。
 --   - requirement_stage_assignment：owner_ids/approver_ids 存 jsonb（多人），approver_ids 空数组 = 不审批。
---   - approval_ticket（G-15）：高危操作审批单，status = pending/approved/rejected 单向流转，
---     终态判定由仓储层 decide 保证（仅 pending 可裁决）；approver_ids 存 jsonb（多人，RACI 的 A 角色）。
+--   - team_member.functional_role（#10）：职能角色（product/architect/tech-lead/test-lead），RACI 审批推导用，可空。
+--   - approval_ticket（G-15/#11）：高危操作审批单，status = pending/approved/rejected 单向流转，
+--     终态判定由仓储层 decide 保证（仅 pending 可裁决）；approver_ids 存 jsonb（多人，RACI 的 A 角色），
+--     approval_rule（any/majority/unanimous，缺省 any）+ approvals（逐票留痕 jsonb）支持多审批人语义。
 CREATE TABLE IF NOT EXISTS sys_user (
   id                text        NOT NULL,
   username          text,
@@ -42,14 +44,17 @@ CREATE TABLE IF NOT EXISTS team (
 );
 
 CREATE TABLE IF NOT EXISTS team_member (
-  id         text        NOT NULL,
-  team_id    text        NOT NULL,
-  user_id    text        NOT NULL,
-  role       text        NOT NULL,
-  created_at timestamptz,
+  id               text        NOT NULL,
+  team_id          text        NOT NULL,
+  user_id          text        NOT NULL,
+  role             text        NOT NULL,
+  functional_role  text,
+  created_at       timestamptz,
   PRIMARY KEY (id),
   UNIQUE (team_id, user_id)
 );
+-- #10 RACI 审批推导：既有部署幂等升级加列
+ALTER TABLE team_member ADD COLUMN IF NOT EXISTS functional_role text;
 
 CREATE TABLE IF NOT EXISTS requirement (
   id                   text        NOT NULL,
@@ -116,8 +121,9 @@ CREATE TABLE IF NOT EXISTS requirement_template (
 
 -- 高危操作审批单（G-15，WBS 7.2/5.6）：AI 产物合并/发布/删除、依赖源变更等异步审批 + 审计记录。
 -- 整单即审计记录：requester_id（发起人）/ approver_ids（RACI 的 A 角色，jsonb 多人）/
--- decision（approve/reject）/ comment / decided_at（裁决时间）留痕。
--- 状态机（仓储层保证）：仅 status='pending' 可裁决；approve → approved、reject → rejected，终态不可再裁决。
+-- approval_rule（#11 多审批人定案规则：any/majority/unanimous，缺省 any）/
+-- approvals（#11 逐票投票留痕，jsonb：ApprovalTicketVote[]）/ decision / comment / decided_at。
+-- 状态机（仓储层 decide 保证）：仅 status='pending' 可裁决；按规则定案，终态不可再裁决。
 CREATE TABLE IF NOT EXISTS approval_ticket (
   id             text        NOT NULL,
   requirement_id text        NOT NULL,
@@ -127,12 +133,17 @@ CREATE TABLE IF NOT EXISTS approval_ticket (
   status         text        NOT NULL,
   requester_id   text        NOT NULL,
   approver_ids   jsonb       NOT NULL,
+  approval_rule  text,
+  approvals      jsonb,
   decision       text,
   comment        text,
   created_at     timestamptz,
   decided_at     timestamptz,
   PRIMARY KEY (id)
 );
+-- #11 多审批人语义：既有部署幂等升级加列（缺省按 any 处理，向后兼容）
+ALTER TABLE approval_ticket ADD COLUMN IF NOT EXISTS approval_rule text;
+ALTER TABLE approval_ticket ADD COLUMN IF NOT EXISTS approvals jsonb;
 
 -- 阶段文档（缺口②：人上传/粘贴的阶段文档，文档驱动 SDLC）。
 -- 语义：每个阶段一份独立文档，产品随时上传（file）/ 粘贴（paste）二选一；

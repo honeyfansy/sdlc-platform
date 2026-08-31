@@ -117,15 +117,17 @@ def _parse_arch_document(doc) -> tuple[str | None, str | None]:
 
 
 def resolve_repo_branch(context: StageContext) -> tuple[str | None, str | None]:
-    """repo/branch 来源（MVP 分层，注释即接线说明）：
+    """repo/branch 来源（#6 架构 schema 直通，分层）：
 
-    1. **优先**：遍历 ``context.documents`` 找架构/设计文档（ArchitectureSchema 的
-       repo/branch，content 为 JSON 时解析）；命中即返回；
-    2. **回退**：环境变量 ``DLC_GIT_REPO`` / ``DLC_GIT_BRANCH``。
+    1. **优先**：``context.archSchema``（StageContext 直接暴露 ArchitectureSchema 的 repo/branch）；
+    2. **回退**：遍历 ``context.documents`` 找架构/设计文档（content 为 JSON 时解析）；
+    3. **回退**：环境变量 ``DLC_GIT_REPO`` / ``DLC_GIT_BRANCH``。
 
-    完整架构 schema 结构化接线（StageContext 直接暴露 ArchitectureSchema）留阶段 2b，
-    MVP 只支持 env + documents 解析。返回 (None, None) 表示未配置 git → 不 clone 不 commit。
+    返回 (None, None) 表示未配置 git → 不 clone 不 commit。
     """
+    arch = getattr(context, "archSchema", None)
+    if arch is not None and getattr(arch, "repo", None) and getattr(arch, "branch", None):
+        return arch.repo, arch.branch
     for doc in context.documents or []:
         repo, branch = _parse_arch_document(doc)
         if repo or branch:

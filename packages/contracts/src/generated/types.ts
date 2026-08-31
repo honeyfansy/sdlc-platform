@@ -298,7 +298,34 @@ export interface StageContext {
     title: string;
     content: string;
   }[];
+  archSchema?: ArchitectureSchema1;
   traceId: string;
+}
+/**
+ * 给 AI 的 schema 文档（架构/设计阶段的机器可读产物：工程、git 仓库、分支、测试服务依赖）
+ */
+export interface ArchitectureSchema1 {
+  projectId: string;
+  /**
+   * git 仓库地址（AI 写代码前 clone）
+   */
+  repo: string;
+  /**
+   * 分支名（架构/设计文档里定义）
+   */
+  branch: string;
+  /**
+   * 测试所需运行服务/依赖关系
+   */
+  services?: string[];
+  /**
+   * CI 构建命令（CI 融入开发/测试阶段）
+   */
+  buildCommand?: string;
+  /**
+   * 测试命令
+   */
+  testCommand?: string;
 }
 /**
  * 人上传/粘贴的阶段文档（文档驱动 SDLC：每个阶段一份独立文档，产品随时上传/粘贴）

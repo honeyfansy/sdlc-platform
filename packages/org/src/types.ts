@@ -52,6 +52,8 @@ export interface TeamMember {
   teamId: string;
   userId: string;
   role: TeamRole;
+  /** 职能角色（#10 RACI 审批推导用：product / architect / tech-lead / test-lead；可空 = 未标注） */
+  functionalRole?: string;
   createdAt?: string;
 }
 
@@ -141,14 +143,27 @@ export type ApprovalTicketRisk = 'high' | 'critical';
 /** 审批单状态：pending（待批）→ approved / rejected（终态），单向流转不可回退 */
 export type ApprovalTicketStatus = 'pending' | 'approved' | 'rejected';
 
+/** 多审批人定案规则（#11）：any=任一裁决即定案（缺省，向后兼容）；majority=过半 approve 通过；unanimous=全票 approve 通过 */
+export type ApprovalRule = 'any' | 'majority' | 'unanimous';
+
+/** 单个审批人的一次投票（#11 多审批人语义，approvals 数组元素；整单即审计记录） */
+export interface ApprovalTicketVote {
+  approverId: string;
+  decision: 'approve' | 'reject';
+  comment?: string;
+  decidedAt: string;
+}
+
 /**
  * 高危操作审批单：AI 产物合并/发布/删除、依赖源变更等高风险操作需人工异步审批。
  *
- * 语义（MVP，G-15 / WBS 7.2/5.6）：
+ * 语义（MVP，G-15 / WBS 7.2/5.6；#11 多审批人）：
  *  - 创建即 pending，进入待批队列；审批异步进行，不阻塞流程执行（区别于阶段全票确认）；
- *  - 任一审批人裁决即定案（decision 单值）：approve → approved，reject → rejected；
+ *  - 多审批人语义：decide 逐个收集审批人投票（approvals 累积留痕），按 approvalRule 定案——
+ *    any（缺省）= 任一裁决即定案（approve → approved / reject → rejected，向后兼容）、
+ *    majority = 过半 approve 通过（不可翻盘时提前定案）、unanimous = 全票 approve 通过（任一 reject 立即驳回）；
  *  - 终态不可再裁决（状态机由仓储层 decide 保证，见 ApprovalTicketStateError）；
- *  - 整单即审计记录：requesterId（发起人）/ approverIds（RACI 的 A 角色）/ decision / decidedAt 留痕。
+ *  - 整单即审计记录：requesterId（发起人）/ approverIds（RACI 的 A 角色）/ approvals（逐票投票）/ decision / decidedAt 留痕。
  */
 export interface ApprovalTicket {
   id: string;
@@ -160,11 +175,15 @@ export interface ApprovalTicket {
   status: ApprovalTicketStatus;
   /** 发起人（需执行高危操作的工程师） */
   requesterId: string;
-  /** 审批人（可多人；RACI 审批角色写入处，MVP 任一裁决定案） */
+  /** 审批人（可多人；RACI 审批角色写入处） */
   approverIds: string[];
-  /** 裁决结果（status 为 approved/rejected 时有值） */
+  /** 多审批人定案规则（#11；缺省 any = 任一裁决即定案，向后兼容） */
+  approvalRule?: ApprovalRule;
+  /** 各审批人的投票记录（#11；pending 中逐票累积，定案后保留全量留痕） */
+  approvals?: ApprovalTicketVote[];
+  /** 定案结果（status 为 approved/rejected 时有值；any = 首个裁决，majority/unanimous = 规则聚合） */
   decision?: 'approve' | 'reject';
-  /** 裁决意见（拒绝时建议填原因） */
+  /** 裁决意见（拒绝时建议填原因；多审批人语义下为定案那一票的意见） */
   comment?: string;
   createdAt?: string;
   decidedAt?: string;
