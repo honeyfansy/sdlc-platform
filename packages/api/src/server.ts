@@ -9,10 +9,16 @@
  *   HOST            绑定地址（默认 0.0.0.0）
  *   DLC_SIDECAR_BASE 边车地址（缺省用 MockToolExecutor，不隐式联网）
  *   DATABASE_URL     Postgres 连接串（缺省走本地开发默认串；生产必须显式注入）
- *   DLC_TEMPORAL_ADDRESS     Temporal frontend gRPC 地址（#3：同时配置 address+taskQueue 时
- *                            flowEngine 切 Temporal 模式，用真实 Temporal client 启 workflow）
- *   DLC_TEMPORAL_TASK_QUEUE  workflow 所在 taskQueue（与 worker 注册一致）
+ *   DLC_TEMPORAL_ADDRESS     Temporal frontend gRPC 地址（缺省 localhost:7233；仅显式设空串
+ *                            DLC_TEMPORAL_ADDRESS= 回退内存模式 —— 单机开发/无 Temporal server）
+ *   DLC_TEMPORAL_TASK_QUEUE  workflow 所在 taskQueue（缺省 dlc-task-queue，与 @dlc/worker 注册
+ *                            的 TEMPORAL_TASK_QUEUE 对齐，见 packages/worker/src/server.ts）
  *   DLC_TEMPORAL_NAMESPACE   namespace（缺省 'default'）
+ *
+ * 生产默认 Temporal 模式（Phase 1）：无状态、可横向扩展 —— 多副本 api 共享同一 Temporal + Postgres，
+ * workflow 状态在 Temporal history（durable execution），断点续跑/防双跑由 Temporal 保证；
+ * 内存模式（FlowEngineImpl）仅测试/单机开发。装配时要求 worker 侧已起对应 Temporal worker
+ * （同 taskQueue）消费 workflow 任务，部署顺序：先起 worker 再起 api（见 deployment-architecture.md）。
  *
  * 注意：server 是生产/本地 listen 入口，业务数据（用户/团队/需求）强制落 Postgres，
  * 不回退 InMemory（InMemory 仅用于单元测试，避免忘配 DATABASE_URL 静默丢数据）。
@@ -27,16 +33,19 @@ const host = process.env.HOST ?? '0.0.0.0';
 // #1 真 AI 默认：缺省接真实 sidecar（OpenHands 执行体），DLC_SIDECAR_BASE 显式覆盖；设空串或 DLC_SIDECAR_BASE= 可回退 mock。
 const sidecarBaseUrl = process.env.DLC_SIDECAR_BASE ?? 'http://localhost:8000';
 const databaseUrl = process.env.DATABASE_URL ?? DEFAULT_DATABASE_URL;
-// #3 Temporal 统一：DLC_TEMPORAL_ADDRESS + DLC_TEMPORAL_TASK_QUEUE 同时配置 → 组合根走 Temporal 模式。
-const temporalAddress = process.env.DLC_TEMPORAL_ADDRESS;
-const temporalTaskQueue = process.env.DLC_TEMPORAL_TASK_QUEUE;
+// #3 Temporal 统一（Phase 1 默认）：生产默认走 Temporal 模式（无状态、可横向扩展）。
+// DLC_TEMPORAL_ADDRESS 缺省 localhost:7233、DLC_TEMPORAL_TASK_QUEUE 缺省 dlc-task-queue
+// （与 worker 的 TEMPORAL_TASK_QUEUE 默认对齐）；仅 DLC_TEMPORAL_ADDRESS 显式设空串
+// （DLC_TEMPORAL_ADDRESS=）回退内存模式 —— 单机开发/无 Temporal server 时用。
+const temporalAddress = process.env.DLC_TEMPORAL_ADDRESS ?? 'localhost:7233';
+const temporalTaskQueue = process.env.DLC_TEMPORAL_TASK_QUEUE || 'dlc-task-queue';
 const temporalNamespace = process.env.DLC_TEMPORAL_NAMESPACE;
 
 const runtime = await assemble({
   ...(sidecarBaseUrl ? { sidecarBaseUrl } : {}),
   databaseUrl,
   gateManualStages: true, // 阶段 2 门控调度：manual 阶段等上传文档 + transitionStage 手动流转
-  ...(temporalAddress !== undefined && temporalTaskQueue !== undefined
+  ...(temporalAddress !== ''
     ? {
         temporal: {
           address: temporalAddress,
@@ -47,7 +56,7 @@ const runtime = await assemble({
     : {}),
 });
 // 生产/本地 listen 开启结构化请求日志（pino），便于排查；测试走 buildApp 默认静默。
-const app = buildApp(runtime, { logger: true });
+const app = await buildApp(runtime, { logger: true });
 
 try {
   await app.listen({ port, host });

@@ -1,0 +1,145 @@
+# sdlc-platform 弹性伸缩（Phase 3）— SCALING.md
+
+> 版本：v1 ｜ 性质：部署层配置 + 指标契约说明（零契约变更：不改任何既有 API 契约）
+> 依据：`docs/deployment-architecture.md` §5（弹性伸缩指标设计）/ §2（横向扩展能力评估）
+> 落地：`docker-compose.mvp.yml`（单副本基线）+ `docker-compose.scale.yml`（compose 多副本参考）
+> 　　　+ `deploy/k8s/hpa-example.yaml`（K8s HPA 示例）
+> 采集端点：api `GET /api/v1/metrics/http`、sidecar `GET /v1/metrics/in-flight`
+> 　　　　　（均**新增只读端点**，既有 `GET /api/v1/health`、`GET /v1/health` 响应体不变）
+
+---
+
+## 1. 总原则（deployment-architecture.md §5.1）
+
+1. **首选指标 = AI 执行并发度（in-flight stage executions）**：每个 stage = 一次
+   OpenHands conversation = 一串 LLM 调用，是系统真正的资源瓶颈。需求增多 → 编排增多 →
+   AI 执行排队 —— in-flight 直接度量排队，**比 QPS 更早、更准**地反映容量压力。
+2. **辅助指标**：各组件配 2 个（容量类 + 质量类），避免单指标抖动误扩缩。
+3. **优先横向扩无状态**（web / api / worker / sidecar），**不扩有状态**（Postgres / Temporal
+   靠资源升级或分片；LLM 网关是外部配额硬约束，只能适配）。
+4. **api 多副本必须 Temporal 模式**（`DLC_TEMPORAL_ADDRESS` 注入）。内存模式
+   （FlowEngineImpl）执行态在进程内（C1），多副本只会「扩了也白扩」甚至状态分裂。
+
+| 组件 | 无状态/有状态 | 可否水平扩 | 前置条件 |
+|---|---|---|---|
+| api | 无状态（Temporal 模式） | ✅ | 切 Temporal 模式 + 仓储切 PG + 产物接对象存储（Phase 1） |
+| worker | 无状态 | ✅ | 同 taskQueue 多副本即分发；依赖改共享（对象存储 + OTLP） |
+| sidecar | 半有状态（workspace/SSH key 本地） | ⚠️ 有条件 | 共享 workspace 卷 + SSH key 共享卷 + **会话亲和** |
+| Agent Server | 半有状态（沙箱） | ⚠️ 有条件 | 与 sidecar 1:N 联动 + 共享 workspace + 亲和路由 |
+| Postgres / Temporal | 有状态 | ❌ 单写/单数据 | PgBouncer 连接池 + 只读副本；Temporal 扩进程不扩数据 |
+| LLM 网关 | 无状态（外部） | ⚠️ 上游配额 | 客户端退避 + 熔断，**不能无脑扩 sidecar 打爆上游** |
+
+---
+
+## 2. 指标采集链路
+
+| 组件 | 采集端点 | 指标（Prometheus 命名） | 采集方式 |
+|---|---|---|---|
+| api | `GET /api/v1/metrics/http` | `dlc_api_http_qps` / `dlc_api_http_in_flight` / 按路由延迟 | 进程内计数（QPS 1 分钟滑动窗口）；Prometheus 直接抓 JSON 端点需 **json_exporter**，或经网关侧 nginx ingress 指标采集 |
+| api（网关侧） | nginx ingress | `nginx_ingress_controller_requests` / `..._request_duration`（p99） | 标准 ingress Prometheus 注解；p99 延迟建议从这里采 |
+| sidecar | `GET /v1/metrics/in-flight` | `dlc_sidecar_in_flight` / `peak` / `total` / `max_concurrency` | JSON 端点，json_exporter / scrape shim 转 Prometheus 文本 |
+| worker | Temporal server `GET /metrics` | `temporal_worker_task_queue_backlog` | Temporal 官方指标，Prometheus 抓取 |
+| 各组件 | — | CPU / 内存 | metrics-server（resource 指标，HPA 内建） |
+
+> `GET /api/v1/health` 只回 `{ok, service}`（无 QPS）；`/api/v1/metrics/*` 是业务聚合
+> （BHS/门禁/失败模式），均**不含** HTTP 流量指标 —— 故 Phase 3 新增
+> `GET /api/v1/metrics/http` 补齐 QPS/in-flight/延迟，供 api HPA 采集。
+
+---
+
+## 3. 各组件扩/缩策略（阈值 / min / max）
+
+> 阈值均为**压测标定起点**（deployment-architecture.md §5.2）；上线前按单实例容量压测重标定。
+
+| 组件 | 首选指标 | 扩阈值 | 缩阈值 | min / max | 策略 |
+|---|---|---|---|---|---|
+| **api** | ① QPS ② p99 延迟 ③ CPU | QPS 持续 **3min** > 80% 单实例承载（示例 100/副本）；CPU > 70% | QPS < 30% 且 CPU < 70% 持续 **10min** | **2 / 10** | 双指标（QPS + CPU）任一超即扩；缩容慢速（每次 -1）。p99 > 500ms 且 CPU 低 → 查慢查询而非扩容 |
+| **worker** | ① task queue backlog ② 活跃 workflow 数 | backlog 持续 **5min** > 0 且增长 | backlog = 0 持续 **10min** | **2 / 20** | Temporal 天然分发，多副本即消费加速；缩容安全（workflow 状态在 history） |
+| **sidecar** | ① **in-flight** ② 线程池排队深度 ③ CPU | in-flight 持续 **3min** > 80% × max_concurrency（默认 40 → 阈值 32） | in-flight < 30%（12）持续 **10min** | **1 / 8** | **必须**会话亲和 + 共享卷；缩容排空（见 §5）；封顶 8 防无脑扩打爆上游 |
+| Agent Server | ① 活跃 conversation 数 ② 内存 | 活跃 conversation > 压测值（示例 10/实例）持续 3min | — | 与 sidecar 1:N 联动 | OpenHands 沙箱有状态，conversation 数 = 承载量；随 sidecar 扩缩路由 |
+| Postgres | ① 连接数（PgBouncer 池占用）② 慢查询 | 连接 > 80% 池上限 → 告警 + 扩池/加 replica | — | **不自动扩缩**（单写） | 只读副本扩缩（看板/度量读走 replica）；写路径固定 |
+| Temporal | ① history shard 负载 ② 持久化延迟 | shard 不均 → 扩 server 进程 | — | 多进程（frontend/history/matching） | 有状态，扩进程不扩数据 |
+| LLM 网关 | ① RPM/TPM ② 429 率 | 429 率 > 5% → **降我方并发**而非扩 sidecar | — | 外部配额 | 客户端指数退避 + 熔断；与供应商协调配额 |
+| web | 静态 QPS | — | — | CDN/nginx 多副本 | 纯静态，CDN 缓存为主 |
+
+**扩缩冷却（HPA behavior，见 k8s/hpa-example.yaml）**：
+- scaleUp `stabilizationWindowSeconds`：api/sidecar 180s、worker 300s —— 防单点抖动误扩；
+- scaleDown：统一 600s（10min）+ 每次最多 -1/-2 —— 慢缩防震荡；
+- **任何组件都不缩到 0**（min ≥ 1/2），AI 执行随时可能来。
+
+---
+
+## 4. 多副本怎么跑（三种路径）
+
+| 路径 | 命令/做法 | 适用 |
+|---|---|---|
+| ① 本地进程（现状） | api/worker 无状态：pm2 cluster / systemd 多进程；sidecar 需共享 workspace + SSH key 目录 + 亲和路由 | 联调/测试 |
+| ② docker compose | `docker compose -f docker-compose.mvp.yml -f docker-compose.scale.yml up -d --scale api=3 --scale worker=2 --scale sidecar=2`（⚠️ 需先补 packages/*/Dockerfile，Phase 2 产物） | 单机多副本验证 |
+| ③ K8s（生产） | `kubectl apply -f k8s/hpa-example.yaml`（自动扩缩） | 生产 |
+
+- **api**：无状态，任意扩；多副本共享同一 Temporal + Postgres。
+- **worker**：同一 taskQueue 多副本由 Temporal 分发，任意扩。
+- **sidecar**（有条件扩，**顺序：先亲和后扩**）：
+  1. workspace 改**共享卷**（compose 命名卷 `dlc_workspace_shared` / k8s PVC-NFS/EFS）；
+  2. SSH key 目录（`DLC_SSH_KEY_DIR`，含 `{teamId}/id_rsa`）以**共享卷只读挂载**到所有副本；
+  3. **会话亲和路由**：conversation_id 是确定性 uuid5（`conversation.py:16-21`），上层网关按
+     conversation_id 一致性哈希把同一会话固定路由到同一 sidecar 副本，规避 C9
+     （同 conversation 并发写 workspace 互踩：git index.lock / 文件互踩）；
+  4. 上限封顶（max 8）+ 并发信号量（`DLC_SIDECAR_MAX_CONCURRENCY`），防打爆 LLM 上游。
+
+---
+
+## 5. 缩容注意事项（重点）
+
+> Phase 3 验收标准：「压测触发自动扩缩，**无 AI 执行中断**」（deployment-architecture.md §7）。
+
+### 5.1 进行中的 stage 不中断 —— 分层保证
+
+| 层 | 机制 | 说明 |
+|---|---|---|
+| **worker** | Temporal durable execution | workflow 状态在 Temporal history；缩掉一个 worker，其 Activity 由心跳/startToClose 超时 + retryPolicy 重试到其他 worker —— **天然安全** |
+| **sidecar** | 会话亲和 + 优雅关停（drain） | 同 conversation 只路由到固定副本；该副本缩容前**排空**（见 5.2） |
+| **Agent Server** | 会话亲和路由 | 与 sidecar 同路由键（conversation_id 哈希），不缩正在跑 conversation 的实例 |
+
+### 5.2 sidecar 缩容排空（drain）流程
+
+1. **PDB**：`PodDisruptionBudget minAvailable: 1`（hpa-example.yaml 尾部），缩容不能把
+   sidecar 缩没（AI 执行随时可能来）。
+2. **优雅关停**：Deployment 配 `terminationGracePeriodSeconds > 最长 stage 时长`
+   （`DLC_SIDECAR_TIMEOUT_MS`，默认 10min）；sidecar 收到 SIGTERM →
+   停止接收新 `/v1/stages/run`（健康检查转失败，从 LB 摘除）→ **等在跑 stage 完成** → 退出。
+3. **HPA 慢缩**：scaleDown 每次最多 -1、stabilization 600s —— 给排空留时间；
+   k8s 优先终止 in-flight 少的副本。
+4. **不缩到 0**：minReplicas ≥ 1。
+
+### 5.3 其他缩容红线
+
+- **api 内存模式不缩也不扩**：内存模式只能单实例（C1）；扩缩只在 Temporal 模式下有意义。
+- **agent-server 不独立缩**：与 sidecar 1:N 联动（sidecar 会话亲和 → agent-server 路由）。
+- **Postgres/Temporal 永不自动缩**：单写/单数据，靠资源升级或分片。
+- **缩容前看观测**：确认无 in-flight（sidecar）/ 无 backlog（worker）/ QPS 低位（api）
+  持续 ≥ 10min 再缩；指标采集端点在 §2。
+
+---
+
+## 6. 压测标定（上线前必做）
+
+- api：单实例容量压测 → 标定「80% 承载 QPS」与「p99 基线」（示例 100 QPS/副本）；
+- sidecar：标定单实例 in-flight 上限（默认 40 线程）→ 阈值 = 80%（32）；
+- worker：确认 backlog 增长斜率与单 worker 消费速率的关系。
+- 标定方法建议：k6/vegeta 打 `/start`（Temporal 模式）+ 观察 `/api/v1/metrics/http` 与
+  `/v1/metrics/in-flight` 的 peak，取「p99 拐点」为单实例承载。
+
+---
+
+## 7. 相关文件
+
+| 文件 | 内容 |
+|---|---|
+| `docs/deployment-architecture.md` | 指标设计（§5）/ 横向扩展评估（§2）/ 阶段计划（§7） |
+| `deploy/docker-compose.mvp.yml` | 有状态依赖单副本基线（deploy.replicas: 1 显式声明） |
+| `deploy/docker-compose.scale.yml` | api/sidecar/worker 容器化多副本参考（共享卷 + 健康检查） |
+| `deploy/k8s/hpa-example.yaml` | api/sidecar/worker HPA + sidecar PDB（生产自动扩缩） |
+| `deploy/.env.example` | 伸缩相关环境变量（镜像/副本数/并发上限/SSH key 目录） |
+| `packages/api/src/http-metrics.ts` | api HTTP 流量指标（QPS/in-flight/延迟） |
+| `packages/sidecar/app/metrics.py` | sidecar in-flight 仪表（线程安全计数） |

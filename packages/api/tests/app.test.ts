@@ -31,7 +31,7 @@ interface Harness {
 async function harness(stageResults: Record<string, StageResult> = {}): Promise<Harness> {
   const tool = new MockToolExecutor(stageResults);
   const runtime = await assemble({ toolExecutor: tool });
-  const app = buildApp(runtime);
+  const app = await buildApp(runtime);
   return { runtime, app, tool };
 }
 
@@ -53,6 +53,44 @@ describe('GET /api/v1/health', () => {
     const res = await app.inject({ method: 'GET', url: '/api/v1/health' });
     expect(res.statusCode).toBe(200);
     expect(res.json()).toEqual({ ok: true, service: '@dlc/api' });
+  });
+});
+
+describe('GET /api/v1/metrics/http（Phase 3 弹性伸缩采集）', () => {
+  it('200：暴露 QPS/in-flight/按路由计数；health 与 metrics 自身不计入业务 QPS', async () => {
+    const { app } = await harness();
+    // 健康检查与指标端点自身请求不应计入业务 QPS（避免 HPA 自反馈）
+    await app.inject({ method: 'GET', url: '/api/v1/health' });
+    const res = await app.inject({ method: 'GET', url: '/api/v1/metrics/http' });
+    expect(res.statusCode).toBe(200);
+    const body = res.json();
+    expect(typeof body.qps1m).toBe('number');
+    expect(body.inFlight).toBe(0);
+    expect(body.peakInFlight).toBe(0);
+    expect(body.totalRequests).toBe(0);
+    expect(body.byRoute).toEqual({});
+  });
+
+  it('业务请求计入统计（按路由模板聚合）', async () => {
+    const { app } = await harness();
+    await app.inject({ method: 'GET', url: '/api/v1/health' }); // 不计入
+    await startProject(app, 'demo-1'); // POST /api/v1/projects/:projectId/start
+    const res = await app.inject({ method: 'GET', url: '/api/v1/metrics/http' });
+    const body = res.json();
+    expect(body.totalRequests).toBe(1);
+    expect(body.byRoute['/api/v1/projects/:projectId/start']?.count).toBe(1);
+    expect(body.byRoute['/api/v1/projects/:projectId/start']?.avgMs).toBeGreaterThanOrEqual(0);
+  });
+
+  it('in-flight 峰值随并发请求累计（峰值>0 即证明 hook 计数生效）', async () => {
+    const { app } = await harness();
+    await startProject(app, 'demo-1');
+    await app.inject({ method: 'GET', url: '/api/v1/projects/demo-1/pipeline' });
+    const res = await app.inject({ method: 'GET', url: '/api/v1/metrics/http' });
+    const body = res.json();
+    expect(body.totalRequests).toBe(2);
+    expect(body.peakInFlight).toBeGreaterThanOrEqual(1);
+    expect(body.byRoute['/api/v1/projects/:projectId/pipeline']?.count).toBe(1);
   });
 });
 

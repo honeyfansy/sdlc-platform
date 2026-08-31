@@ -3,12 +3,16 @@
 - POST /v1/stages/run        请求 = StageContext + StageConfig，响应 = StageResult + conversationId
 - POST /v1/stages/{id}/confirm  动作级确认（ConfirmationPolicy，MVP 桩 → ack）
 - GET  /v1/health            健康检查（ok/modelTemplate/version，modelTemplate 读 DLC_MODEL_TEMPLATE）
+- GET  /v1/metrics/in-flight Phase 3 弹性伸缩采集：当前 in-flight stage executions
+                             数（peak/total/max_concurrency/utilization），见 app/metrics.py
 - POST /v1/gate/l1           G-14：L1 门禁封装为流水线 stage（失败仅标记 passed=false，WBS 4.8）
 - POST /v1/gate/pr-report    G-14：AI 预检报告 Markdown，供流水线贴 PR 评论区（WBS 4.8）
 
 HTTP 语义（AT-6）：StageResult.status 的 SUCCESS/FAILED/GATE_BLOCKED/NEEDS_REVIEW
 均为业务状态，一律 HTTP 200；仅请求体 schema 校验失败返回 422
 （缺字段/类型错/多余字段，由 FastAPI 自动映射 RequestValidationError）。
+Phase 4 并发信号量超限返回 **429 + Retry-After**（协议层可重试错误，非业务状态——
+上游编排层收到 429 重试安全，见 AT-5 requestId 幂等）。
 """
 
 from __future__ import annotations
@@ -18,13 +22,16 @@ import os
 from datetime import datetime, timezone
 
 from fastapi import FastAPI
+from fastapi.responses import JSONResponse
 from pydantic import AwareDatetime, BaseModel, Field
 
 from . import __version__
 from ._contracts import StageConfig, StageContext, StageResult
+from .concurrency import get_stage_limiter
 from .conversation import generate_conversation_id
 from .executor import get_executor
 from .gate import build_pr_report, run_l1_check, summarize_l1
+from .metrics import get_in_flight_gauge
 
 logger = logging.getLogger(__name__)
 
@@ -77,6 +84,16 @@ class HealthResponse(BaseModel):
     version: str
 
 
+class InFlightMetricsResponse(BaseModel):
+    """GET /v1/metrics/in-flight 响应（Phase 3 弹性伸缩采集，app/metrics.py）。"""
+
+    in_flight: int
+    peak: int
+    total: int
+    max_concurrency: int
+    utilization: float
+
+
 class GateL1Request(BaseModel):
     """POST /v1/gate/l1 请求体：流水线 stage 调用的 L1 门禁输入（G-14，WBS 4.8）。
 
@@ -117,18 +134,49 @@ class GatePrReportResponse(BaseModel):
     response_model=StageRunResponse,
     summary="执行阶段（M-TOOL-01 / I-20）",
 )
-def run_stage(payload: StageRunRequest) -> StageRunResponse:
+def run_stage(payload: StageRunRequest) -> StageRunResponse | JSONResponse:
     """执行一个阶段：确定性 conversation_id + StageExecutor（默认 OpenHands 真 AI；
-    MockExecutor 仅显式 ``DLC_EXECUTOR=mock`` 才启用，供测试/CI）。"""
-    conversation_id = generate_conversation_id(
-        payload.context.projectId,
-        payload.context.stageId.value,
-        payload.context.goalRef,
-    )
-    result = get_executor().execute(
-        payload.context, payload.config, conversation_id
-    )
-    return StageRunResponse(**result.model_dump(), conversationId=conversation_id)
+    MockExecutor 仅显式 ``DLC_EXECUTOR=mock`` 才启用，供测试/CI）。
+
+    Phase 4 并发信号量（AI 调用层限流，deployment-architecture.md §6.3）：
+    in-flight stage executions 上限 ``DLC_MAX_CONCURRENT_STAGES``（默认 4），
+    超限返回 **429 + Retry-After**（协议层可重试错误；每个 stage = 一串 LLM 调用，
+    限流防打爆上游 Agent Server / LLM 网关）。信号量在进入执行前占用、finally 释放。
+
+    in-flight 计数（Phase 3 弹性伸缩）：进入执行前 inc、离开时 finally dec——
+    ``GET /v1/metrics/in-flight`` 即采集该计数（线程安全，见 app/metrics.py）。
+    """
+    limiter = get_stage_limiter()
+    if not limiter.try_acquire():
+        return JSONResponse(
+            status_code=429,
+            content={
+                "ok": False,
+                "error": {
+                    "name": "ConcurrencyLimitError",
+                    "message": (
+                        f"AI 执行并发已达上限（{limiter.max_concurrent} 个 in-flight "
+                        "stage executions），请稍后重试"
+                    ),
+                },
+            },
+            headers={"Retry-After": "5"},  # MVP 固定 5s；真实值 = 槽位释放时间
+        )
+    gauge = get_in_flight_gauge()
+    gauge.inc()
+    try:
+        conversation_id = generate_conversation_id(
+            payload.context.projectId,
+            payload.context.stageId.value,
+            payload.context.goalRef,
+        )
+        result = get_executor().execute(
+            payload.context, payload.config, conversation_id
+        )
+        return StageRunResponse(**result.model_dump(), conversationId=conversation_id)
+    finally:
+        gauge.dec()
+        limiter.release()
 
 
 @app.post(
@@ -177,6 +225,27 @@ def health() -> HealthResponse:
         modelTemplate=model_template,
         version=__version__,
     )
+
+
+@app.get(
+    "/v1/metrics/in-flight",
+    response_model=InFlightMetricsResponse,
+    summary="运行指标（Phase 3 弹性伸缩：in-flight stage executions）",
+)
+def metrics_in_flight() -> InFlightMetricsResponse:
+    """当前 in-flight stage executions 数（sidecar 弹性伸缩首选指标）。
+
+    - ``in_flight``        当前同时执行的 stage 数（供 HPA/Prometheus 采集）；
+    - ``peak``             进程启动以来峰值（压测标定容量参考）；
+    - ``total``            进程启动以来累计执行数；
+    - ``max_concurrency``  并发上限（DLC_SIDECAR_MAX_CONCURRENCY，默认 40 =
+      uvicorn 同步 def 路由的线程池上限）；
+    - ``utilization``      in_flight / max_concurrency。
+
+    采集路径：Prometheus json_exporter（或 scrape shim）→ prometheus-adapter →
+    sidecar HPA（deploy/k8s/hpa-example.yaml；阈值见 deploy/SCALING.md §3）。
+    """
+    return InFlightMetricsResponse(**get_in_flight_gauge().snapshot())
 
 
 @app.post(

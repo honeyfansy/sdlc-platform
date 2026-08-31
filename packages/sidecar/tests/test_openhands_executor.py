@@ -26,31 +26,47 @@ class _FakeResponse:
 
 
 class _FakeClient:
-    """按 (method, url 前缀) 路由到预设响应；记录调用。"""
+    """按 (method, url 前缀) 路由到预设响应；记录调用。
+
+    ``set`` 传 list/tuple = 响应序列（重试场景：按序返回，耗尽后保持最后一个）。
+    """
 
     def __init__(self):
         self.handlers: dict[tuple[str, str], _FakeResponse] = {}
+        self.sequences: dict[tuple[str, str], list[_FakeResponse]] = {}
         self.calls: list[dict] = []
 
-    def set(self, method: str, url_contains: str, resp: _FakeResponse):
-        self.handlers[(method, url_contains)] = resp
+    def set(self, method: str, url_contains: str, resp):
+        if isinstance(resp, (list, tuple)):
+            self.sequences[(method, url_contains)] = list(resp)
+        else:
+            self.handlers[(method, url_contains)] = resp
 
-    def _find(self, method, url):
+    def _match(self, method, url):
         # 最长匹配优先（endswith），避免 "/api/conversations" 前缀误匹配 "/api/conversations/{id}/run"
         best = None
-        for (m, u), resp in self.handlers.items():
+        for key in list(self.handlers) + list(self.sequences):
+            m, u = key
             if m == method and url.endswith(u):
-                if best is None or len(u) > len(best[0]):
-                    best = (u, resp)
-        return best[1] if best else _FakeResponse(500, {"detail": f"no handler for {method} {url}"})
+                if best is None or len(u) > len(best[1]):
+                    best = (key, len(u))
+        return best[0] if best else None
+
+    def request(self, method, url, **kwargs):
+        self.calls.append({"method": method, "url": url})
+        key = self._match(method, url)
+        if key is None:
+            return _FakeResponse(500, {"detail": f"no handler for {method} {url}"})
+        if key in self.sequences:
+            seq = self.sequences[key]
+            return seq.pop(0) if len(seq) > 1 else seq[0]
+        return self.handlers[key]
 
     def post(self, url, json=None, headers=None):
-        self.calls.append({"method": "POST", "url": url})
-        return self._find("POST", url)
+        return self.request("POST", url, json=json, headers=headers)
 
     def get(self, url, headers=None):
-        self.calls.append({"method": "GET", "url": url})
-        return self._find("GET", url)
+        return self.request("GET", url, headers=headers)
 
 
 def _context(stage: str = "dev") -> StageContext:
@@ -64,6 +80,9 @@ def _config() -> StageConfig:
 
 
 def _executor(client: _FakeClient, tmp_path, **kw) -> OpenHandsExecutor:
+    # 测试默认：重试 2 次 + 零退避延迟（不拖慢测试）；用例可覆盖（如退避调度测试）。
+    kw.setdefault("llm_retries", 2)
+    kw.setdefault("retry_base_delay_s", 0.0)
     return OpenHandsExecutor(
         agent_server_base="http://oh:8080",
         session_api_key="test-key",
@@ -147,3 +166,92 @@ def test_execute_create_failed_returns_failed(tmp_path):
     result = exe.execute(_context(), _config(), CONVERSATION_ID)
     assert result.status == Status1.FAILED
     assert "boom" in (result.failure.reason or "")
+
+
+# --------------------------------------------------------------------------
+# Phase 4 LLM 调用退避重试（429/5xx 指数退避重试 2 次，替代直接 FAILED）
+# --------------------------------------------------------------------------
+
+
+def test_create_http_500_retried_with_backoff_then_failed(tmp_path):
+    """Agent Server 5xx → 退避重试 2 次（共 3 次尝试）仍失败 → 契约 FAILED，retries 计入 metrics。"""
+    client = _FakeClient()
+    client.set("POST", "/api/conversations", _FakeResponse(500, {"detail": "boom"}))
+
+    exe = _executor(client, tmp_path, llm_retries=2, retry_base_delay_s=0.0)
+    result = exe.execute(_context(), _config(), CONVERSATION_ID)
+    assert result.status == Status1.FAILED
+    creates = [c for c in client.calls if c["method"] == "POST" and c["url"].endswith("/api/conversations")]
+    assert len(creates) == 3  # 初始 + 2 次重试
+    assert result.metrics.retries == 2
+
+
+def test_create_429_then_success_retries(tmp_path):
+    """429（上游限流）→ 退避重试 → 成功（限流不误伤）。"""
+    client = _FakeClient()
+    client.set(
+        "POST",
+        "/api/conversations",
+        [
+            _FakeResponse(429, {"detail": "rate limited"}),
+            _FakeResponse(201, {"conversation_id": CONVERSATION_ID}),
+        ],
+    )
+    client.set("POST", "/api/conversations/%s/run" % CONVERSATION_ID, _FakeResponse(200, {}))
+    client.set("GET", "/api/conversations/%s" % CONVERSATION_ID, _FakeResponse(200, {"execution_status": "finished"}))
+
+    exe = _executor(client, tmp_path, llm_retries=2, retry_base_delay_s=0.0)
+    ws = tmp_path / CONVERSATION_ID
+    ws.mkdir(parents=True, exist_ok=True)
+    (ws / "main.py").write_bytes(b"print('hi')\n")
+
+    result = exe.execute(_context("dev"), _config(), CONVERSATION_ID)
+    assert result.status == Status1.SUCCESS
+    creates = [c for c in client.calls if c["method"] == "POST" and c["url"].endswith("/api/conversations")]
+    assert len(creates) == 2  # 429 → 重试 → 201
+    assert result.metrics.retries == 1
+
+
+def test_create_http_400_not_retried(tmp_path):
+    """非 429 的 4xx（如 400/401/404）不重试——业务错误重试无意义。"""
+    client = _FakeClient()
+    client.set("POST", "/api/conversations", _FakeResponse(400, {"detail": "bad request"}))
+
+    exe = _executor(client, tmp_path, llm_retries=2, retry_base_delay_s=0.0)
+    result = exe.execute(_context(), _config(), CONVERSATION_ID)
+    assert result.status == Status1.FAILED
+    creates = [c for c in client.calls if c["method"] == "POST" and c["url"].endswith("/api/conversations")]
+    assert len(creates) == 1
+    assert result.metrics.retries == 0
+
+
+def test_backoff_delay_schedule_exponential(monkeypatch, tmp_path):
+    """退避延迟 = base × 2^attempt（attempt 0/1 → [0.5, 1.0]），指数增长。"""
+    sleeps: list[float] = []
+    monkeypatch.setattr("app.openhands_executor.time.sleep", lambda s: sleeps.append(s))
+    client = _FakeClient()
+    client.set("POST", "/api/conversations", _FakeResponse(500, {"detail": "boom"}))
+
+    exe = _executor(client, tmp_path, llm_retries=2, retry_base_delay_s=0.5)
+    result = exe.execute(_context(), _config(), CONVERSATION_ID)
+    assert result.status == Status1.FAILED
+    assert sleeps == [0.5, 1.0]  # 指数退避：base, base×2
+
+
+def test_wait_poll_http_500_retried(tmp_path):
+    """轮询阶段 5xx 同样退避重试（不因单次轮询抖动误判 FAILED）。"""
+    client = _FakeClient()
+    client.set("POST", "/api/conversations", _FakeResponse(201, {"conversation_id": CONVERSATION_ID}))
+    client.set("POST", "/api/conversations/%s/run" % CONVERSATION_ID, _FakeResponse(200, {}))
+    client.set(
+        "GET",
+        "/api/conversations/%s" % CONVERSATION_ID,
+        [_FakeResponse(500, {"detail": "boom"}), _FakeResponse(200, {"execution_status": "finished"})],
+    )
+
+    exe = _executor(client, tmp_path, llm_retries=2, retry_base_delay_s=0.0)
+    result = exe.execute(_context(), _config(), CONVERSATION_ID)
+    assert result.status == Status1.SUCCESS
+    polls = [c for c in client.calls if c["method"] == "GET" and c["url"].endswith(CONVERSATION_ID)]
+    assert len(polls) == 2  # 500 → 重试 → 200
+    assert result.metrics.retries == 1

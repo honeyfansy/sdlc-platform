@@ -38,7 +38,7 @@ export interface ValidationRecord {
   artifactVersion?: string;
 }
 
-/** 校验历史仓储接缝（append-only；实现：InMemoryValidationHistory，真实 DB 接线留集成阶段）。 */
+/** 校验历史仓储接缝（append-only；实现：InMemoryValidationHistory，生产接线 PostgresValidationHistory）。 */
 export interface ValidationHistory {
   /** append-only：追加一条校验记录（永不 UPDATE/DELETE）。 */
   append(record: ValidationRecord): Promise<void>;
@@ -52,7 +52,8 @@ export interface ValidationHistory {
 
 /**
  * 内存实现（MVP / 单测 / 无 DB 环境兜底）：Map 存（id → 记录）+ 写入序数组，
- * 重启即失——仅用于语义验证与控制面开发；生产接线用真实 DB 实现（集成阶段）。
+ * 重启即失——仅用于语义验证与控制面开发；生产接线用 PostgresValidationHistory
+ * （./postgres-validation-history.ts，validation_record 表，Phase 1 去内存化）。
  */
 export class InMemoryValidationHistory implements ValidationHistory {
   private readonly records = new Map<string, ValidationRecord>();

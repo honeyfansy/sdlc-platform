@@ -60,6 +60,12 @@ class _FakeClient:
     def get(self, url, headers=None):
         return self._find("GET", url)
 
+    def request(self, method, url, **kwargs):
+        """httpx.Client.request 同构入口（Phase 4 退避重试经 _request 统一走 request）。"""
+        if method == "GET":
+            return self.get(url, headers=kwargs.get("headers"))
+        return self.post(url, json=kwargs.get("json"), headers=kwargs.get("headers"))
+
 
 def _context(stage: str = "dev") -> StageContext:
     return StageContext(

@@ -18,7 +18,7 @@ describe('团队多层级 + 模板继承', () => {
 
   beforeAll(async () => {
     runtime = await assemble({ toolExecutor: new MockToolExecutor() });
-    app = buildApp(runtime);
+    app = await buildApp(runtime);
 
     const reg = await app.inject({
       method: 'POST',

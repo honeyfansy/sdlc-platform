@@ -80,7 +80,7 @@ describe('flow 流程模板 CRUD + 发布流转', () => {
 
   beforeAll(async () => {
     runtime = await assemble({ toolExecutor: new MockToolExecutor() });
-    app = buildApp(runtime);
+    app = await buildApp(runtime);
   });
 
   afterAll(async () => {

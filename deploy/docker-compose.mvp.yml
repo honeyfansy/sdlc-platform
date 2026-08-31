@@ -9,11 +9,26 @@
 #   cp .env.example .env           # 按需改用户名/密码/端口
 #   docker compose -f docker-compose.mvp.yml up -d
 #   docker compose -f docker-compose.mvp.yml logs -f temporal   # 首次含 schema 迁移，给足时间
+#
+# 弹性伸缩（Phase 3，详见 SCALING.md）：
+#   - 本文件跑**有状态**依赖，全部单副本（deploy.replicas: 1，显式声明不可自动扩：
+#     Postgres 单写 / Temporal 状态在 PG / agent-server 半有状态沙箱）。
+#   - 无状态自研服务（api/sidecar/worker）在本文件是本地进程 → **多副本三种路径**：
+#       ① 本地：进程管理器（pm2 cluster / systemd），多进程直接跑（api/worker 无状态）；
+#       ② compose：`-f docker-compose.mvp.yml -f docker-compose.scale.yml up -d --scale api=3
+#          --scale worker=2 --scale sidecar=2`（scale 覆盖文件已定义容器服务 + 共享卷）；
+#       ③ 生产：k8s HPA（deploy/k8s/hpa-example.yaml，按 QPS/in-flight/backlog 自动扩缩）。
+#   - 前置：api 多副本必须切 Temporal 模式（DLC_TEMPORAL_ADDRESS），内存模式只能单实例
+#     （deployment-architecture.md §2 C1）；sidecar 多副本需共享 workspace 卷 + SSH key
+#     共享卷（DLC_SSH_KEY_DIR）+ 会话亲和，见 docker-compose.scale.yml 与 SCALING.md §5。
 services:
   postgres:
     image: ${POSTGRES_IMAGE:-docker.io/postgres:16}
     container_name: dlc-postgres
     restart: always
+    # 有状态单写：不自动扩缩（SCALING.md §3）；连接压力用 PgBouncer + 只读副本缓解
+    deploy:
+      replicas: 1
     environment:
       POSTGRES_USER: ${POSTGRES_USER:-dlc}
       POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:-dlc-dev-password}   # 生产必改（见 .env）
@@ -36,6 +51,9 @@ services:
     image: ${TEMPORAL_IMAGE:-temporalio/auto-setup:1.27.0}
     container_name: dlc-temporal
     restart: always
+    # 有状态（状态在 PG）：扩的是 server 进程（frontend/history/matching 分离），不扩副本
+    deploy:
+      replicas: 1
     depends_on:
       postgres:
         condition: service_healthy
@@ -63,6 +81,10 @@ services:
     image: ${OPENHANDS_IMAGE:-ghcr.io/openhands/agent-canvas:latest}
     container_name: dlc-agent-server
     restart: always
+    # 半有状态（沙箱 + 进行中 conversation 在容器内）：单副本 + sidecar 会话亲和路由；
+    # 多副本需共享 workspace + 亲和（deployment-architecture.md §2）
+    deploy:
+      replicas: 1
     environment:
       OH_SESSION_API_KEYS_0: ${OPENHANDS_API_KEY:-dlc-dev-key}   # V1 认证 env（OH 前缀；V0 SESSION_API_KEY 已废弃）
       OPENHANDS_SUPPRESS_BANNER: "1"

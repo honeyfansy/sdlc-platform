@@ -1,8 +1,8 @@
 /**
  * @dlc/api — 校验历史路由（缺口⑤：校验留痕 + 按需求查询 + diff 比对 + 下载导出）。
  *
- * 数据源 = @dlc/orc-flow 的 ValidationHistory 接缝（InMemoryValidationHistory 内存 MVP，
- * 由组合根 compose.ts 装配注入；真实 DB 实现留集成阶段）。
+ * 数据源 = @dlc/orc-flow 的 ValidationHistory 接缝（内存模式 = InMemoryValidationHistory，
+ * Postgres 模式 = PostgresValidationHistory，由组合根 compose.ts 按 databaseUrl 装配注入）。
  *
  * 路由清单：
  *   GET /api/v1/validation-history?projectId=&stageId= → listByProject / listByStage

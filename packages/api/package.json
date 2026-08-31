@@ -26,6 +26,7 @@
     "clean": "rm -rf dist"
   },
   "dependencies": {
+    "@fastify/rate-limit": "^11.2.0",
     "@dlc/contracts": "workspace:*",
     "@dlc/contracts-internal": "workspace:^",
     "@dlc/knowledge-base": "workspace:^",

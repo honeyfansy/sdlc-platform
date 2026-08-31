@@ -13,17 +13,20 @@
  *   POST /api/v1/artifacts                     → artifactStore.put（MVP 测试写入入口，返回存储后 ArtifactRef）
  *   GET  /api/v1/artifacts/:artifactId         → artifactStore.resolve（I-27；查不到 → 404）
  *   GET  /api/v1/metrics/summary|bhs|gates|failure-modes → G-06 度量看板 v1 只读聚合（metrics-routes.ts）
+ *   GET  /api/v1/metrics/http → Phase 3 弹性伸缩采集：QPS/in-flight/按路由延迟（http-metrics.ts）
  *   GET/POST /api/v1/prompts（含 by-stage/:stageId、:id）→ G-20 模板库（prompt-routes.ts，WBS 3.6/5.4）
  *
  * AT-5/AT-6 映射：
  *  - 业务状态（SUCCESS/FAILED/GATE_BLOCKED/NEEDS_REVIEW 及 StageState 7 态）一律 200 业务体
  *    （见 http-mapping.ts；GATE_BLOCKED 不映射 4xx，结构性满足 QC-05 不自动重试）；
  *  - 非 2xx 仅用于协议/校验层：请求体 schema 校验失败 → 400（Fastify）；AT-5 requestId 格式非法
- *    → 422（assertRequestId，FR-01）；未启动项目/未知阶段/产物不存在 → 404；状态守卫冲突 → 409。
+ *    → 422（assertRequestId，FR-01）；未启动项目/未知阶段/产物不存在 → 404；状态守卫冲突 → 409；
+ *    Phase 4 限流超限 → 429 + Retry-After（@fastify/rate-limit，写命令 30/min/IP、读 300/min/IP）。
  *  - 写命令（decisions/retry）在路由层调用 assertRequestId 做运行时防线（AT-5 双保险）。
  */
 import Fastify from 'fastify';
 import type { FastifyInstance } from 'fastify';
+import rateLimit from '@fastify/rate-limit';
 import { assertRequestId } from '@dlc/contracts';
 import type { ArtifactRef } from '@dlc/contracts';
 import type {
@@ -55,6 +58,7 @@ import { registerOrgRoutes } from './org-routes.js';
 import { registerDingtalkRoutes } from './dingtalk.js';
 import { registerDingtalkSyncRoutes } from './dingtalk-sync.js';
 import { registerMetricsRoutes } from './metrics-routes.js';
+import { registerHttpTrafficMetrics } from './http-metrics.js';
 import { registerPromptRoutes } from './prompt-routes.js';
 import { registerKnowledgeRoutes } from './knowledge-routes.js';
 import { registerApprovalRoutes } from './approval-routes.js';
@@ -85,7 +89,23 @@ export interface AppDeps {
 export interface BuildAppOptions {
   /** Fastify logger 开关（默认 false；测试静默，生产可开）。 */
   logger?: boolean;
+  /** Phase 4 应用层限流覆盖（@fastify/rate-limit；测试注入小阈值触发 429）。 */
+  rateLimit?: RateLimitOptions;
 }
+
+/** Phase 4 应用层限流配置（MVP：单实例内存计数，key=IP）。 */
+export interface RateLimitOptions {
+  /** 全局/读路由上限（req / timeWindow / IP；默认 300 —— pipeline/running/stage-configs/看板/度量等读路由）。 */
+  max?: number;
+  /** 写命令路由上限（start/decisions/retry/transition；默认 30 —— 一次 start 触发整条 AI 执行链，必须最严）。 */
+  writeMax?: number;
+  /** 时间窗口（@fastify/rate-limit 字符串，默认 '1 minute'）。 */
+  timeWindow?: string;
+}
+
+/** Phase 4 限流默认值：读宽松 / 写严格（架构报告 §6.2 应用层分级）。 */
+export const DEFAULT_READ_RATE_LIMIT = 300;
+export const DEFAULT_WRITE_RATE_LIMIT = 30;
 
 /** 产物不存在（应用层 404，与引擎 404 类错误同映射）。 */
 export class ApiResourceNotFoundError extends Error {
@@ -100,9 +120,37 @@ export class ApiResourceNotFoundError extends Error {
 /**
  * 构建 Fastify 应用（不监听端口；测试用 app.inject，生产用 app.listen）。
  * MVP 不打开真实端口、不起网络。
+ *
+ * async：限流插件（@fastify/rate-limit）通过 onRoute hook 在**路由注册时**注入
+ * 每路由 onRequest 处理器——必须等插件加载完再注册路由，故显式 await register
+ * （Fastify 同步调用 register 会推迟到 ready() 才加载，onRoute 将错过已注册路由）。
  */
-export function buildApp(deps: AppDeps, options: BuildAppOptions = {}): FastifyInstance {
+export async function buildApp(deps: AppDeps, options: BuildAppOptions = {}): Promise<FastifyInstance> {
   const app = Fastify({ logger: options.logger ?? false });
+
+  // =========================================================================
+  // Phase 4 应用层限流（@fastify/rate-limit，MVP：内存计数，key=IP）
+  // -------------------------------------------------------------------------
+  // 分级（架构报告 §6.2）：
+  //   - 全局/读路由：宽松（默认 300 req/min/IP）—— pipeline / running /
+  //     stage-configs / 看板 / 度量 / 产物读等；
+  //   - 写命令路由（start/decisions/retry/transition）：严格（默认 30 req/min/IP）
+  //     —— 一次 start 触发整条 AI 执行链，必须最严；AT-5 requestId 幂等已具备，
+  //     429 后安全重试（不会重复执行）。
+  //     注意：per-route config 下每条写命令**各自独立计数**（@fastify/rate-limit
+  //     为每个路由建独立子 store），MVP 语义 = 每命令 30 req/min/IP；
+  //     跨路由共享总预算（编排入口总配额）留 Redis store 阶段（TODO 下）。
+  // 429 语义：插件在抛错前已 set Retry-After 头（index.js rateLimitRequestHandler），
+  // 统一错误映射 httpStatusForError 识别 statusCode=429 → 响应体走 ok:false 协议体。
+  // TODO(Redis 共享计数)：多副本共享计数需换 store（@fastify/rate-limit store 选项，
+  // Redis 实现）；反代后 keyGenerator 需信任 X-Forwarded-For（取首跳 IP）。
+  // =========================================================================
+  const rateLimitOpts = options.rateLimit ?? {};
+  await app.register(rateLimit, {
+    max: rateLimitOpts.max ?? DEFAULT_READ_RATE_LIMIT,
+    timeWindow: rateLimitOpts.timeWindow ?? '1 minute',
+  });
+  const writeRateLimitMax = rateLimitOpts.writeMax ?? DEFAULT_WRITE_RATE_LIMIT;
 
   /** artifactId → 最新已提交 ArtifactRef（MVP 应用层索引；GET resolve 以 head 为准的完整
    *  Claim Check 路径在集成阶段由产物浏览服务补齐）。 */
@@ -113,6 +161,11 @@ export function buildApp(deps: AppDeps, options: BuildAppOptions = {}): FastifyI
   // =========================================================================
 
   app.get('/api/v1/health', async () => ({ ok: true, service: '@dlc/api' }));
+
+  // Phase 3 弹性伸缩：HTTP 流量指标（QPS/in-flight/按路由延迟），
+  // 供 Prometheus 抓取 → prometheus-adapter → api HPA（阈值见 deploy/SCALING.md §3）。
+  // 注册在 health 之后：hook 对全路由生效（health/metrics 自身不计数）。
+  registerHttpTrafficMetrics(app);
 
   app.get<{ Params: { projectId: string } }>(
     '/api/v1/projects/:projectId/pipeline',
@@ -138,13 +191,19 @@ export function buildApp(deps: AppDeps, options: BuildAppOptions = {}): FastifyI
 
   app.post<{ Params: { projectId: string } }>(
     '/api/v1/projects/:projectId/start',
-    { schema: { params: paramsSchema('projectId') } },
+    {
+      schema: { params: paramsSchema('projectId') },
+      config: { rateLimit: { max: writeRateLimitMax } }, // 写命令严格限流
+    },
     async (request) => deps.flowEngine.start({ projectId: request.params.projectId }),
   );
 
   app.post<{ Params: { stageId: string }; Body: SubmitDecisionInput }>(
     '/api/v1/stages/:stageId/decisions',
-    { schema: { params: paramsSchema('stageId'), body: submitDecisionBodySchema } },
+    {
+      schema: { params: paramsSchema('stageId'), body: submitDecisionBodySchema },
+      config: { rateLimit: { max: writeRateLimitMax } }, // 写命令严格限流
+    },
     async (request) => {
       // AT-5 运行时防线（展开成普通对象满足 WriteCommandLike 索引签名）
       assertRequestId({ ...request.body }, `submitDecision(${request.params.stageId})`);
@@ -155,7 +214,10 @@ export function buildApp(deps: AppDeps, options: BuildAppOptions = {}): FastifyI
 
   app.post<{ Params: { stageId: string }; Body: RetryStageSignal }>(
     '/api/v1/stages/:stageId/retry',
-    { schema: { params: paramsSchema('stageId'), body: retryStageBodySchema } },
+    {
+      schema: { params: paramsSchema('stageId'), body: retryStageBodySchema },
+      config: { rateLimit: { max: writeRateLimitMax } }, // 写命令严格限流
+    },
     async (request) => {
       // AT-5 运行时防线（展开成普通对象满足 WriteCommandLike 索引签名）
       assertRequestId({ ...request.body }, `retryStage(${request.params.stageId})`);
@@ -166,7 +228,10 @@ export function buildApp(deps: AppDeps, options: BuildAppOptions = {}): FastifyI
 
   app.post<{ Params: { stageId: string }; Body: TransitionStageInput }>(
     '/api/v1/stages/:stageId/transition',
-    { schema: { params: paramsSchema('stageId'), body: transitionStageBodySchema } },
+    {
+      schema: { params: paramsSchema('stageId'), body: transitionStageBodySchema },
+      config: { rateLimit: { max: writeRateLimitMax } }, // 写命令严格限流
+    },
     async (request) => {
       assertRequestId({ ...request.body }, `transitionStage(${request.params.stageId})`);
       await deps.flowEngine.transitionStage(request.body);

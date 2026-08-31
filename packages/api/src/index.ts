@@ -41,6 +41,13 @@ export {
 // Fastify HTTP 控制面
 export { buildApp, ApiResourceNotFoundError, type AppDeps, type BuildAppOptions } from './app.js';
 
+// Phase 4 应用层限流（@fastify/rate-limit：写命令严格 / 读宽松，MVP key=IP）
+export {
+  DEFAULT_READ_RATE_LIMIT,
+  DEFAULT_WRITE_RATE_LIMIT,
+  type RateLimitOptions,
+} from './app.js';
+
 // AT-6 HTTP 映射
 export { stageStatusToHttp } from './http-mapping.js';
 

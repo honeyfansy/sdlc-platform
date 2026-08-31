@@ -17,7 +17,7 @@ describe('org 审批闭环', () => {
 
   beforeAll(async () => {
     runtime = await assemble({ toolExecutor: new MockToolExecutor() });
-    app = buildApp(runtime);
+    app = await buildApp(runtime);
 
     const register = async (username: string): Promise<string> => {
       const r = await app.inject({

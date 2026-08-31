@@ -1,0 +1,120 @@
+# ============================================================================
+# 弹性伸缩（Phase 3）覆盖文件：api / sidecar / worker 多副本参考配置（opt-in）。
+#
+# 背景：docker-compose.mvp.yml 把无状态自研服务（api/sidecar/worker/frontend）当作
+#       本地进程跑（联调更快，仓库暂无 Dockerfile）。本文件把它们**容器化**成可多副本
+#       服务，供 compose 单机/测试环境验证弹性伸缩；生产多副本/自动伸缩请走 K8s
+#       （deploy/k8s/hpa-example.yaml）—— 本文件是「compose 版多副本」的等价参考。
+#
+# ⚠️ 前置条件（Phase 2 容器化产物，尚未提交）：
+#     packages/api/Dockerfile、packages/sidecar/Dockerfile、packages/worker/Dockerfile，
+#     或用仓库已构建镜像（${API_IMAGE:-dlc-api:local} 等）。
+#     在补 Dockerfile 之前，多副本请用：
+#       - 本地进程：pm2 cluster / systemd（api/worker 无状态，多进程直接跑）；
+#       - 生产：k8s HPA（deploy/k8s/hpa-example.yaml）。
+#
+# 用法：
+#   docker compose -f docker-compose.mvp.yml -f docker-compose.scale.yml up -d \
+#     --scale api=3 --scale worker=2 --scale sidecar=2
+#   （--scale 运行时覆盖；deploy.replicas 为声明式默认，swarm/k8s 部署时生效）
+#
+# 多副本语义（见 SCALING.md）：
+#   - api：无状态（**必须 Temporal 模式**，DLC_TEMPORAL_ADDRESS 注入；内存模式单实例 C1），
+#     任意副本共享同一 Temporal + Postgres；
+#   - worker：同一 taskQueue 多副本由 Temporal 天然分发，可任意扩；
+#   - sidecar：**有条件扩** —— ① 共享 workspace 卷（dlc_workspace_shared，所有副本挂同一卷，
+#     等价 NFS/EFS）；② SSH key 共享卷（DLC_SSH_KEY_DIR 只读挂载，C10）；③ 会话亲和路由
+#     （按 conversation_id 一致性哈希固定副本）由上层网关/路由层负责 —— 本 compose 版本以
+#     共享卷替代亲和，规避 C9（同 conversation 并发写互踩）。
+# ============================================================================
+services:
+  api:
+    image: ${API_IMAGE:-dlc-api:local}
+    build:
+      context: ../packages/api
+      dockerfile: Dockerfile          # ⚠️ Phase 2 容器化产物，暂未提交；缺省用 ${API_IMAGE}
+    restart: always
+    depends_on:
+      postgres:
+        condition: service_healthy
+      temporal:
+        condition: service_healthy
+    environment:
+      PORT: "3000"
+      HOST: "0.0.0.0"
+      # 容器网络内用服务名互连；DATABASE_URL 指向 compose 的 postgres
+      DATABASE_URL: ${DATABASE_URL:-postgresql://dlc:dlc-dev-password@postgres:5432/dlc}
+      DLC_SIDECAR_BASE: ${DLC_SIDECAR_BASE:-http://sidecar:8000}
+      # api 多副本前提：切 Temporal 模式（Phase 1），执行态进 Temporal history（C1）
+      DLC_TEMPORAL_ADDRESS: ${DLC_TEMPORAL_ADDRESS:-temporal:7233}
+      DLC_TEMPORAL_TASK_QUEUE: ${TEMPORAL_TASK_QUEUE:-dlc-task-queue}
+      DLC_TEMPORAL_NAMESPACE: ${TEMPORAL_NAMESPACE:-default}
+      DLC_LLM_MODEL: ${DLC_LLM_MODEL:-}
+      DLC_LLM_API_KEY: ${DLC_LLM_API_KEY:-}
+    ports:
+      - "${API_PORT:-3000}:3000"
+    deploy:
+      replicas: ${API_REPLICAS:-1}    # 运行时用 --scale api=N 覆盖（min 2 起步，见 SCALING.md）
+    healthcheck:
+      # 健康检查端点（已存在）：GET /api/v1/health
+      test: ["CMD-SHELL", "curl -fsS http://127.0.0.1:3000/api/v1/health || exit 1"]
+      interval: 10s
+      timeout: 5s
+      retries: 3
+      start_period: 15s
+
+  sidecar:
+    image: ${SIDECAR_IMAGE:-dlc-sidecar:local}
+    build:
+      context: ../packages/sidecar
+      dockerfile: Dockerfile          # ⚠️ Phase 2 容器化产物，暂未提交
+    restart: always
+    environment:
+      DLC_EXECUTOR: ${DLC_EXECUTOR:-openhands}
+      DLC_OPENHANDS_BASE: ${DLC_OPENHANDS_BASE:-http://agent-server:8000}
+      DLC_OPENHANDS_API_KEY: ${DLC_OPENHANDS_API_KEY:-dlc-dev-key}
+      DLC_OPENHANDS_WORKSPACE: /workspace
+      DLC_OPENHANDS_LLM_BASE_URL: ${DLC_OPENHANDS_LLM_BASE_URL:-http://host.docker.internal:8787/v1}
+      # 并发上限（in-flight 扩容阈值基准，默认 40 = uvicorn 线程池上限）
+      DLC_SIDECAR_MAX_CONCURRENCY: ${DLC_SIDECAR_MAX_CONCURRENCY:-40}
+      DLC_MODEL_TEMPLATE: ${DLC_MODEL_TEMPLATE:-}
+    volumes:
+      # ① 共享 workspace 卷：所有 sidecar 副本挂同一卷（生产用 NFS/EFS 或 k8s PVC）
+      - dlc_workspace_shared:/workspace
+      # ② SSH key 共享卷：DLC_SSH_KEY_DIR 指向宿主 key 目录（含 {teamId}/id_rsa），
+      #    所有副本只读共享同一 key 集（C10）；轮换 = 更新宿主目录
+      - ${DLC_SSH_KEY_DIR:-./ssh-keys}:/keys:ro
+    ports:
+      - "${SIDECAR_PORT:-8000}:8000"
+    deploy:
+      replicas: ${SIDECAR_REPLICAS:-1}  # 运行时用 --scale sidecar=N 覆盖（min 1 起步）
+    healthcheck:
+      # 健康检查端点（已存在）：GET /v1/health；伸缩采集端点：GET /v1/metrics/in-flight
+      test: ["CMD-SHELL", "curl -fsS http://127.0.0.1:8000/v1/health || exit 1"]
+      interval: 10s
+      timeout: 5s
+      retries: 3
+      start_period: 20s
+
+  worker:
+    image: ${WORKER_IMAGE:-dlc-worker:local}
+    build:
+      context: ../packages/worker
+      dockerfile: Dockerfile          # ⚠️ Phase 2 容器化产物，暂未提交
+    restart: always
+    depends_on:
+      temporal:
+        condition: service_healthy
+    environment:
+      TEMPORAL_ADDRESS: ${DLC_TEMPORAL_ADDRESS:-temporal:7233}
+      TEMPORAL_NAMESPACE: ${TEMPORAL_NAMESPACE:-default}
+      TEMPORAL_TASK_QUEUE: ${TEMPORAL_TASK_QUEUE:-dlc-task-queue}
+      DLC_SIDECAR_BASE: ${DLC_SIDECAR_BASE:-http://sidecar:8000}
+    deploy:
+      replicas: ${WORKER_REPLICAS:-1}  # 运行时用 --scale worker=N 覆盖（min 2 起步）
+    # worker 无 HTTP 端口：Temporal 通过 taskQueue 分发，同队列多副本即横向扩展
+
+volumes:
+  dlc_workspace_shared:
+    # 共享 workspace（sidecar 多副本前提①）；生产按需换 driver_opts 指向 NFS/EFS
+    name: dlc_workspace_shared

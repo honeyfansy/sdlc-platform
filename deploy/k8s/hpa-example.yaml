@@ -1,0 +1,172 @@
+# ============================================================================
+# Phase 3 弹性伸缩 —— K8s HPA 示例（deployment-architecture.md §5 指标设计落地）
+#
+# 三个 HPA 对应三个「可水平扩」组件；阈值/扩缩策略与 deploy/SCALING.md §3 对齐：
+#   - api     ：QPS（external，网关/进程内）+ CPU（resource）    min 2 / max 10
+#   - sidecar ：in-flight stage executions（external）            min 1 / max 8
+#   - worker  ：Temporal task queue backlog（external）           min 2 / max 20
+#
+# 前置条件：
+#   1. metrics-server（CPU/内存 resource 指标）
+#   2. Prometheus + prometheus-adapter（external/custom 指标）：
+#        - api QPS：nginx ingress 的 nginx_ingress_controller_requests（推荐，网关侧），
+#          或本仓库 api 的 GET /api/v1/metrics/http（进程内 qps1m，经 json_exporter 转 Prometheus 文本）；
+#        - sidecar in-flight：GET /v1/metrics/in-flight（JSON，经 prometheus json_exporter
+#          或 scrape shim 转文本，指标名 dlc_sidecar_in_flight）；
+#        - worker backlog：Temporal server 自暴露的 /metrics
+#          temporal_worker_task_queue_backlog（Temporal 官方指标）。
+#   3. api 必须跑 Temporal 模式（DLC_TEMPORAL_ADDRESS），否则多副本无意义（C1）。
+#
+# prometheus-adapter 外部指标 query 示例（ConfigMap，按实际部署调整）：
+#   api_http_qps:          sum(rate(nginx_ingress_controller_requests{service="api"}[2m]))
+#                          by (namespace, pod)      # 或 json_exporter: sum(rate(dlc_api_http_requests[2m]))
+#   dlc_sidecar_in_flight: sum(dlc_sidecar_in_flight) by (namespace, pod)
+#   temporal_backlog:      temporal_worker_task_queue_backlog{namespace="dlc"}
+#
+# 用法：kubectl apply -f hpa-example.yaml（按环境改 namespace / 指标名 / 阈值）
+# 缩容保护：sidecar/agent-server 配 PodDisruptionBudget + 优雅关停（terminationGracePeriodSeconds
+#            > 最长 stage 时长），保证进行中 AI 执行不被缩容打断 —— 详见 SCALING.md §5。
+# ============================================================================
+---
+# ----------------------------------------------------------------------------
+# 1. api HPA：QPS + CPU 双指标（首选 QPS；CPU 兜底防「扩了但慢在 DB」）
+#    扩：QPS 持续 3min 超 100/副本（≈80% 单实例承载，压测标定）或 CPU > 70%
+#    缩：双指标均低于阈值持续 10min，每次最多缩 1 副本（防抖动）
+# ----------------------------------------------------------------------------
+apiVersion: autoscaling/v2
+kind: HorizontalPodAutoscaler
+metadata:
+  name: api-autoscaler
+  namespace: dlc
+spec:
+  scaleTargetRef:
+    apiVersion: apps/v1
+    kind: Deployment
+    name: api
+  minReplicas: 2          # 控制面至少 2 副本（高可用；QPS 低也不缩到 1）
+  maxReplicas: 10
+  behavior:
+    scaleUp:
+      stabilizationWindowSeconds: 180   # 持续 3min 超阈值才扩（防单点抖动误扩）
+      policies:
+        - type: Pods
+          value: 2                      # 每次最多 +2
+          periodSeconds: 60
+    scaleDown:
+      stabilizationWindowSeconds: 600   # 持续 10min 低于阈值才缩
+      policies:
+        - type: Pods
+          value: 1                      # 每次最多 -1（慢缩，避免抖动）
+          periodSeconds: 300
+  metrics:
+    - type: Resource
+      resource:
+        name: cpu
+        target:
+          type: Utilization
+          averageUtilization: 70        # 辅助指标：CPU 兜底
+    - type: External
+      external:
+        metric:
+          name: api_http_qps            # 首选指标：QPS（网关/进程内，见头部 query 示例）
+        target:
+          type: AverageValue
+          averageValue: "100"           # 每副本 ~100 QPS（压测标定；改 500 需重标定）
+---
+# ----------------------------------------------------------------------------
+# 2. sidecar HPA：in-flight stage executions（首选，直接度量 AI 执行瓶颈）
+#    扩：in-flight 均值持续 3min > 32（= max_concurrency 40 的 80%）
+#    缩：< 12（30%）持续 10min；配合会话亲和（conversation_id 一致性哈希）防 C9 互踩
+#    缩容保护：见文件尾部 sidecar PDB + 优雅关停（进行中 stage 不中断）
+# ----------------------------------------------------------------------------
+apiVersion: autoscaling/v2
+kind: HorizontalPodAutoscaler
+metadata:
+  name: sidecar-autoscaler
+  namespace: dlc
+spec:
+  scaleTargetRef:
+    apiVersion: apps/v1
+    kind: Deployment
+    name: sidecar
+  minReplicas: 1
+  maxReplicas: 8           # 有状态约束（共享 workspace + SSH key + 会话亲和），封顶防无脑扩
+  behavior:
+    scaleUp:
+      stabilizationWindowSeconds: 180   # 持续 3min 才扩（report §5.2：in-flight 接近上限持续 3min）
+      policies:
+        - type: Pods
+          value: 2
+          periodSeconds: 60
+    scaleDown:
+      stabilizationWindowSeconds: 600   # 持续 10min <30% 才缩
+      policies:
+        - type: Pods
+          value: 1                      # 一次最多 -1：缩容必须排空（等实例 in-flight 归 0）
+          periodSeconds: 300
+  metrics:
+    - type: External
+      external:
+        metric:
+          name: dlc_sidecar_in_flight   # GET /v1/metrics/in-flight（json_exporter 转文本）
+        target:
+          type: AverageValue
+          averageValue: "32"            # 80% × max_concurrency(40)；DLC_SIDECAR_MAX_CONCURRENCY 同步
+---
+# ----------------------------------------------------------------------------
+# 3. worker HPA：Temporal task queue backlog（首选；积压 = 消费者不足）
+#    扩：backlog 持续 5min > 0 且增长 → 扩
+#    缩：backlog = 0 持续 10min → 缩（Temporal 天然分发，worker 无状态可安全缩）
+#    注：worker 缩容天然安全 —— workflow 状态在 Temporal history，activity 心跳/重试兜底
+# ----------------------------------------------------------------------------
+apiVersion: autoscaling/v2
+kind: HorizontalPodAutoscaler
+metadata:
+  name: worker-autoscaler
+  namespace: dlc
+spec:
+  scaleTargetRef:
+    apiVersion: apps/v1
+    kind: Deployment
+    name: worker
+  minReplicas: 2
+  maxReplicas: 20
+  behavior:
+    scaleUp:
+      stabilizationWindowSeconds: 300   # 持续 5min backlog>0 才扩
+      policies:
+        - type: Pods
+          value: 2
+          periodSeconds: 60
+    scaleDown:
+      stabilizationWindowSeconds: 600   # backlog=0 持续 10min 才缩
+      policies:
+        - type: Pods
+          value: 2
+          periodSeconds: 300
+  metrics:
+    - type: External
+      external:
+        metric:
+          name: temporal_worker_task_queue_backlog   # Temporal 官方指标（/metrics）
+        target:
+          type: AverageValue
+          averageValue: "1"             # 均值 > 1 条积压即扩（0 积压 10min 缩）
+---
+# ----------------------------------------------------------------------------
+# 缩容保护：sidecar PodDisruptionBudget（进行中 stage 不中断）
+#   - minAvailable 保证任意时刻至少 1 个 sidecar 存活（AI 执行随时可能来）
+#   - 缩容只允许发生在 PDB 约束内：k8s 会优先缩 in-flight 少的副本；
+#     配合 Deployment 的 terminationGracePeriodSeconds > 最长 stage 时长
+#     （sidecar 收到 SIGTERM 后停止接收新 stage、等在跑 stage 完成再退出）
+# ----------------------------------------------------------------------------
+apiVersion: policy/v1
+kind: PodDisruptionBudget
+metadata:
+  name: sidecar-pdb
+  namespace: dlc
+spec:
+  minAvailable: 1
+  selector:
+    matchLabels:
+      app: sidecar

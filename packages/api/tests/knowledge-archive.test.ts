@@ -23,7 +23,7 @@ function archivePayload(space: string, files: ArchiveFile[]): unknown {
 describe('F1 doc 归档 → 知识库桥接（POST /api/v1/knowledge/archive）', () => {
   async function setup(): Promise<{ app: FastifyInstance; runtime: ComposedRuntime }> {
     const runtime = await assemble();
-    return { app: buildApp(runtime), runtime };
+    return { app: await buildApp(runtime), runtime };
   }
 
   it('归档清单 → 每条写入知识库条目（type=doc-archive，space 隔离，来源可检索）', async () => {

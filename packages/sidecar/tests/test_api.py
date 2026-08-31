@@ -241,6 +241,54 @@ def test_confirm_ack_without_body():
 
 
 # --------------------------------------------------------------------------
+# GET /v1/metrics/in-flight —— Phase 3 弹性伸缩采集（app/metrics.py）
+# --------------------------------------------------------------------------
+
+
+def test_metrics_in_flight_baseline_shape():
+    """端点可达且字段齐全（in_flight 为当前并发计数，供 HPA 采集）。"""
+    r = client.get("/v1/metrics/in-flight")
+    assert r.status_code == 200
+    body = r.json()
+    assert set(body) == {
+        "in_flight",
+        "peak",
+        "total",
+        "max_concurrency",
+        "utilization",
+    }
+    assert body["in_flight"] >= 0
+    assert body["max_concurrency"] > 0
+    assert 0.0 <= body["utilization"] <= 1.0
+
+
+def test_metrics_in_flight_counts_run_and_returns_to_zero():
+    """run_stage 以 inc/dec 包裹：执行中 in_flight 计数、完成后回落 0（total/peak 累加）。"""
+    before = client.get("/v1/metrics/in-flight").json()
+    r = client.post("/v1/stages/run", json=_valid_payload())
+    assert r.status_code == 200
+    after = client.get("/v1/metrics/in-flight").json()
+    # 同步执行（线程池内同步 def）：请求返回时计数已回落
+    assert after["in_flight"] == 0
+    assert after["total"] == before["total"] + 1
+    # 刚完成一次执行 → 峰值至少 1（进程级仪表跨用例累计，只做下界断言）
+    assert after["peak"] >= 1
+    assert after["max_concurrency"] == before["max_concurrency"]
+
+
+def test_metrics_in_flight_max_concurrency_env(monkeypatch):
+    """DLC_SIDECAR_MAX_CONCURRENCY 覆盖并发上限（HPA 阈值基准）。"""
+    from app.metrics import InFlightGauge
+
+    gauge = InFlightGauge(8)
+    assert gauge.max_concurrency == 8
+    assert gauge.snapshot()["max_concurrency"] == 8
+    # env 读取路径（新实例构造时）
+    monkeypatch.setenv("DLC_SIDECAR_MAX_CONCURRENCY", "16")
+    assert InFlightGauge().max_concurrency == 16
+
+
+# --------------------------------------------------------------------------
 # 执行器单元测试
 # --------------------------------------------------------------------------
 

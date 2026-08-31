@@ -20,6 +20,8 @@ REST 流程（PoC 已实测）：
 - ``llm_model``           ← ``DLC_LLM_MODEL``             （默认 openai/deepseek-v4-flash#oai）
 - ``llm_base_url``        ← ``DLC_OPENHANDS_LLM_BASE_URL``（默认 http://host.docker.internal:8787/v1，容器内访问宿主网关）
 - ``llm_api_key``         ← ``DLC_LLM_API_KEY``
+- ``llm_retries``         ← ``DLC_LLM_RETRIES``           （默认 2：429/5xx/连接错误指数退避重试次数）
+- ``retry_base_delay_s``  ← ``DLC_LLM_RETRY_BASE_DELAY_S``（默认 1.0：退避 base，延迟 = base × 2^attempt）
 - ``workspace_base``      ← ``DLC_OPENHANDS_WORKSPACE``   （宿主 workspace 根，挂载到 Agent Server 容器 /workspace）
 - ``read_only``           ← ``DLC_WORKSPACE_READONLY=1``  （G-16 沙箱只读开关）
 - ``sandbox_root``        ← ``DLC_SANDBOX_ROOT``          （G-16 可写根，默认 /tmp/dlc-sandbox）
@@ -231,6 +233,8 @@ class OpenHandsExecutor(StageExecutor):
         llm_model: str | None = None,
         llm_base_url: str | None = None,
         llm_api_key: str | None = None,
+        llm_retries: int | None = None,
+        retry_base_delay_s: float | None = None,
         workspace_base: str | os.PathLike | None = None,
         sandbox_root: str | os.PathLike | None = None,
         read_only: bool | None = None,
@@ -256,6 +260,17 @@ class OpenHandsExecutor(StageExecutor):
         self.llm_api_key = (
             llm_api_key if llm_api_key is not None else os.environ.get("DLC_LLM_API_KEY")
         )
+        # Phase 4 退避重试（AI 调用层，deployment-architecture.md §6.3）：Agent Server
+        # 429/5xx/连接错误 → 指数退避重试（默认 2 次，base 1s → 1s/2s），替代直接 FAILED；
+        # 重试次数计入契约 Metrics.retries（llm_retry_count 观测）。
+        self.llm_retries = self._resolve_llm_retries(llm_retries)
+        self.retry_base_delay_s = (
+            retry_base_delay_s
+            if retry_base_delay_s is not None
+            else self._env_float("DLC_LLM_RETRY_BASE_DELAY_S", 1.0)
+        )
+        self._max_attempts = self.llm_retries + 1
+        self._retries_used = 0  # 每次 execute 重置（实例级；get_executor 每请求新建）
         self.workspace_base = Path(
             workspace_base
             or os.environ.get("DLC_OPENHANDS_WORKSPACE")
@@ -275,6 +290,27 @@ class OpenHandsExecutor(StageExecutor):
             return read_only
         return os.environ.get(_READONLY_ENV, "").strip().lower() in _TRUTHY
 
+    @staticmethod
+    def _resolve_llm_retries(llm_retries: int | None) -> int:
+        """重试次数：构造参数优先，其次 ``DLC_LLM_RETRIES``（默认 2）；非法值回退默认。"""
+        if llm_retries is None:
+            try:
+                llm_retries = int(os.environ.get("DLC_LLM_RETRIES", "2"))
+            except ValueError:
+                llm_retries = 2
+        return max(llm_retries, 0)
+
+    @staticmethod
+    def _env_float(name: str, default: float) -> float:
+        """读环境变量为 float（退避 base 等）；非法/缺失回退默认。"""
+        raw = os.environ.get(name, "").strip()
+        if not raw:
+            return default
+        try:
+            return float(raw)
+        except ValueError:
+            return default
+
     # ------------------------------------------------------------------
     # StageExecutor.execute（同步）
     # ------------------------------------------------------------------
@@ -286,6 +322,7 @@ class OpenHandsExecutor(StageExecutor):
         conversation_id: str,
     ) -> StageResult:
         started = time.monotonic()
+        self._retries_used = 0  # Phase 4：每次执行重置退避重试计数（Metrics.retries）
         if not self.llm_api_key:
             return self._failure("DLC_LLM_API_KEY 未配置，无法调用 LLM", started)
 
@@ -370,7 +407,7 @@ class OpenHandsExecutor(StageExecutor):
         return StageResult(
             status=Status1.SUCCESS,
             artifacts=artifacts,
-            metrics=Metrics(tokens=0, durationMs=duration_ms, retries=0),
+            metrics=Metrics(tokens=0, durationMs=duration_ms, retries=self._retries_used),
         )
 
     # ------------------------------------------------------------------
@@ -381,6 +418,41 @@ class OpenHandsExecutor(StageExecutor):
         if self._client is not None:
             return self._client
         return httpx.Client(timeout=120.0)
+
+    def _request(self, method: str, url: str, **kwargs) -> httpx.Response:
+        """带指数退避的 HTTP 请求（Phase 4 AI 调用层退避重试，替代直接 FAILED）。
+
+        对 Agent Server 的 **429 / 5xx** 与连接错误（``httpx.HTTPError``）重试
+        ``llm_retries`` 次（默认 2），退避延迟 = ``retry_base_delay_s × 2^attempt``
+        （1s/2s…）；**非 429 的 4xx 不重试**（业务错误重试无意义，如 400/401/404）。
+        实际重试次数计入 ``self._retries_used``（契约 Metrics.retries / llm_retry_count）。
+        退避耗尽仍失败 → 抛原错误，由 execute 折叠为契约 FAILED（retryable=true）。
+        """
+        client = self._client_for()
+        try:
+            for attempt in range(self._max_attempts):
+                try:
+                    resp = client.request(method, url, **kwargs)
+                except httpx.HTTPError as exc:
+                    if attempt < self._max_attempts - 1:
+                        self._retries_used += 1
+                        self._sleep_backoff(attempt)
+                        continue
+                    raise
+                if resp.status_code == 429 or resp.status_code >= 500:
+                    if attempt < self._max_attempts - 1:
+                        self._retries_used += 1
+                        self._sleep_backoff(attempt)
+                        continue
+                return resp
+        finally:
+            if self._client is None:
+                client.close()
+        raise AssertionError("unreachable: _request 循环未返回也未抛出")
+
+    def _sleep_backoff(self, attempt: int) -> None:
+        """指数退避：延迟 = base × 2^attempt（attempt=0 → base，1 → 2×base，…）。"""
+        time.sleep(self.retry_base_delay_s * (2**attempt))
 
     def _headers(self) -> dict[str, str]:
         return {
@@ -410,12 +482,10 @@ class OpenHandsExecutor(StageExecutor):
             },
             "max_iterations": 40,
         }
-        client = self._client_for()
-        try:
-            resp = client.post(f"{self.base_url}/api/conversations", json=body, headers=self._headers())
-        finally:
-            if self._client is None:
-                client.close()
+        # Phase 4：429/5xx/连接错误经 _request 指数退避重试后再判定失败。
+        resp = self._request(
+            "POST", f"{self.base_url}/api/conversations", json=body, headers=self._headers()
+        )
         if resp.status_code not in (200, 201):
             raise OpenHandsError(f"创建 conversation 失败 HTTP {resp.status_code}: {resp.text[:200]}")
         data = resp.json()
@@ -425,24 +495,18 @@ class OpenHandsExecutor(StageExecutor):
         return cid
 
     def _run(self, cid: str) -> None:
-        client = self._client_for()
-        try:
-            resp = client.post(f"{self.base_url}/api/conversations/{cid}/run", headers=self._headers())
-        finally:
-            if self._client is None:
-                client.close()
+        resp = self._request(
+            "POST", f"{self.base_url}/api/conversations/{cid}/run", headers=self._headers()
+        )
         if resp.status_code not in (200, 409):  # 409 = 已在运行，视为已触发
             raise OpenHandsError(f"run 失败 HTTP {resp.status_code}: {resp.text[:200]}")
 
     def _wait(self, cid: str) -> str:
         deadline = time.monotonic() + _MAX_WAIT_S
         while time.monotonic() < deadline:
-            client = self._client_for()
-            try:
-                resp = client.get(f"{self.base_url}/api/conversations/{cid}", headers=self._headers())
-            finally:
-                if self._client is None:
-                    client.close()
+            resp = self._request(
+                "GET", f"{self.base_url}/api/conversations/{cid}", headers=self._headers()
+            )
             if resp.status_code != 200:
                 raise OpenHandsError(f"查询 conversation 失败 HTTP {resp.status_code}")
             status = resp.json().get("execution_status", "idle")
@@ -639,5 +703,5 @@ class OpenHandsExecutor(StageExecutor):
             status=Status1.FAILED,
             artifacts=[],
             failure=Failure(code=code, reason=reason, retryable=True),
-            metrics=Metrics(tokens=0, durationMs=duration_ms, retries=0),
+            metrics=Metrics(tokens=0, durationMs=duration_ms, retries=self._retries_used),
         )

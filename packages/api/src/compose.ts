@@ -23,6 +23,10 @@
  *  - MVP 缺省全部走内存实现（InMemoryStorage / InMemoryTemplateRepository / MemoryJsonlSink /
  *    MockToolExecutor），不写文件、不起网络、不起真实 Temporal/边车 —— 集成阶段逐个换真实实现
  *    （边车：assemble({ sidecarBaseUrl }) 即切换 SidecarHttpClient）。
+ *  - Phase 1 去内存化（deployment-architecture.md）：assemble({ databaseUrl }) 时除 org/模板/
+ *    产物元数据/审计/读模型外，质量档案（PostgresQualityArchive）/ prompt 模板库（PostgresPromptLibrary）/
+ *    知识库（PostgresKnowledgeLibrary）/ 校验历史（PostgresValidationHistory）一并切 Postgres，
+ *    api 多副本共享同一 PG（横向扩展前提）；产物内容仍 InMemoryStorage（无 PG 内容存储，TODO 见 assemble）。
  */
 import type {
   ArtifactStore,
@@ -58,13 +62,20 @@ import {
   InMemoryValidationHistory,
   PostgresAuditRepository,
   PostgresPipelineStateStore,
+  PostgresValidationHistory,
   ensureAuditLogSchema,
   ensureProjectSnapshotSchema,
+  ensureValidationHistorySchema,
 } from '@dlc/orc-flow';
 import type { AuditRepository, FlowEngineOptions, ValidationHistory } from '@dlc/orc-flow';
 import { ObservabilityImpl } from '@dlc/observability';
 import { SidecarHttpClient } from '@dlc/tool-client';
-import { InMemoryQualityArchive, type RequirementLearningArchive } from '@dlc/quality-archive';
+import {
+  InMemoryQualityArchive,
+  PostgresQualityArchive,
+  ensureQualitySchema,
+  type RequirementLearningArchive,
+} from '@dlc/quality-archive';
 import {
   createInMemoryOrgRepository,
   DEFAULT_REQUIREMENT_TEMPLATE,
@@ -73,8 +84,18 @@ import {
   type OrgRepository,
   type User,
 } from '@dlc/org';
-import { InMemoryPromptLibrary, type PromptLibrary } from '@dlc/prompt-library';
-import { InMemoryKnowledgeLibrary, type KnowledgeLibrary } from '@dlc/knowledge-base';
+import {
+  InMemoryPromptLibrary,
+  PostgresPromptLibrary,
+  ensurePromptSchema,
+  type PromptLibrary,
+} from '@dlc/prompt-library';
+import {
+  InMemoryKnowledgeLibrary,
+  PostgresKnowledgeLibrary,
+  ensureKnowledgeSchema,
+  type KnowledgeLibrary,
+} from '@dlc/knowledge-base';
 import { InMemoryHookRuntime } from './hook-runtime.js';
 import { hashPassword } from './password.js';
 // #3 Temporal 统一：Temporal 模式（真实 Temporal client 启 workflow）的引擎实现。
@@ -137,7 +158,8 @@ export interface AssembleOptions {
   toolExecutor?: ToolExecutor;
   /** 边车 baseUrl：传入时用 SidecarHttpClient 替代 MockToolExecutor（真实 HTTP 执行体，P6 I3-1）。 */
   sidecarBaseUrl?: string;
-  /** Postgres 连接串：传入时四个数据域（配置/产物元数据/读模型/审计）接真实 Postgres（数据外置）。 */
+  /** Postgres 连接串：传入时各数据域接真实 Postgres（数据外置，Phase 1 去内存化）——
+   *  配置/产物元数据/读模型/审计 + 质量档案/prompt 模板库/知识库/校验历史；不传（测试/内存模式）回退 InMemory。 */
   databaseUrl?: string;
   /**
    * 项目 → 流程模板解析（FlowEngineOptions.resolveTemplate）。
@@ -152,6 +174,8 @@ export interface AssembleOptions {
    * Temporal 模式（#3 Temporal 统一）：传入后 flowEngine 用 @dlc/worker 的 TemporalFlowEngine
    * （真实 Temporal client 启 workflow：断点续跑 = durable execution，防双跑 = REJECT_DUPLICATE）；
    * 缺省 undefined = FlowEngineImpl（orc-flow 内存引擎，测试/开发，现有用例零改动）。
+   * 生产入口 server.ts 默认注入本参数（DLC_TEMPORAL_ADDRESS 缺省 localhost:7233、taskQueue 缺省
+   * dlc-task-queue；DLC_TEMPORAL_ADDRESS 显式设空串才回退内存模式）；本参数仅测试/单机开发不传。
    * 装配时要求 worker 侧已起对应 Temporal worker（同 taskQueue）消费 workflow 任务。
    */
   temporal?: {
@@ -239,7 +263,7 @@ async function seedDefaultUsers(org: OrgRepository): Promise<void> {
  * validate 再 mergeAndLock 锁定 templateRef，空仓库会导致 TEMPLATE_NOT_FOUND（F-1004）。
  */
 export async function assemble(options: AssembleOptions = {}): Promise<ComposedRuntime> {
-  // ---- Postgres 接线（数据外置）：传入 databaseUrl 时四个数据域接真实 Postgres ----
+  // ---- Postgres 接线（数据外置）：传入 databaseUrl 时各数据域接真实 Postgres ----
   let pool: Pool | undefined;
   if (options.databaseUrl) {
     pool = new Pool({ connectionString: options.databaseUrl });
@@ -248,6 +272,11 @@ export async function assemble(options: AssembleOptions = {}): Promise<ComposedR
     await ensureProjectSnapshotSchema(pool);
     await ensureAuditLogSchema(pool);
     await ensureOrgSchema(pool);
+    // Phase 1 去内存化：质量档案 / prompt 模板库 / 知识库 / 校验历史 四域切 Postgres
+    await ensureQualitySchema(pool);
+    await ensurePromptSchema(pool);
+    await ensureKnowledgeSchema(pool);
+    await ensureValidationHistorySchema(pool);
   }
 
   // ---- 组织与需求管理域（用户/团队/成员/需求/阶段分配）----
@@ -257,6 +286,11 @@ export async function assemble(options: AssembleOptions = {}): Promise<ComposedR
   await seedDefaultUsers(org);
 
   // ---- 叶子：M-ORC-04 / M-ORC-05 / M-XCUT-01 ----
+  // 产物内容存储（Claim Check 内容面）：Phase 1 去内存化 —— 元数据已落 PG
+  // （PostgresArtifactMetadataStore），**内容仍 InMemoryStorage**：@dlc/orc-artifact 现无
+  // Postgres 内容存储实现（只有 InMemoryStorage / FileSystemStorage，StorageBackend 接口已留，
+  // storage.ts:51），产物内容 PG/S3/MinIO 留后续（deployment-architecture.md C4/C5，PD-S1）。
+  // TODO(产物内容 PG)：接 PostgresStorageBackend / 对象存储后替换 new InMemoryStorage()。
   const artifactStore = pool
     ? new ArtifactStoreImpl(new InMemoryStorage(), new PostgresArtifactMetadataStore(pool))
     : new ArtifactStoreImpl(new InMemoryStorage());
@@ -270,13 +304,18 @@ export async function assemble(options: AssembleOptions = {}): Promise<ComposedR
   const auditRepository: AuditRepository | undefined = pool
     ? new PostgresAuditRepository(pool)
     : undefined;
-  // 质量档案（M-QA-01，WBS 4.4）：MVP 内存实现（重启不持久）；Postgres 时留 TODO 接
-  // PostgresQualityArchive（ensureQualitySchema + 001-quality-archive.sql，见 @dlc/quality-archive）。
-  const qualityArchive = new InMemoryQualityArchive();
-  // prompt 模板库（G-08，WBS 3.6）：MVP InMemory（重启不持久）；集成阶段换 Postgres 实现。
-  const promptLibrary: PromptLibrary = new InMemoryPromptLibrary();
-  // 知识库（G-01，WBS 3.3）：MVP InMemory（关键词检索）；集成阶段换 Postgres + embedding 语义检索。
-  const knowledgeLibrary: KnowledgeLibrary = new InMemoryKnowledgeLibrary();
+  // 质量档案（M-QA-01，WBS 4.4）：pool 存在时接 PostgresQualityArchive（真实持久化，
+  // 重启不丢、多实例共享，ensureQualitySchema + 001-quality-archive.sql）；无 pool
+  // （测试/内存模式）仍 InMemoryQualityArchive（向后兼容）。
+  const qualityArchive = pool ? new PostgresQualityArchive(pool) : new InMemoryQualityArchive();
+  // prompt 模板库（G-08，WBS 3.6）：pool 存在时接 PostgresPromptLibrary（同接口，签名零改动）。
+  const promptLibrary: PromptLibrary = pool
+    ? new PostgresPromptLibrary(pool)
+    : new InMemoryPromptLibrary();
+  // 知识库（G-01，WBS 3.3）：pool 存在时接 PostgresKnowledgeLibrary（关键词 ILIKE + 本地语义近似）。
+  const knowledgeLibrary: KnowledgeLibrary = pool
+    ? new PostgresKnowledgeLibrary(pool)
+    : new InMemoryKnowledgeLibrary();
 
   // ---- 依赖注入接线（单向无环）----
   const gateChain = new GateChainImpl({ artifactStore, observability }); // l3Evaluator 缺省 MockEvaluator
@@ -331,7 +370,11 @@ export async function assemble(options: AssembleOptions = {}): Promise<ComposedR
   };
 
   // 校验历史（缺口⑤）：每次校验留痕，按需求查询/diff/导出。
-  const validationHistory = new InMemoryValidationHistory();
+  // pool 存在时接 PostgresValidationHistory（validation_record 表，多实例共享）；
+  // 无 pool（测试/内存模式）仍 InMemoryValidationHistory（向后兼容）。
+  const validationHistory = pool
+    ? new PostgresValidationHistory(pool)
+    : new InMemoryValidationHistory();
 
   // ---- B3 hook 注入（M-HOOK-01）：内存 HookRuntime ----
   // 预置 gate:l1/l2/l3 + lint:no-console + coverage:floor-80 + pre:upstream-artifacts；

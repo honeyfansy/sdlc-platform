@@ -10,7 +10,17 @@
  */
 import { describe, expect, it } from 'vitest';
 import type { StageConfig, StageContext } from '@dlc/contracts';
-import { FlowEngineImpl } from '@dlc/orc-flow';
+import {
+  FlowEngineImpl,
+  InMemoryValidationHistory,
+  PostgresValidationHistory,
+} from '@dlc/orc-flow';
+import { InMemoryQualityArchive, PostgresQualityArchive } from '@dlc/quality-archive';
+import { InMemoryPromptLibrary, PostgresPromptLibrary } from '@dlc/prompt-library';
+import {
+  InMemoryKnowledgeLibrary,
+  PostgresKnowledgeLibrary,
+} from '@dlc/knowledge-base';
 import {
   assemble,
   buildApp,
@@ -23,6 +33,10 @@ import { failedResult, gateBlockedResult } from './helpers.js';
 
 const CTX: StageContext = { projectId: 'p', stageId: 'req', stageInputs: [], traceId: 't' };
 const CFG: StageConfig = { templateRef: { id: 't', version: 'v1' }, gates: [] };
+
+/** Phase 1 去内存化接线测试用的真实 Postgres（dlc_test，与各包 postgres-*.test.ts 一致）。 */
+const TEST_DATABASE_URL =
+  process.env.TEST_DATABASE_URL ?? 'postgresql://dlc:dlc-dev-password@127.0.0.1:5432/dlc_test';
 
 describe('assemble 组合根装配', () => {
   it('返回 flowEngine/artifactStore/configService/observability/toolExecutor', async () => {
@@ -103,7 +117,7 @@ describe('A2 用户数据源 bootstrap（种子用户）', () => {
     expect(admin.passwordHash).toBeDefined();
 
     // 种子账号可走本地登录（验证 hashPassword 可用）
-    const app = buildApp(runtime);
+    const app = await buildApp(runtime);
     const login = await app.inject({
       method: 'POST',
       url: '/api/v1/auth/login',
@@ -111,6 +125,24 @@ describe('A2 用户数据源 bootstrap（种子用户）', () => {
     });
     expect(login.statusCode).toBe(200);
     expect((login.json() as { username: string }).username).toBe('admin');
+  });
+});
+
+describe('assemble 去内存化（Phase 1：databaseUrl 存在时切 Postgres 仓储）', () => {
+  it('databaseUrl 传入 → qualityArchive/promptLibrary/knowledgeLibrary/validationHistory 均为 Postgres 实现', async () => {
+    const runtime = await assemble({ databaseUrl: TEST_DATABASE_URL });
+    expect(runtime.qualityArchive).toBeInstanceOf(PostgresQualityArchive);
+    expect(runtime.promptLibrary).toBeInstanceOf(PostgresPromptLibrary);
+    expect(runtime.knowledgeLibrary).toBeInstanceOf(PostgresKnowledgeLibrary);
+    expect(runtime.validationHistory).toBeInstanceOf(PostgresValidationHistory);
+  });
+
+  it('无 databaseUrl（测试/内存模式）→ 仍为 InMemory 实现（向后兼容）', async () => {
+    const runtime = await assemble();
+    expect(runtime.qualityArchive).toBeInstanceOf(InMemoryQualityArchive);
+    expect(runtime.promptLibrary).toBeInstanceOf(InMemoryPromptLibrary);
+    expect(runtime.knowledgeLibrary).toBeInstanceOf(InMemoryKnowledgeLibrary);
+    expect(runtime.validationHistory).toBeInstanceOf(InMemoryValidationHistory);
   });
 });
 
@@ -196,7 +228,7 @@ describe('stageStatusToHttp（AT-6：业务状态一律 200）', () => {
 describe('buildApp 可构建（健康检查冒烟）', () => {
   it('health 路由 200', async () => {
     const runtime = await assemble();
-    const app = buildApp(runtime);
+    const app = await buildApp(runtime);
     const res = await app.inject({ method: 'GET', url: '/api/v1/health' });
     expect(res.statusCode).toBe(200);
     expect(res.json()).toEqual({ ok: true, service: '@dlc/api' });
