@@ -1,7 +1,8 @@
-import { useState } from 'react';
-import { Button, Card, Form, Input, Space, Typography, App } from 'antd';
+import { useEffect, useState } from 'react';
+import { Button, Card, Divider, Form, Input, Space, Typography, App } from 'antd';
+import { QrcodeOutlined } from '@ant-design/icons';
 import { history } from '@umijs/max';
-import { login, register } from '@/services/org';
+import { login, register, type User } from '@/services/org';
 import { saveCurrentUser } from '@/utils/auth';
 
 interface FormValues {
@@ -18,6 +19,23 @@ export default function Login() {
   const [mode, setMode] = useState<'login' | 'register'>('login');
   const [loading, setLoading] = useState(false);
   const [form] = Form.useForm<FormValues>();
+
+  // 钉钉 OAuth 回调：后端 GET /api/v1/auth/dingtalk/callback 验证后 redirect 到
+  // /login?userId=...&name=...，这里把登录态落 localStorage 并跳需求列表。
+  useEffect(() => {
+    const params = new URLSearchParams(window.location.search);
+    const userId = params.get('userId');
+    if (!userId) return;
+    const user: User = {
+      id: userId,
+      name: params.get('name') ?? '钉钉用户',
+      authSource: 'dingtalk',
+      status: 'active',
+    };
+    saveCurrentUser(user);
+    message.success(`欢迎，${user.name}`);
+    history.replace('/requirements');
+  }, [message]);
 
   const handleSubmit = async () => {
     const values = await form.validateFields();
@@ -75,6 +93,20 @@ export default function Login() {
               {mode === 'login' ? '没有账号？去注册' : '已有账号？去登录'}
             </Typography.Link>
           </Space>
+          {mode === 'login' && (
+            <>
+              <Divider plain>或</Divider>
+              <Button
+                block
+                icon={<QrcodeOutlined />}
+                onClick={() => {
+                  window.location.href = '/api/v1/auth/dingtalk/authorize';
+                }}
+              >
+                钉钉扫码登录
+              </Button>
+            </>
+          )}
         </Form>
       </Card>
     </div>
