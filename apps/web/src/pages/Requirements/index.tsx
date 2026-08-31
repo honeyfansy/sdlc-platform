@@ -37,6 +37,8 @@ import { loadCurrentUser } from '@/utils/auth';
 import { STAGE_IDS, stageLabel } from '@/utils/stages';
 import StageDocuments from '@/pages/StageDocuments';
 import ValidationHistory from '@/pages/ValidationHistory';
+import RequirementArtifacts from '@/pages/RequirementArtifacts';
+import ApprovalTickets from '@/pages/ApprovalTickets';
 
 const LIFECYCLE_META: Record<string, { label: string; color: string }> = {
   draft: { label: '新建', color: 'default' },
@@ -451,9 +453,19 @@ export default function Requirements() {
                 children: <StageDocuments requirementId={detailReq.id} />,
               },
               {
+                key: 'artifacts',
+                label: '产物',
+                children: <RequirementArtifacts projectId={detailReq.projectId} />,
+              },
+              {
                 key: 'validation',
                 label: '校验历史',
                 children: <ValidationHistory projectId={detailReq.projectId} />,
+              },
+              {
+                key: 'approval-tickets',
+                label: '审批单',
+                children: <ApprovalTickets requirementId={detailReq.id} />,
               },
             ]}
           />

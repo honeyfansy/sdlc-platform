@@ -47,11 +47,6 @@ export default defineConfig({
       component: './Approvals',
     },
     {
-      name: '产物库',
-      path: '/artifacts',
-      component: './Artifacts',
-    },
-    {
       name: '配置台',
       path: '/config',
       component: './Config',
@@ -65,11 +60,6 @@ export default defineConfig({
       name: '知识库',
       path: '/knowledge',
       component: './Knowledge',
-    },
-    {
-      name: '高危审批单',
-      path: '/approval-tickets',
-      component: './ApprovalTickets',
     },
     {
       name: '观测/日志',

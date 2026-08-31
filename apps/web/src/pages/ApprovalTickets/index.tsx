@@ -13,6 +13,7 @@ import {
   Table,
   Tabs,
   Tag,
+  Typography,
 } from 'antd';
 import type { ColumnsType } from 'antd/es/table';
 import {
@@ -20,9 +21,19 @@ import {
   decideApprovalTicket,
   listApprovalTickets,
   type ApprovalTicket,
+  type ApprovalTicketListQuery,
   type ApprovalTicketStatus,
 } from '@/services/approval';
 import { loadSavedReviewer, saveReviewer } from '@/utils/storage';
+
+interface ApprovalTicketsProps {
+  /**
+   * 嵌入模式：锁定某个需求（来自「需求详情」抽屉 Tab）。
+   * 传入后列表始终按该需求过滤，创建弹窗不再手输需求 ID；
+   * 不传则保持独立页面行为（列表全量 + 创建可自由选择需求）。
+   */
+  requirementId?: string;
+}
 
 /**
  * G-15 高危操作审批单（WBS 7.2/5.6）：待批队列 + 异步审批 + 审计记录。
@@ -31,8 +42,12 @@ import { loadSavedReviewer, saveReviewer } from '@/utils/storage';
  * 审批异步进行，任一审批人裁决即定案（approve → 通过 / reject → 驳回），终态不可再裁决。
  * MVP：列表（Tab 按状态过滤）+ 创建表单 + 裁决按钮；RACI 审批角色写入（按项目/阶段自动
  * 推导审批人）与审批单 → 工作流引擎联动（裁决后自动放行/回滚高危操作）留集成阶段。
+ *
+ * 可独立使用（路由页）也可嵌入（需求详情抽屉 Tab，传入 requirementId 锁定需求）。
  */
-export default function ApprovalTickets() {
+export default function ApprovalTickets({
+  requirementId: lockedRequirementId,
+}: ApprovalTicketsProps) {
   const { message } = App.useApp();
   const [loading, setLoading] = useState(false);
   const [tickets, setTickets] = useState<ApprovalTicket[]>([]);
@@ -49,8 +64,12 @@ export default function ApprovalTickets() {
     async (status: ApprovalTicketStatus | 'all') => {
       setLoading(true);
       try {
+        // 嵌入模式（锁定需求）下始终带 requirementId 过滤；独立模式保持全量。
+        const query: ApprovalTicketListQuery = {};
+        if (lockedRequirementId !== undefined) query.requirementId = lockedRequirementId;
+        if (status !== 'all') query.status = status;
         setTickets(
-          await listApprovalTickets(status === 'all' ? undefined : { status }),
+          await listApprovalTickets(Object.keys(query).length > 0 ? query : undefined),
         );
       } catch (err) {
         message.error(err instanceof Error ? err.message : String(err));
@@ -58,7 +77,7 @@ export default function ApprovalTickets() {
         setLoading(false);
       }
     },
-    [message],
+    [message, lockedRequirementId],
   );
 
   useEffect(() => {
@@ -79,7 +98,10 @@ export default function ApprovalTickets() {
 
   const columns: ColumnsType<ApprovalTicket> = [
     { title: '审批单', dataIndex: 'id', key: 'id', ellipsis: true, width: 200 },
-    { title: '需求', dataIndex: 'requirementId', key: 'requirementId', ellipsis: true, width: 140 },
+    // 嵌入模式（锁定需求）下列表已按需求过滤，「需求」列冗余，省略。
+    ...(lockedRequirementId === undefined
+      ? [{ title: '需求', dataIndex: 'requirementId', key: 'requirementId', ellipsis: true, width: 140 }]
+      : []),
     { title: '操作', dataIndex: 'operation', key: 'operation', width: 180 },
     { title: '风险', dataIndex: 'risk', key: 'risk', width: 90, render: riskTag },
     { title: '状态', dataIndex: 'status', key: 'status', width: 90, render: statusTag },
@@ -158,8 +180,10 @@ export default function ApprovalTickets() {
         message.error('approverIds 至少一个审批人');
         return;
       }
+      // 嵌入模式（锁定需求）下 requirementId 固定用 lockedRequirementId，不再取表单值。
+      const requirementId = lockedRequirementId ?? String(values.requirementId);
       await createApprovalTicket({
-        requirementId: String(values.requirementId),
+        requirementId,
         operation: String(values.operation),
         risk: values.risk === 'critical' ? 'critical' : 'high',
         description: String(values.description),
@@ -244,6 +268,12 @@ export default function ApprovalTickets() {
               驳回），终态不可再裁决。整单即审计记录：发起人 / 审批人（RACI 的 A 角色）/
               裁决结果 / 裁决时间留痕。审批单 → 工作流引擎联动（裁决后自动执行/回滚高危操作）
               与 RACI 审批角色自动推导留集成阶段。
+              {lockedRequirementId !== undefined && (
+                <>
+                  <br />
+                  当前锁定需求：<Typography.Text code>{lockedRequirementId}</Typography.Text>（列表与创建均限定该需求）。
+                </>
+              )}
             </>
           }
         />
@@ -275,13 +305,22 @@ export default function ApprovalTickets() {
         onCancel={closeCreate}
         width={560}
       >
-        <Form form={createForm} layout="vertical">
+        <Form
+          form={createForm}
+          layout="vertical"
+          // 嵌入模式（锁定需求）下需求 ID 固定为 lockedRequirementId（只读展示）。
+          initialValues={{ requirementId: lockedRequirementId }}
+        >
           <Form.Item
             name="requirementId"
-            label="需求 ID"
+            label={lockedRequirementId !== undefined ? '需求 ID（当前锁定需求）' : '需求 ID'}
             rules={[{ required: true, message: '必填' }]}
           >
-            <Input placeholder="如 req-xxx / 项目 ID" />
+            {lockedRequirementId !== undefined ? (
+              <Input disabled />
+            ) : (
+              <Input placeholder="如 req-xxx / 项目 ID" />
+            )}
           </Form.Item>
           <Form.Item
             name="operation"
