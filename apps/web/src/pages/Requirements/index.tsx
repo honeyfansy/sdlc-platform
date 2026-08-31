@@ -12,6 +12,7 @@ import {
   Switch,
   Table,
   Tag,
+  TreeSelect,
   Typography,
 } from 'antd';
 import { history } from '@umijs/max';
@@ -51,6 +52,18 @@ function stagesFromTemplate(template?: RequirementTemplate): StageAssignmentInpu
     approverIds: [],
     reviewRequired: 'reviewRequired' in s ? s.reviewRequired : false,
   }));
+}
+
+/** 团队挂载模板解析（客户端版，与 @dlc/org resolveTeamTemplate 同序：二级 > 一级 > 默认）。 */
+function resolveTeamTemplateRef(team: Team | undefined, teams: Team[]): { templateRefId: string; templateRefVersion: string } {
+  const parent = team?.parentId ? teams.find((t) => t.id === team.parentId) : undefined;
+  if (team?.templateRefId) {
+    return { templateRefId: team.templateRefId, templateRefVersion: team.templateRefVersion ?? 'v1.0.0' };
+  }
+  if (parent?.templateRefId) {
+    return { templateRefId: parent.templateRefId, templateRefVersion: parent.templateRefVersion ?? 'v1.0.0' };
+  }
+  return { templateRefId: 'dlc/default-flow', templateRefVersion: 'v1.0.0' };
 }
 
 /** 需求列表：创建需求（选模板带出阶段、给每阶段选多人负责人/审批人）、启动、看进度。 */
@@ -119,13 +132,50 @@ export default function Requirements() {
     [members],
   );
 
+  /** 团队树形选择数据：一级团队 → 二级小团队（可只选一级、也可选二级）。 */
+  const teamTreeData = useMemo(() => {
+    const childrenByParent = new Map<string, Team[]>();
+    const roots: Team[] = [];
+    for (const t of teams) {
+      if (t.parentId) {
+        const arr = childrenByParent.get(t.parentId) ?? [];
+        arr.push(t);
+        childrenByParent.set(t.parentId, arr);
+      } else {
+        roots.push(t);
+      }
+    }
+    return roots.map((r) => ({
+      value: r.id,
+      title: `${r.name}（${r.code}）`,
+      children: (childrenByParent.get(r.id) ?? []).map((c) => ({
+        value: c.id,
+        title: `${c.name}（${c.code}）`,
+      })),
+    }));
+  }, [teams]);
+
+  /** 按团队挂载链预填模板：选团队 → 带出该团队生效的模板（二级 > 一级 > 默认）。 */
+  const applyTeamTemplate = (tid: string) => {
+    const team = teams.find((t) => t.id === tid);
+    const ref = resolveTeamTemplateRef(team, teams);
+    const tpl = templates.find((t) => `dlc/${t.code}` === ref.templateRefId);
+    form.setFieldValue('templateId', tpl?.id);
+    setStageAssignments(stagesFromTemplate(tpl));
+  };
+
   const handleOpenCreate = () => {
     form.resetFields();
     form.setFieldValue('teamId', teamId);
     form.setFieldValue('ownerId', currentUser?.id);
-    const tpl = templates[0];
-    form.setFieldValue('templateId', tpl?.id);
-    setStageAssignments(stagesFromTemplate(tpl));
+    // 按当前筛选团队带出其生效模板（二级 > 一级 > 默认）
+    if (teamId) {
+      applyTeamTemplate(teamId);
+    } else {
+      const tpl = templates[0];
+      form.setFieldValue('templateId', tpl?.id);
+      setStageAssignments(stagesFromTemplate(tpl));
+    }
     setCreateOpen(true);
   };
 
@@ -349,10 +399,17 @@ export default function Requirements() {
           </Form.Item>
           <Space size="large" style={{ display: 'flex' }} wrap>
             <Form.Item name="teamId" label="所属团队" rules={[{ required: true }]}>
-              <Select
-                style={{ width: 200 }}
-                options={teams.map((t) => ({ label: t.name, value: t.id }))}
-                onChange={(v) => void loadMembers(v)}
+              <TreeSelect
+                style={{ width: 240 }}
+                treeData={teamTreeData}
+                placeholder="选团队（一级/二级）"
+                treeDefaultExpandAll
+                onChange={(v) => {
+                  if (v) {
+                    void loadMembers(v);
+                    applyTeamTemplate(v);
+                  }
+                }}
               />
             </Form.Item>
             <Form.Item name="ownerId" label="需求负责人" rules={[{ required: true }]}>

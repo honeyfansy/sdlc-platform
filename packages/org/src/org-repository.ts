@@ -55,6 +55,11 @@ export interface TeamRepository {
   get(id: string): Promise<Team | undefined>;
   getByCode(code: string): Promise<Team | undefined>;
   list(): Promise<Team[]>;
+  /**
+   * 按上级团队过滤（团队最多两级，树形选择/树形端点数据源）：
+   * parentId 为空/未传 → 一级团队（parent_id 为空）；传 parentId → 其下的二级团队。
+   */
+  listByParent(parentId?: string): Promise<Team[]>;
 }
 
 // ===========================================================================

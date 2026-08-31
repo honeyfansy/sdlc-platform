@@ -84,6 +84,12 @@ class InMemoryTeamRepository implements TeamRepository {
   async list(): Promise<Team[]> {
     return [...this.store.values()].map((t) => ({ ...t }));
   }
+
+  async listByParent(parentId?: string): Promise<Team[]> {
+    return [...this.store.values()]
+      .filter((t) => (parentId ? t.parentId === parentId : t.parentId === undefined || t.parentId === ''))
+      .map((t) => ({ ...t }));
+  }
 }
 
 class InMemoryTeamMemberRepository implements TeamMemberRepository {

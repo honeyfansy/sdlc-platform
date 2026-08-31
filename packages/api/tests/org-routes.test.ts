@@ -152,6 +152,54 @@ describe('org 审批闭环', () => {
     expect(body.templateRefVersion).toBe('v1.0.0');
   });
 
+  it('模板 CRUD：PUT 更新 + DELETE 软删除 + GET /flow-templates 只读列表', async () => {
+    // 创建
+    const created = await app.inject({
+      method: 'POST',
+      url: '/api/v1/templates',
+      payload: { code: 'crud', name: 'CRUD 模板', stages: [{ stageId: 'prepare' }] },
+    });
+    expect(created.statusCode).toBe(200);
+    const tpl = created.json() as { id: string; code: string };
+    expect(tpl.code).toBe('crud');
+
+    // PUT 更新（name + stages 重定义，code 保留）
+    const upd = await app.inject({
+      method: 'PUT',
+      url: `/api/v1/templates/${tpl.id}`,
+      payload: { name: 'CRUD 模板 v2', stages: [{ stageId: 'prepare' }, { stageId: 'dev', reviewRequired: true }] },
+    });
+    expect(upd.statusCode).toBe(200);
+    const updated = upd.json() as { name: string; code: string; stages: { stageId: string; reviewRequired: boolean }[] };
+    expect(updated.name).toBe('CRUD 模板 v2');
+    expect(updated.code).toBe('crud');
+    expect(updated.stages).toHaveLength(2);
+    expect(updated.stages.find((s) => s.stageId === 'dev')?.reviewRequired).toBe(true);
+
+    // PUT 不存在 → 404
+    const missing = await app.inject({ method: 'PUT', url: '/api/v1/templates/ghost', payload: { name: 'x' } });
+    expect(missing.statusCode).toBe(404);
+
+    // DELETE 软删除 → list(true) 不再返回
+    const del = await app.inject({ method: 'DELETE', url: `/api/v1/templates/${tpl.id}` });
+    expect(del.statusCode).toBe(200);
+    expect((del.json() as { ok: boolean; disabled: boolean }).disabled).toBe(true);
+    const list = await app.inject({ method: 'GET', url: '/api/v1/templates' });
+    expect((list.json() as { code: string }[]).map((t) => t.code)).not.toContain('crud');
+
+    // DELETE 不存在 → 404
+    const delMissing = await app.inject({ method: 'DELETE', url: '/api/v1/templates/ghost' });
+    expect(delMissing.statusCode).toBe(404);
+
+    // GET /flow-templates 只读列表：默认模板在列；?id= 过滤
+    const flowList = await app.inject({ method: 'GET', url: '/api/v1/flow-templates' });
+    expect(flowList.statusCode).toBe(200);
+    const flowIds = (flowList.json() as { id: string }[]).map((t) => t.id);
+    expect(flowIds).toContain('dlc/default-flow');
+    const filtered = await app.inject({ method: 'GET', url: '/api/v1/flow-templates?id=dlc/default-flow' });
+    expect((filtered.json() as { id: string }[]).every((t) => t.id === 'dlc/default-flow')).toBe(true);
+  });
+
   it('缺口①：建需求选非默认模板 → start 后 pipeline 阶段集合 = 模板阶段集合（非默认 9 阶段）', async () => {
     // 1) 向流程模板仓库注册非默认 FlowTemplate（8 阶段：7 必做 + test-prep，无 cicd；
     //    F-1005 要求必做阶段齐备，故非默认模板 = 默认模板去掉可选 cicd 的结构）

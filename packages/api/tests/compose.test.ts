@@ -86,6 +86,95 @@ describe('MockToolExecutor', () => {
   });
 });
 
+describe('A2 用户数据源 bootstrap（种子用户）', () => {
+  it('空库启动预置默认管理员 + 演示用户（本地账号，可登录）', async () => {
+    const runtime = await assemble();
+    const users = await runtime.org.users.list();
+    const names = users.map((u) => u.username);
+    expect(names).toContain('admin');
+    // 演示用户（避开测试用名 zhangsan/lisi/wangwu）
+    expect(names).toContain('demo.pm');
+    expect(names).toContain('demo.arch');
+    expect(names).toContain('demo.dev');
+    expect(names).toContain('demo.qa');
+    const admin = users.find((u) => u.username === 'admin')!;
+    expect(admin.authSource).toBe('local');
+    expect(admin.status).toBe('active');
+    expect(admin.passwordHash).toBeDefined();
+
+    // 种子账号可走本地登录（验证 hashPassword 可用）
+    const app = buildApp(runtime);
+    const login = await app.inject({
+      method: 'POST',
+      url: '/api/v1/auth/login',
+      payload: { username: 'admin', password: 'admin123' },
+    });
+    expect(login.statusCode).toBe(200);
+    expect((login.json() as { username: string }).username).toBe('admin');
+  });
+});
+
+describe('B3 hook 注入（InMemoryHookRuntime）', () => {
+  it('assemble 注入 hookRuntime：预置 gate:l1/l2/l3 + lint + coverage + pre:upstream', async () => {
+    const runtime = await assemble();
+    const ids = runtime.hookRuntime.list().map((h) => h.id).sort();
+    expect(ids).toEqual([
+      'coverage:floor-80',
+      'gate:l1',
+      'gate:l2',
+      'gate:l3',
+      'lint:no-console',
+      'pre:upstream-artifacts',
+    ]);
+  });
+
+  it('pre:upstream-artifacts：空上游产物 → 阻断（HOOK_PRE_BLOCKED 语义）', async () => {
+    const runtime = await assemble();
+    const res = await runtime.hookRuntime.runHooks('pre', 'dev', { artifacts: [] });
+    expect(res.ok).toBe(false);
+    expect(res.violations.some((v) => v.includes('pre:upstream-artifacts'))).toBe(true);
+  });
+
+  it('post 门禁：缺 metaHeader + 覆盖率不足 → 阻断（多违规汇总）', async () => {
+    const runtime = await assemble();
+    const res = await runtime.hookRuntime.runHooks('post', 'dev', {
+      artifacts: ['coverage: 62%'],
+    });
+    expect(res.ok).toBe(false);
+    expect(res.violations.some((v) => v.includes('coverage:floor-80'))).toBe(true);
+    expect(res.violations.some((v) => v.includes('gate:l1'))).toBe(true); // 缺 type/stage/... 元信息头
+  });
+
+  it('post 门禁：干净产物（元信息头 + git 声明 + 覆盖率≥80 + 无 console）→ 放行', async () => {
+    const runtime = await assemble();
+    const clean = [
+      [
+        'type: code',
+        'stage: dev',
+        'generated_at: 2026-01-01T00:00:00.000Z',
+        'contractVersion: 1.0.0',
+        'repo: git@github.com:acme/flight.git',
+        'branch: main',
+        'architecture-schema: {"projectId":"p1","repo":"git@github.com:acme/flight.git","branch":"main"}',
+        'coverage: 92%',
+      ].join('\n'),
+    ];
+    const res = await runtime.hookRuntime.runHooks('post', 'dev', { artifacts: clean });
+    expect(res.ok).toBe(true);
+    expect(res.violations).toEqual([]);
+  });
+
+  it('runHooks 只执行对应 phase 的 hook（pre 不跑 post 门禁）', async () => {
+    const runtime = await assemble();
+    // pre phase：只有 pre:upstream-artifacts 注册；干净产物 → 放行
+    const pre = await runtime.hookRuntime.runHooks('pre', 'dev', { artifacts: ['upstream@v1'] });
+    expect(pre.ok).toBe(true);
+    // 但同一产物走 post → coverage/gate 门禁仍会拦（覆盖率为 0 数据缺失场景不在此验证）
+    const post = await runtime.hookRuntime.runHooks('post', 'dev', { artifacts: ['upstream@v1'] });
+    expect(post.ok).toBe(false);
+  });
+});
+
 describe('stageStatusToHttp（AT-6：业务状态一律 200）', () => {
   it('StageResult.status 四值 → 200', () => {
     for (const status of ['SUCCESS', 'FAILED', 'GATE_BLOCKED', 'NEEDS_REVIEW']) {

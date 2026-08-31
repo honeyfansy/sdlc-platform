@@ -1,6 +1,6 @@
 import { useCallback, useEffect, useMemo, useState } from 'react';
 import { App, Button, Card, Form, Input, Modal, Radio, Select, Space, Table, Tag, Typography, Upload } from 'antd';
-import { UploadOutlined } from '@ant-design/icons';
+import { SwapOutlined, UploadOutlined } from '@ant-design/icons';
 import type { UploadFile } from 'antd/es/upload/interface';
 import type { ColumnsType } from 'antd/es/table';
 import {
@@ -10,7 +10,12 @@ import {
   type StageDocument,
 } from '@/services/stage-document';
 import { getRequirements, type Requirement } from '@/services/org';
+import { generateRequestId } from '@/services/decision';
+import { getPipeline, transitionStage } from '@/services/pipeline';
+import type { StageStatus } from '@/services/typings';
+import StageStatusTag from '@/components/StageStatusTag';
 import { loadCurrentUser } from '@/utils/auth';
+import { getErrorMessage, getHttpStatus } from '@/utils/error';
 import { STAGE_IDS, stageLabel } from '@/utils/stages';
 
 const CONTENT_TYPE_META: Record<StageDocument['contentType'], { label: string; color: string }> = {
@@ -18,7 +23,12 @@ const CONTENT_TYPE_META: Record<StageDocument['contentType'], { label: string; c
   file: { label: '上传文件', color: 'purple' },
 };
 
-/** 上传/粘贴阶段文档（缺口②）：选需求 + 阶段 → 粘贴文本或上传文件（二选一）→ 展示当前文档 + 历史。 */
+/**
+ * 上传/粘贴阶段文档（缺口②）+ 手动流转（B1，门控调度阶段 2）：
+ * 选需求 + 阶段 → 粘贴文本或上传文件（二选一）→ 展示当前文档 + 历史；
+ * 「流转」按钮把 manual 阶段手动推进（POST /stages/:stageId/transition，
+ * requestId 前端生成 32 位 hex，projectId 取需求的 projectId），成功后刷新 pipeline 并回显阶段状态。
+ */
 export default function StageDocuments() {
   const { message } = App.useApp();
   const currentUser = useMemo(() => loadCurrentUser(), []);
@@ -37,17 +47,29 @@ export default function StageDocuments() {
   const [fileContent, setFileContent] = useState('');
   const [saving, setSaving] = useState(false);
 
+  // 手动流转（B1）
+  const [transitioning, setTransitioning] = useState(false);
+  /** 最近一次流转的目标阶段 + 流转后 pipeline 回显的状态（刷新 pipeline 的可见结果）。 */
+  const [lastTransition, setLastTransition] = useState<{ stageId: string; status: StageStatus }>();
+
   // 历史条目内容预览
   const [preview, setPreview] = useState<StageDocument>();
 
+  const loadRequirements = useCallback(async (): Promise<Requirement[]> => {
+    try {
+      const list = await getRequirements();
+      setRequirements(list);
+      if (list.length && !requirementId) setRequirementId(list[0].id);
+      return list;
+    } catch {
+      message.error('加载需求列表失败');
+      return [];
+    }
+  }, [message, requirementId]);
+
   useEffect(() => {
-    getRequirements()
-      .then((list) => {
-        setRequirements(list);
-        if (list.length && !requirementId) setRequirementId(list[0].id);
-      })
-      .catch(() => message.error('加载需求列表失败'));
-  }, []);
+    void loadRequirements();
+  }, [loadRequirements]);
 
   // 选中需求变化时，阶段缺省跟随其 currentStage
   useEffect(() => {
@@ -125,6 +147,53 @@ export default function StageDocuments() {
     }
   };
 
+  /**
+   * 手动流转（B1）：仅 pending + manual 阶段可流转；成功后刷新需求列表 + 当前阶段文档 +
+   * 重新拉 pipeline 回显目标阶段状态（刷新 pipeline）。失败 409 = 阶段非 pending（状态冲突）。
+   */
+  const handleTransition = async () => {
+    if (!requirementId || !stageId) {
+      message.warning('请先选择需求与阶段');
+      return;
+    }
+    const req = requirements.find((r) => r.id === requirementId);
+    if (!req) {
+      message.warning('需求不存在，请重新选择');
+      return;
+    }
+    if (!req.projectId) {
+      message.warning('该需求缺少 projectId，无法流转');
+      return;
+    }
+    setTransitioning(true);
+    try {
+      await transitionStage({
+        requestId: generateRequestId(),
+        projectId: req.projectId,
+        stageId,
+      });
+      message.success(`阶段「${stageLabel(stageId)}」已流转`);
+      // 刷新 pipeline：需求列表（currentStage 可能已推进）+ 当前阶段文档 + pipeline 状态回显
+      await loadRequirements();
+      await loadDocs(requirementId, stageId);
+      try {
+        const pipeline = await getPipeline(req.projectId);
+        const status = pipeline.stages[stageId]?.status;
+        if (status) setLastTransition({ stageId, status });
+      } catch {
+        // pipeline 刷新失败不阻塞（message.success 已提示流转成功）
+      }
+    } catch (err) {
+      if (getHttpStatus(err) === 409) {
+        message.error(`流转失败：阶段非 pending（状态冲突）— ${getErrorMessage(err)}`);
+      } else {
+        message.error(getErrorMessage(err));
+      }
+    } finally {
+      setTransitioning(false);
+    }
+  };
+
   const historyColumns: ColumnsType<StageDocument> = [
     { title: '版本', dataIndex: 'version', width: 70, render: (v?: string) => v ?? '-' },
     { title: '标题', dataIndex: 'title', ellipsis: true },
@@ -160,16 +229,40 @@ export default function StageDocuments() {
             placeholder="选择需求"
             options={requirements.map((r) => ({ label: r.title, value: r.id }))}
             value={requirementId}
-            onChange={(v) => setRequirementId(v)}
+            onChange={(v) => {
+              setRequirementId(v);
+              setLastTransition(undefined);
+            }}
           />
           <Select
             style={{ width: 180 }}
             placeholder="选择阶段"
             options={STAGE_IDS.map((id) => ({ label: stageLabel(id), value: id }))}
             value={stageId}
-            onChange={(v) => setStageId(v)}
+            onChange={(v) => {
+              setStageId(v);
+              setLastTransition(undefined);
+            }}
           />
+          <Button
+            type="primary"
+            icon={<SwapOutlined />}
+            loading={transitioning}
+            disabled={!requirementId || !stageId}
+            onClick={() => void handleTransition()}
+          >
+            流转
+          </Button>
+          {lastTransition && (
+            <Tag color="success" style={{ marginRight: 0 }}>
+              {stageLabel(lastTransition.stageId)} 已流转 → <StageStatusTag status={lastTransition.status} />
+            </Tag>
+          )}
         </Space>
+        <Typography.Text type="secondary" style={{ display: 'block', marginBottom: 16 }}>
+          「流转」仅对 manual 阶段生效（门控调度：上传文档后手动推进 pending → done）；
+          非 pending 阶段返回 409，需求 projectId 随需求列表自动带入。
+        </Typography.Text>
 
         <Form form={form} layout="vertical">
           <Form.Item name="title" label="文档标题" rules={[{ required: true, message: '标题必填' }]}>

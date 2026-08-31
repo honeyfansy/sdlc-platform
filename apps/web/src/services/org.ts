@@ -18,6 +18,16 @@ export interface Team {
   code: string;
   name: string;
   description?: string;
+  /** 上级团队 id（一级团队无/空；最多两级） */
+  parentId?: string;
+  /** 该团队挂载的 flow 模板引用（一级挂默认、二级可覆盖；空 = 继承上级/默认） */
+  templateRefId?: string;
+  templateRefVersion?: string;
+}
+
+/** 团队树节点（GET /api/v1/teams/tree：一级团队嵌套二级小团队）。 */
+export interface TeamNode extends Team {
+  children?: TeamNode[];
 }
 
 export interface TeamMember {
@@ -91,7 +101,20 @@ export function getTeams(): Promise<Team[]> {
   return dlcRequest<Team[]>('/api/v1/teams', { method: 'GET' });
 }
 
-export function createTeam(input: { code: string; name: string; description?: string }): Promise<Team> {
+/** 团队树形端点：一级团队嵌套二级小团队。 */
+export function getTeamTree(): Promise<TeamNode[]> {
+  return dlcRequest<TeamNode[]>('/api/v1/teams/tree', { method: 'GET' });
+}
+
+export function createTeam(input: {
+  code: string;
+  name: string;
+  description?: string;
+  /** 上级团队 id（空 = 一级团队） */
+  parentId?: string;
+  /** 挂载模板（org 模板 code，服务端映射为 flow id dlc/{code}） */
+  templateCode?: string;
+}): Promise<Team> {
   return dlcRequest<Team>('/api/v1/teams', { method: 'POST', data: input });
 }
 
@@ -178,10 +201,37 @@ export interface RequirementTemplate {
   version: string;
   stages: RequirementTemplateStage[];
   enabled: boolean;
+  createdAt?: string;
+  updatedAt?: string;
 }
 
 export function getTemplates(): Promise<RequirementTemplate[]> {
   return dlcRequest<RequirementTemplate[]>('/api/v1/templates', { method: 'GET' });
+}
+
+/** POST /api/v1/templates 请求体：新建流程模板（阶段列表 + 审批/评审开关）。 */
+export interface CreateTemplateInput {
+  code: string;
+  name: string;
+  version?: string;
+  stages: { stageId: string; approvalRequired?: boolean; reviewRequired?: boolean }[];
+}
+
+/** POST /api/v1/templates：新建模板（org 的 RequirementTemplate；flow 模板发布流转后端就绪后另行接入）。 */
+export function createTemplate(input: CreateTemplateInput): Promise<RequirementTemplate> {
+  return dlcRequest<RequirementTemplate>('/api/v1/templates', { method: 'POST', data: input });
+}
+
+/** POST /api/v1/auth/dingtalk/sync 响应：本次通讯录全量同步新建统计（幂等 upsert）。 */
+export interface DingtalkSyncStats {
+  syncedUsers: number;
+  syncedTeams: number;
+  syncedMembers: number;
+}
+
+/** POST /api/v1/auth/dingtalk/sync：钉钉通讯录全量同步（未配置 DINGTALK_* → 503）。 */
+export function syncDingtalkUsers(): Promise<DingtalkSyncStats> {
+  return dlcRequest<DingtalkSyncStats>('/api/v1/auth/dingtalk/sync', { method: 'POST' });
 }
 
 export interface ApprovalResult {

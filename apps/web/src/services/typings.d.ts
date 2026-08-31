@@ -194,6 +194,13 @@ export interface RetryStageSignal {
   reason?: string;
 }
 
+/** POST /api/v1/stages/:stageId/transition 请求体（TransitionStageInput，门控流转：manual 阶段手动推进） */
+export interface TransitionStageInput {
+  requestId: string;
+  projectId: string;
+  stageId: string;
+}
+
 /** 写命令（decisions / retry / start）成功响应 */
 export interface OkResult {
   ok: boolean;

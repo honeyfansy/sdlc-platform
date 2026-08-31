@@ -28,11 +28,13 @@ import type {
   ArtifactStore,
   ConfigService,
   FlowEngine,
+  HookRuntime,
   StageDocumentSource,
   ToolExecutor,
   ToolHealth,
 } from '@dlc/contracts-internal';
 import type { FlowTemplate, PipelineJson, StageConfig, StageContext, StageResult } from '@dlc/contracts';
+import { randomUUID } from 'node:crypto';
 import { Pool } from 'pg';
 import {
   ArtifactStoreImpl,
@@ -68,9 +70,12 @@ import {
   ensureOrgSchema,
   PostgresOrgRepository,
   type OrgRepository,
+  type User,
 } from '@dlc/org';
 import { InMemoryPromptLibrary, type PromptLibrary } from '@dlc/prompt-library';
 import { InMemoryKnowledgeLibrary, type KnowledgeLibrary } from '@dlc/knowledge-base';
+import { InMemoryHookRuntime } from './hook-runtime.js';
+import { hashPassword } from './password.js';
 // #3 Temporal 统一：Temporal 模式（真实 Temporal client 启 workflow）的引擎实现。
 // AT-1 边界：api（组合根）允许 import @dlc/worker（见 eslint.config.js DEP_RULES + architecture-check.ts）。
 import { createTemporalFlowEngine } from '@dlc/worker';
@@ -183,6 +188,47 @@ export interface ComposedRuntime {
   knowledgeLibrary: KnowledgeLibrary;
   /** 校验历史（缺口⑤：每次校验留痕，按需求查询/diff/导出）。 */
   validationHistory: ValidationHistory;
+  /**
+   * 阶段 hook 执行器（M-HOOK-01，B3）：内存 HookRuntime（预置 gate:l1/l2/l3 + lint +
+   * coverage + pre:upstream），已注入 flowEngineOptions.hookRuntime —— StageConfig 声明了
+   * prevHooks/postHooks 的阶段在 transitionStage/runStage 前后真正执行门禁校验。
+   */
+  hookRuntime: HookRuntime;
+}
+
+/**
+ * A2 用户数据源 bootstrap 种子用户（本地/MVP 首次启动开箱即用）。
+ *
+ * 生产环境的用户应由钉钉通讯录同步填充（POST /api/v1/auth/dingtalk/sync，配
+ * DINGTALK_APP_KEY/DINGTALK_APP_SECRET 后调用即可同步，见 dingtalk-sync.ts）；
+ * 本种子仅在 users.list 为空时注入，避免覆盖任何已同步/已注册的用户。
+ * 注意：演示用户名避开测试用名（zhangsan/lisi/wangwu），防止与注册用例冲突。
+ */
+const SEED_USERS: ReadonlyArray<{ username: string; password: string; name: string }> = [
+  { username: 'admin', password: 'admin123', name: '系统管理员' },
+  { username: 'demo.pm', password: 'demo123', name: '产品负责人' },
+  { username: 'demo.arch', password: 'demo123', name: '架构师' },
+  { username: 'demo.dev', password: 'demo123', name: '开发工程师' },
+  { username: 'demo.qa', password: 'demo123', name: '测试工程师' },
+];
+
+/** 空库时注入种子用户（幂等：已有任何用户即跳过）。 */
+async function seedDefaultUsers(org: OrgRepository): Promise<void> {
+  if ((await org.users.list()).length > 0) return;
+  const now = new Date().toISOString();
+  for (const seed of SEED_USERS) {
+    const user: User = {
+      id: randomUUID(),
+      username: seed.username,
+      passwordHash: hashPassword(seed.password),
+      name: seed.name,
+      authSource: 'local',
+      status: 'active',
+      createdAt: now,
+      updatedAt: now,
+    };
+    await org.users.save(user);
+  }
 }
 
 /**
@@ -206,6 +252,8 @@ export async function assemble(options: AssembleOptions = {}): Promise<ComposedR
   // ---- 组织与需求管理域（用户/团队/成员/需求/阶段分配）----
   const org: OrgRepository = pool ? new PostgresOrgRepository(pool) : createInMemoryOrgRepository();
   await org.templates.save(DEFAULT_REQUIREMENT_TEMPLATE); // bootstrap：默认流程模板入仓（UPSERT 幂等）
+  // A2 用户数据源：空库预置默认管理员 + 演示用户（生产应由钉钉同步填充，见 seedDefaultUsers 注释）。
+  await seedDefaultUsers(org);
 
   // ---- 叶子：M-ORC-04 / M-ORC-05 / M-XCUT-01 ----
   const artifactStore = pool
@@ -262,6 +310,13 @@ export async function assemble(options: AssembleOptions = {}): Promise<ComposedR
   // 校验历史（缺口⑤）：每次校验留痕，按需求查询/diff/导出。
   const validationHistory = new InMemoryValidationHistory();
 
+  // ---- B3 hook 注入（M-HOOK-01）：内存 HookRuntime ----
+  // 预置 gate:l1/l2/l3 + lint:no-console + coverage:floor-80 + pre:upstream-artifacts；
+  // 注入 flowEngineOptions.hookRuntime 后，StageConfig 声明了 prevHooks/postHooks 的阶段
+  // 在 transitionStage/runStage 前后真正执行门禁校验（任一违规 → GATE_BLOCKED）。
+  // 缺省模板（DEFAULT_TEMPLATE）未声明 hooks → 零行为变化，现有用例不受影响。
+  const hookRuntime = new InMemoryHookRuntime();
+
   const flowEngineOptions: FlowEngineOptions = {
     gateChain,
     hitlOrchestrator,
@@ -269,6 +324,7 @@ export async function assemble(options: AssembleOptions = {}): Promise<ComposedR
     configService,
     toolExecutor,
     observability,
+    hookRuntime,
     ...(pool
       ? {
           pipelineStateStore: new PostgresPipelineStateStore(pool),
@@ -312,5 +368,6 @@ export async function assemble(options: AssembleOptions = {}): Promise<ComposedR
     promptLibrary,
     knowledgeLibrary,
     validationHistory,
+    hookRuntime,
   };
 }

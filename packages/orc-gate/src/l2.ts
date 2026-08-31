@@ -22,12 +22,13 @@
  *                                         其余违规一律 block；需 L2RuleInput.gitEngineering
  *     architecture-schema-valid          缺口⑩：ArchitectureSchema 结构化字段校验（projectId/repo/
  *                                         branch 必填、repo 形如 git URL）；需 L2RuleInput.architectureSchema
- *     test-result-report[:<coverageGateLine>[,flag-coverage]]
- *                                         缺口⑪/⑫：测试结果报告校验 + 全通过 pass gate——
+ *     test-result-report[:<coverageGateLine>[,flag-coverage][,minPassRate=<N>]]
+ *                                         缺口⑪/⑫ + E3 放行阈值：测试结果报告校验 + 全通过 pass gate——
  *                                         validateTestResultReport 结构化校验（total>=0、passed+failed<=total、
  *                                         coverage/passRate 0-100、cases status 合法）；
- *                                         failed>0 且未开阶段级放行 → 违规「测试未全通过，需全通过或开阶段级放行」，
- *                                         allowNonFullPass=true 时仅 flag（放行）；
+ *                                         failed>0 且未开阶段级放行 → 违规「测试未全通过，需全通过或开阶段级放行」；
+ *                                         allowNonFullPass=true 时放行附带最低通过率阈值 minPassRate（默认 100）：
+ *                                         通过率低于阈值 → block「测试通过率 X% 低于放行阈值 Y%」，达到阈值 → 仅 flag（放行）；
  *                                         coverage 低于门槛（默认 80，首个数值参数可覆盖）→ 违规（默认 block，
  *                                         'flag-coverage' 尾参 = 仅 flag）；需 L2RuleInput.testReport +
  *                                         L2RuleInput.allowNonFullPass
@@ -116,20 +117,31 @@ function parseGitParams(param: string | undefined): { reportOnly: boolean } {
 }
 
 /**
- * 解析 test-result-report 规则参数：'80,flag-coverage' → { coverageGateLine: 80, coverageFlag: true }。
+ * 解析 test-result-report 规则参数：'80,flag-coverage,minPassRate=80' →
+ * { coverageGateLine: 80, coverageFlag: true, minPassRate: 80 }。
  * 语法：逗号分隔，首个数值 = 覆盖率门槛（默认 80，由 checkTestPassGate 兜底），
- * 'flag-coverage' 标记 = 覆盖率不足仅 flag（标红放行，不阻断）；
+ * 'flag-coverage' 标记 = 覆盖率不足仅 flag（标红放行，不阻断），
+ * 'minPassRate=<N>' = 阶段级放行的最低通过率阈值（默认 100，缺省 = 必须全通过，向后兼容）；
  * 未知 token 忽略（参数合法性与取值范围归配置层，此处不静默改判）。
  */
-function parseTestReportParams(param: string | undefined): { coverageGateLine?: number; coverageFlag?: boolean } {
-  const out: { coverageGateLine?: number; coverageFlag?: boolean } = {};
+function parseTestReportParams(param: string | undefined): {
+  coverageGateLine?: number;
+  coverageFlag?: boolean;
+  minPassRate?: number;
+} {
+  const out: { coverageGateLine?: number; coverageFlag?: boolean; minPassRate?: number } = {};
   if (!param) return out;
   for (const token of param.split(',')) {
     const t = token.trim();
     if (t === 'flag-coverage') {
       out.coverageFlag = true;
-    } else if (/^\d+(\.\d+)?$/.test(t)) {
-      out.coverageGateLine = Number(t);
+    } else {
+      const m = /^minPassRate=(\d+(?:\.\d+)?)$/.exec(t);
+      if (m) {
+        out.minPassRate = Number(m[1]);
+      } else if (/^\d+(\.\d+)?$/.test(t)) {
+        out.coverageGateLine = Number(t);
+      }
     }
   }
   return out;
@@ -150,9 +162,9 @@ export function runL2(input: L2RuleInput): L2Result {
   let gitReportOnly = false;
   /** git-engineering-completeness：repo/branch 缺失或缺输入等阻断违规 → 整体 block（优先于 report-only 语义） */
   let gitBlocking = false;
-  /** test-result-report：结构非法 / failed>0 未开放行 / 覆盖率不足（默认）等阻断违规 → 整体 block */
+  /** test-result-report：结构非法 / failed>0 未开放行 / 通过率低于放行阈值 / 覆盖率不足（默认）等阻断违规 → 整体 block */
   let testBlocking = false;
-  /** test-result-report：failed>0 但开阶段级放行 / 覆盖率不足但 'flag-coverage' → 标红不阻断（最多 flag） */
+  /** test-result-report：failed>0 但开阶段级放行且通过率达到阈值 / 覆盖率不足但 'flag-coverage' → 标红不阻断（最多 flag） */
   let testFlag = false;
 
   for (const rule of rules) {
@@ -280,7 +292,7 @@ export function runL2(input: L2RuleInput): L2Result {
         break;
       }
       case 'test-result-report': {
-        // 缺口⑪/⑫：测试结果报告结构化校验 + 全通过 pass gate（阶段级放行开关）。
+        // 缺口⑪/⑫ + E3：测试结果报告结构化校验 + 全通过 pass gate（阶段级放行开关 + 最低通过率阈值）。
         // 需要 L2RuleInput.testReport（TestResultReport）+ allowNonFullPass（产品在页面开的
         // 「允许不 100% 通过也放行」）；声明了规则但缺报告输入 → 违规（只严不松，无法验证即不通过）。
         if (input.testReport === undefined) {
@@ -296,10 +308,12 @@ export function runL2(input: L2RuleInput): L2Result {
           violations.push(`测试结果报告${v.path}: ${v.message}`);
           testBlocking = true;
         }
-        // 缺口⑪：全通过 pass gate + 覆盖率门槛（允许非全通过 → 仅 flag 放行）
+        // 缺口⑪ + E3：全通过 pass gate + 覆盖率门槛（允许非全通过 → 放行附带最低通过率阈值，
+        // 通过率低于阈值 → block「低于放行阈值」，达到阈值 → 仅 flag 放行）
         const p = parseTestReportParams(param);
         const gate = checkTestPassGate(input.testReport, {
           allowNonFullPass: input.allowNonFullPass,
+          minPassRate: p.minPassRate,
           coverageGateLine: p.coverageGateLine,
           coverageBlock: !p.coverageFlag,
         });

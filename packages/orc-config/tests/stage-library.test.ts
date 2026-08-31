@@ -1,10 +1,13 @@
 /**
  * F-1000a 阶段库：10 预置阶段，各自带默认产物类型/门禁默认/人工把关默认/提示词默认。
+ * E2：cr/dev 节点带可配置打回/回退上限（reworkLimits）+ createReworkLimitsResolver 工厂。
  */
 import { describe, it, expect } from 'vitest';
+import type { StageNode } from '@dlc/contracts';
 import {
   STAGE_LIBRARY,
   STAGE_LIBRARY_IDS,
+  createReworkLimitsResolver,
   getDefaultGlobalTemplate,
 } from '../src/stage-library.js';
 import { validateFlowTemplate } from '../src/validator.js';
@@ -68,5 +71,38 @@ describe('F-1000a 阶段库（10 预置阶段）', () => {
     expect(tpl.nodes.map((n) => n.stageId)).not.toContain('cicd');
     const result = validateFlowTemplate(tpl);
     expect(result.valid, result.errors.join('; ')).toBe(true);
+  });
+});
+
+describe('E2 打回/回退上限按模板可配置', () => {
+  it('阶段库 reworkLimits：dev 带 maxRollbacks（回退开发次数）、cr 带 maxCrRejects（CR 单独打回），其余阶段缺省', () => {
+    expect(STAGE_LIBRARY.dev.reworkLimits).toEqual({ maxRollbacks: 3 });
+    expect(STAGE_LIBRARY.cr.reworkLimits).toEqual({ maxCrRejects: 3 });
+    // 其余阶段未配置 → undefined（引擎走全局默认，向后兼容）
+    expect(STAGE_LIBRARY.test.reworkLimits).toBeUndefined();
+    expect(STAGE_LIBRARY.prepare.reworkLimits).toBeUndefined();
+  });
+
+  it('createReworkLimitsResolver：按模板节点解析（libraryRef → 阶段库默认），overrides 就近覆盖，未配置阶段返回 undefined', () => {
+    const resolver = createReworkLimitsResolver(
+      {
+        nodes: [
+          { stageId: 'dev', libraryRef: 'dev', dependsOn: [] },
+          { stageId: 'cr', libraryRef: 'cr' as StageNode['libraryRef'], dependsOn: [] },
+          { stageId: 'test', libraryRef: 'test', dependsOn: [] },
+        ],
+      },
+      { cr: { maxCrRejects: 1 } }, // 模板/项目级覆盖
+    );
+    expect(resolver('dev')).toEqual({ maxRollbacks: 3 }); // 阶段库默认
+    expect(resolver('cr')).toEqual({ maxCrRejects: 1 }); // overrides 覆盖阶段库默认
+    expect(resolver('test')).toBeUndefined(); // 无配置 → 引擎走全局默认
+  });
+
+  it('createReworkLimitsResolver：默认全局模板解析出 dev/cr 上限（组合根注入 orc-flow resolveReworkLimits 的典型接线）', () => {
+    const tpl = getDefaultGlobalTemplate();
+    const resolver = createReworkLimitsResolver(tpl);
+    expect(resolver('dev')).toEqual({ maxRollbacks: 3 });
+    expect(resolver('cr')).toBeUndefined(); // 默认全局模板无 cr 节点
   });
 });

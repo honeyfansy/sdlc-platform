@@ -30,6 +30,22 @@
  * 受 maxRollbacks 防死循环（超限挂起人工，不再自动回退）。autoRework=false 时保持人工
  * submitDecision reject/request-changes 打回（小循环失败是判断策略：由执行体把
  * verdict=reject / failed>0 重写为 retryable 失败，引擎据此自动回流）。
+ *
+ * E1（CR 单独打回上限）：CR 阶段（stageId 含 'cr' 或 libraryRef='cr'）因 verdict=reject 打回
+ * （自动回流路径 + 人工 submitDecision reject 裁决路径）**单独计数**（crRejectCounts，
+ * 独立于 rollbackCounts「回退开发次数」），超 FlowEngineOptions.maxCrRejects（默认 3）
+ * → 挂起人工不再自动回流 / 打回开发，防「评审永远不过」死循环。
+ *
+ * E2（打回次数按模板可配置）：maxRollbacks / maxCrRejects 可按阶段（模板）配置 ——
+ * MVP 用注入的纯函数 FlowEngineOptions.resolveReworkLimits(stageId) => {maxRollbacks,
+ * maxCrRejects}（缺省 undefined = 走全局默认，向后兼容）；rollbackTo（按目标阶段）与
+ * CR 打回检查（按 CR 阶段）均经 reworkLimitsFor() 解析。模板侧数据源见 orc-config
+ * stage-library.ts（cr/dev 节点 reworkLimits）+ createReworkLimitsResolver 工厂。
+ *
+ * B2（前置校验）：transitionStage 手动流转 manual 阶段补「前置校验」——若注入 hookRuntime
+ * 且当前阶段配置了 prevHooks，流转前先跑 prev hook 自检（查上游文档，collectUpstreamDocuments），
+ * 不通过则 blocked **不流转**。语义：「进入阶段一次性前置校验 + 每次流转后置校验」
+ * （prev hooks 校验上游文档就绪 = 进入门槛；post hooks 校验本阶段上传文档 = 放行门槛）。
  */
 import type {
   ArtifactQualityEntry,
@@ -60,6 +76,7 @@ import type {
   PipelineJson,
   StageConfig,
   StageContext,
+  StageNode,
   StageResult,
   StageState,
   TemplateRef,
@@ -99,8 +116,18 @@ export interface FlowEngineOptions {
    * 单阶段回退次数上限（防死循环，对应 LangGraph recursion_limit / ChatDev max_iterations /
    * Temporal maximumAttempts）。同一阶段因 rejectToStepKey 回退重跑超过该次数即挂起
    * 提请人工（抛 StateGuardError），不再自动回退。默认 3。
+   * E2：注入 resolveReworkLimits 可按阶段（模板）覆盖本全局默认。
    */
   maxRollbacks?: number;
+  /**
+   * CR 打回次数上限（E1：CR 单独打回上限，独立于 maxRollbacks）。
+   * CR 阶段（stageId 含 'cr' 或节点类型 libraryRef='cr' 识别）因 verdict=reject 打回
+   * （自动回流路径 verdict=reject 映射 GATE_BLOCKED/FAILED retryable，或人工裁决路径
+   * submitDecision reject）时**单独计数**；超过该次数即挂起人工不再自动回流/打回开发
+   * （防「评审永远不过」死循环），与「回退开发次数」（rollbackCounts，maxRollbacks）
+   * 分开计数。默认 3。E2：注入 resolveReworkLimits 可按阶段（模板）覆盖本全局默认。
+   */
+  maxCrRejects?: number;
   /**
    * 小循环自动回流（#2）：true 时开启「CR/测试失败免人工自动打回 dev 重跑」。
    * cr 产出 CodeReviewResult.verdict=reject（映射 GATE_BLOCKED/FAILED）、
@@ -166,6 +193,18 @@ export interface FlowEngineOptions {
    * （见文件头注释）；MVP 阶段由组合根按模板/项目接线此纯函数。
    */
   resolveStageInputFilter?: (stageId: string) => string[] | undefined;
+  /**
+   * 可选：打回/回退次数按阶段（模板）可配置（E2，MVP）。
+   * 纯函数注入：给定 stageId 返回该阶段的回退上限覆盖 `{maxRollbacks, maxCrRejects}`，
+   * 字段缺省 = 回退引擎全局默认（FlowEngineOptions.maxRollbacks / maxCrRejects）；
+   * 返回 undefined = 全部走全局默认（向后兼容）。
+   * 注：StageConfigOverride 无 reworkLimits 字段（契约冻结，零 schema 变更），MVP 由
+   * 组合根按模板/阶段库（orc-config stage-library.ts 的 reworkLimits +
+   * createReworkLimitsResolver）接线此纯函数；模板级声明字段留契约解冻后。
+   */
+  resolveReworkLimits?: (
+    stageId: string,
+  ) => { maxRollbacks?: number; maxCrRejects?: number } | undefined;
 }
 
 /** 运行中的 workflow 内存注册表（P1 模拟 Temporal workflow；集成阶段换真实执行体）。 */
@@ -182,6 +221,8 @@ export interface WorkflowRuntime {
   processedRequests: Set<string>;
   /** 回退目标阶段 → 已回退次数（rejectToStepKey 防死循环阈值）。 */
   rollbackCounts: Map<string, number>;
+  /** CR 阶段 → 已打回次数（E1：verdict=reject 自动回流 / 人工 reject 裁决，独立于 rollbackCounts）。 */
+  crRejectCounts: Map<string, number>;
   startedAt: string;
 }
 
@@ -207,9 +248,13 @@ export class FlowEngineImpl implements FlowEngine {
   private readonly stageDocumentSource: StageDocumentSource | undefined;
   private readonly gateManualStages: boolean;
   private readonly maxRollbacks: number;
+  private readonly maxCrRejects: number;
   private readonly autoRework: boolean;
   private readonly resolveStageInputFilter:
     | ((stageId: string) => string[] | undefined)
+    | undefined;
+  private readonly resolveReworkLimits:
+    | ((stageId: string) => { maxRollbacks?: number; maxCrRejects?: number } | undefined)
     | undefined;
   /** 校验历史记录 id 的进程内单调计数器（vh-<seq>，缺口⑤）。 */
   private validationSeq = 0;
@@ -232,8 +277,10 @@ export class FlowEngineImpl implements FlowEngine {
     this.stageDocumentSource = options.stageDocumentSource;
     this.gateManualStages = options.gateManualStages ?? false;
     this.maxRollbacks = options.maxRollbacks ?? 3;
+    this.maxCrRejects = options.maxCrRejects ?? 3;
     this.autoRework = options.autoRework ?? false;
     this.resolveStageInputFilter = options.resolveStageInputFilter;
+    this.resolveReworkLimits = options.resolveReworkLimits;
   }
 
   // =========================================================================
@@ -280,6 +327,7 @@ export class FlowEngineImpl implements FlowEngine {
       pausedStages: new Set(),
       processedRequests: new Set(),
       rollbackCounts: new Map(),
+      crRejectCounts: new Map(),
       startedAt: now,
     };
     this.workflows.set(workflowId, runtime);
@@ -366,6 +414,19 @@ export class FlowEngineImpl implements FlowEngine {
       case 'request-changes':
       case 'reject': {
         const node = runtime.snapshot.nodes.find((n) => n.stageId === input.stageId);
+        // E1：CR 阶段因 verdict=reject 打回（人工裁决路径：submitDecision reject）单独计数，
+        // 独立于「回退开发次数」（rollbackCounts/maxRollbacks）。超过 maxCrRejects →
+        // 抛 StateGuardError 提请人工介入（不再打回重跑，防「评审永远不过」死循环）。
+        if (input.decision.decision === 'reject' && isCrStage(node)) {
+          const limits = this.reworkLimitsFor(input.stageId);
+          const crCount = (runtime.crRejectCounts.get(input.stageId) ?? 0) + 1;
+          runtime.crRejectCounts.set(input.stageId, crCount);
+          if (crCount > limits.maxCrRejects) {
+            throw new StateGuardError(
+              `CR 阶段 ${input.stageId} 打回次数已达上限 ${limits.maxCrRejects}，请人工介入（评审持续不过）`,
+            );
+          }
+        }
         const rejectTarget = node?.rejectToStepKey;
         if (rejectTarget !== undefined && rejectTarget !== input.stageId) {
           // 回退阶段点（rejectToStepKey）：如 test 失败回退 dev（跳过中间的 code-review），
@@ -393,8 +454,11 @@ export class FlowEngineImpl implements FlowEngine {
 
   /**
    * 手动流转 manual 阶段（门控调度，阶段 2）：
-   * 人上传文档后触发 → post hook 自检（若注入 hookRuntime 且配置 postHooks）→
-   * 通过落 done → advance 推进下游。不跑 AI 执行体（manual 阶段的产物是人上传的文档）。
+   * 人上传文档后触发 → **prev hook 前置校验（B2：查上游文档，进入阶段一次性前置校验）** →
+   * post hook 自检（校验人上传的本阶段文档，每次流转后置校验）→ 通过落 done → advance
+   * 推进下游。不跑 AI 执行体（manual 阶段的产物是人上传的文档）。
+   * 语义：「进入阶段一次性前置校验 + 每次流转后置校验」——prev hooks 校验上游文档就绪
+   * （进入本阶段的门槛），post hooks 校验本阶段上传文档合规（流转放行的门槛）。
    * 仅 pending + mode=manual 阶段可流转；requestId 幂等。
    */
   async transitionStage(input: TransitionStageInput): Promise<void> {
@@ -426,10 +490,39 @@ export class FlowEngineImpl implements FlowEngine {
     });
     const now = this.now();
 
-    // 先 start（pending→in-progress）：post hook 自检与落态都要求非 pending（与 runStage 同语义；
-    // 自检不通过时 block 从 in-progress 转移——修复原实现 block(pending) 被状态机拒绝的问题）。
+    // 先 start（pending→in-progress）：prev/post hook 自检与落态都要求非 pending（与 runStage
+    // 同语义；自检不通过时 block 从 in-progress 转移——修复原实现 block(pending) 被状态机拒绝的问题）。
     const running = this.machine.start(stage, now);
     runtime.stages[input.stageId] = running;
+
+    // B2 前置校验：进入 manual 阶段前先跑 prev hooks 自检（查上游文档）。
+    // 若注入 hookRuntime 且该阶段配置了 prevHooks，任一 hook 不 ok → blocked **不流转**
+    // （failure.code=HOOK_PRE_BLOCKED，与 runStage 的 pre hook 阻断语义一致）。
+    // prevHookValidated 标记本轮确实发生了前置校验（有 prevHooks 才留痕 pass/block，缺口⑤）。
+    let prevHookValidated = false;
+    if (this.hookRuntime !== undefined && cfg.prevHooks && cfg.prevHooks.length > 0) {
+      prevHookValidated = true;
+      const upstreamDocs = await this.collectUpstreamDocuments(runtime, input.stageId);
+      const res = await this.hookRuntime.runHooks('pre', input.stageId, {
+        artifacts: upstreamDocs.map((d) => d.content),
+      });
+      if (!res.ok) {
+        runtime.stages[input.stageId] = this.machine.block(
+          running,
+          { code: 'HOOK_PRE_BLOCKED', reason: res.violations.join('; '), retryable: true },
+          now,
+        );
+        await this.emit(runtime, 'gate', input.stageId, 'blocked', { decidedBy: 'hook' });
+        await this.recordValidation(runtime, input.stageId, {
+          outcome: 'block',
+          violations: [...res.violations],
+          decidedBy: 'hook',
+        });
+        await this.emit(runtime, 'stage-end', input.stageId, 'blocked');
+        await this.persist(runtime);
+        return;
+      }
+    }
 
     // post hook 自检：校验人上传的文档（若注入 hookRuntime 且该阶段配置了 postHooks）。
     // postHookValidated 标记本轮确实发生了校验（有 postHooks 才留痕 pass，缺口⑤）。
@@ -462,7 +555,8 @@ export class FlowEngineImpl implements FlowEngine {
     runtime.stages[input.stageId] = this.machine.complete({ ...running, artifacts: [] }, now);
     await this.emit(runtime, 'stage-end', input.stageId, 'done');
     await this.audit(runtime, { action: 'stage-done', actor: 'human', stageId: input.stageId });
-    if (postHookValidated) {
+    // 任一自检发生（prev 或 post）即留痕 pass（单条记录，缺口⑤）。
+    if (prevHookValidated || postHookValidated) {
       await this.recordValidation(runtime, input.stageId, {
         outcome: 'pass',
         violations: [],
@@ -471,6 +565,23 @@ export class FlowEngineImpl implements FlowEngine {
     }
     await this.advance(runtime);
     await this.persist(runtime);
+  }
+
+  /** 读上游阶段（dependsOn）人上传的文档正文（B2：transitionStage 前置校验，prev hooks 查上游文档）。 */
+  private async collectUpstreamDocuments(
+    runtime: WorkflowRuntime,
+    stageId: string,
+  ): Promise<{ stageId: string; title: string; content: string }[]> {
+    if (this.stageDocumentSource === undefined) return [];
+    const docs: { stageId: string; title: string; content: string }[] = [];
+    for (const dep of runtime.plan.nodes.get(stageId)?.dependsOn ?? []) {
+      try {
+        docs.push(...(await this.stageDocumentSource.listByStage(runtime.projectId, dep.nodeId)));
+      } catch {
+        // 文档源不可用：静默降级为空（旁路，不阻断主流程，与 collectStageDocuments 同风格）。
+      }
+    }
+    return docs;
   }
 
   /** 读当前阶段人上传的文档正文（供 transitionStage 的 post hook 自检）。 */
@@ -566,6 +677,19 @@ export class FlowEngineImpl implements FlowEngine {
     return stage;
   }
 
+  /**
+   * E2：解析某阶段的回退/打回上限（maxRollbacks / maxCrRejects）。
+   * 注入的 resolveReworkLimits（按模板/阶段库配置，如 orc-config createReworkLimitsResolver）
+   * 按 stageId 覆盖引擎全局默认；返回 undefined / 字段缺省 = 走全局值（向后兼容）。
+   */
+  private reworkLimitsFor(stageId: string): { maxRollbacks: number; maxCrRejects: number } {
+    const override = this.resolveReworkLimits?.(stageId);
+    return {
+      maxRollbacks: override?.maxRollbacks ?? this.maxRollbacks,
+      maxCrRejects: override?.maxCrRejects ?? this.maxCrRejects,
+    };
+  }
+
   /** 调度循环：按拓扑序反复扫描，跑所有就绪（readiness 门通过）且未暂停的阶段。 */
   private async advance(runtime: WorkflowRuntime): Promise<void> {
     const maxIterations = runtime.plan.orderedStageIds.length + 1;
@@ -607,11 +731,13 @@ export class FlowEngineImpl implements FlowEngine {
     }
 
     // 回退次数阈值（防死循环）：同一目标阶段回退重跑超过 maxRollbacks 即挂起提请人工。
+    // E2：上限按目标阶段 resolve（注入 resolveReworkLimits 覆盖全局默认，读模板配置）。
     const count = (runtime.rollbackCounts.get(targetStageId) ?? 0) + 1;
     runtime.rollbackCounts.set(targetStageId, count);
-    if (count > this.maxRollbacks) {
+    const limits = this.reworkLimitsFor(targetStageId);
+    if (count > limits.maxRollbacks) {
       throw new StateGuardError(
-        `阶段 ${targetStageId} 回退次数已达上限 ${this.maxRollbacks}，请人工介入（疑似死循环）`,
+        `阶段 ${targetStageId} 回退次数已达上限 ${limits.maxRollbacks}，请人工介入（疑似死循环）`,
       );
     }
 
@@ -633,7 +759,8 @@ export class FlowEngineImpl implements FlowEngine {
   }
 
   /**
-   * 小循环自动回流（#2）：CR/测试失败免人工自动打回 dev 重跑，受 maxRollbacks 防死循环。
+   * 小循环自动回流（#2）：CR/测试失败免人工自动打回 dev 重跑，受 maxRollbacks 防死循环；
+   * E1：CR 阶段（verdict=reject）打回**单独计数**，超 maxCrRejects 挂起人工不再自动回流。
    *
    * 触发条件（全部满足才自动回流）：
    *  - autoRework 开启（默认 false = 保持人工 submitDecision 打回，向后兼容）；
@@ -656,18 +783,35 @@ export class FlowEngineImpl implements FlowEngine {
     const node = runtime.snapshot.nodes.find((n) => n.stageId === stageId);
     const target = node?.rejectToStepKey;
     if (target === undefined || target === stageId) return;
+    // E1：CR 阶段打回单独计数（verdict=reject 自动回流路径）——与 rollbackCounts（回退开发次数）
+    // 分开计数；超 maxCrRejects 不再自动回流，当前阶段保持 failed/blocked **挂起人工**。
+    if (isCrStage(node)) {
+      const limits = this.reworkLimitsFor(stageId);
+      const crCount = (runtime.crRejectCounts.get(stageId) ?? 0) + 1;
+      runtime.crRejectCounts.set(stageId, crCount);
+      if (crCount > limits.maxCrRejects) {
+        await this.audit(runtime, {
+          action: 'rollback',
+          actor: 'system',
+          stageId,
+          reason: `CR 打回次数超过 maxCrRejects=${limits.maxCrRejects}，挂起人工不再自动回流: ${reason}`,
+        });
+        return;
+      }
+    }
     try {
       await this.rollbackTo(runtime, stageId, target, `自动回流: ${reason}`);
       await this.advance(runtime);
       await this.persist(runtime);
     } catch (err) {
       if (err instanceof StateGuardError && err.message.includes('回退次数已达上限')) {
-        // 超 maxRollbacks：自动回流停止，阶段保持 failed/blocked 挂起人工（防死循环）。
+        // 超 maxRollbacks（E2：按目标阶段解析的上限）：自动回流停止，阶段保持 failed/blocked 挂起人工（防死循环）。
+        const limits = this.reworkLimitsFor(target);
         await this.audit(runtime, {
           action: 'rollback',
           actor: 'system',
           stageId,
-          reason: `自动回流超过 maxRollbacks=${this.maxRollbacks}，挂起人工: ${err.message}`,
+          reason: `自动回流超过 maxRollbacks=${limits.maxRollbacks}，挂起人工: ${err.message}`,
         });
         return;
       }
@@ -1167,6 +1311,16 @@ export class FlowEngineImpl implements FlowEngine {
 /** 生成 32 位十六进制 traceId（确定性，契约 schema traceId 要求 ^[0-9a-fA-F]{32}$）。 */
 function traceIdFor(workflowId: string, stageId: string | undefined): string {
   return createHash('sha256').update(`${workflowId}:${stageId ?? ''}`).digest('hex').slice(0, 32);
+}
+
+/**
+ * E1：CR 阶段判定 —— stageId 含 'cr' 或节点类型 libraryRef='cr'（阶段库先行，契约 libraryRef
+ * 联合冻结暂不含 'cr'，此处按字符串比较，等价于 default-template.ts 的类型断言桥接）。
+ * 用于 CR 打回单独计数（maxCrRejects，独立于回退开发次数 maxRollbacks）。
+ */
+function isCrStage(node: StageNode | undefined): boolean {
+  if (node === undefined) return false;
+  return node.libraryRef === ('cr' as StageNode['libraryRef']) || node.stageId.includes('cr');
 }
 
 /**

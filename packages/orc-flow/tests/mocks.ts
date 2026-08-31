@@ -19,6 +19,8 @@ import type {
   ProjectTemplateSnapshot,
   PublishResult,
   ResolveStageConfigInput,
+  StageDocumentLike,
+  StageDocumentSource,
   ToolExecutor,
   ToolHealth,
   TraceSummary,
@@ -337,6 +339,19 @@ export class MemoryHookRuntime implements HookRuntime {
 }
 
 // ---------------------------------------------------------------------------
+// M-DOC-01 StageDocumentSource（内存假实现，B2 前置校验测上游文档用）
+// ---------------------------------------------------------------------------
+
+export class MemoryStageDocumentSource implements StageDocumentSource {
+  /** `${stageId}` → 文档列表（缺省空）。 */
+  documents = new Map<string, StageDocumentLike[]>();
+
+  async listByStage(_requirementId: string, stageId: string): Promise<StageDocumentLike[]> {
+    return this.documents.get(stageId) ?? [];
+  }
+}
+
+// ---------------------------------------------------------------------------
 // Harness：把 6 个 mock 接进 FlowEngineImpl
 // ---------------------------------------------------------------------------
 
@@ -349,6 +364,8 @@ export interface Harness {
   tool: MemoryToolExecutor;
   obs: MemoryObservability;
   hooks: MemoryHookRuntime;
+  /** 阶段文档源（M-DOC-01）：B2 前置校验 / M-DOC-01 文档驱动测试可注入文档。 */
+  docs: MemoryStageDocumentSource;
   /** 校验历史（缺口⑤）：缺省注入 InMemoryValidationHistory（测试可读记录断言）。 */
   validationHistory: ValidationHistory;
   /** 确定性时钟（每调用 +1 秒，保证 spanId/timestamp 不冲突）。 */
@@ -360,8 +377,12 @@ export function createHarness(opts?: {
   resolveTemplate?: (projectId: string) => Promise<FlowTemplate>;
   /** 单阶段回退次数上限（默认 3，测防死循环阈值用）。 */
   maxRollbacks?: number;
+  /** CR 打回次数上限（E1，默认 3，独立于 maxRollbacks；测 CR 单独打回阈值用）。 */
+  maxCrRejects?: number;
   /** 小循环自动回流（#2）：true 时 CR/测试失败免人工自动打回 dev 重跑（默认 false 向后兼容）。 */
   autoRework?: boolean;
+  /** E2：按阶段（模板）解析回退/打回上限（覆盖全局默认；undefined = 走全局）。 */
+  resolveReworkLimits?: (stageId: string) => { maxRollbacks?: number; maxCrRejects?: number } | undefined;
   /** 可选：注入状态快照存储（读模型外置验证用）。 */
   pipelineStateStore?: PipelineStateStore;
   /** 可选：注入审计日志仓储（审计链落库验证用）。 */
@@ -374,6 +395,8 @@ export function createHarness(opts?: {
   gateManualStages?: boolean;
   /** 可选：缺口⑥ 注入的产物类型筛选器（下游按需附带上游产物，按 type 白名单）。 */
   resolveStageInputFilter?: (stageId: string) => string[] | undefined;
+  /** 可选：注入阶段文档源（M-DOC-01；缺省注入 MemoryStageDocumentSource 空文档）。 */
+  stageDocumentSource?: StageDocumentSource;
 }): Harness {
   const gate = new MemoryGateChain();
   const hitl = new MemoryHITL();
@@ -383,6 +406,7 @@ export function createHarness(opts?: {
   const obs = new MemoryObservability();
   const hooks = opts?.hookRuntime ?? new MemoryHookRuntime();
   const validationHistory = opts?.validationHistory ?? new InMemoryValidationHistory();
+  const docs = opts?.stageDocumentSource ?? new MemoryStageDocumentSource();
   let tick = 0;
   const clock = () => {
     const s = String(tick++ % 60).padStart(2, '0');
@@ -392,13 +416,16 @@ export function createHarness(opts?: {
     namespace: opts?.namespace,
     resolveTemplate: opts?.resolveTemplate,
     maxRollbacks: opts?.maxRollbacks,
+    maxCrRejects: opts?.maxCrRejects,
     autoRework: opts?.autoRework,
+    resolveReworkLimits: opts?.resolveReworkLimits,
     pipelineStateStore: opts?.pipelineStateStore,
     auditRepository: opts?.auditRepository,
     validationHistory,
     hookRuntime: hooks,
     gateManualStages: opts?.gateManualStages,
     resolveStageInputFilter: opts?.resolveStageInputFilter,
+    stageDocumentSource: docs,
     gateChain: gate,
     hitlOrchestrator: hitl,
     artifactStore: store,
@@ -407,7 +434,7 @@ export function createHarness(opts?: {
     observability: obs,
     now: clock,
   });
-  return { engine, gate, hitl, store, config, tool, obs, hooks, validationHistory, clock };
+  return { engine, gate, hitl, store, config, tool, obs, hooks, validationHistory, clock, docs };
 }
 
 /** 轮询等待条件成立（测试用，带超时）。 */

@@ -48,6 +48,17 @@ git 集成（缺口⑧，见 ``app/git_workspace.py``）：**clone → checkout 
 - 沙箱只读（readOnly）兼容：readOnly 模式**不 clone 不 commit**（工作区只读，
   产物走沙箱目录），clone/commit 均在非 readOnly 分支执行。
 
+D1 SSH 凭据管理（按团队 + 指纹 + 本地资源隔离）：clone 前经
+``git_workspace.resolve_ssh_auth`` 按团队（``{DLC_SSH_KEY_DIR}/{teamId}/id_rsa``）
+解析 SSH key + 指纹（``DLC_SSH_KNOWN_HOSTS`` 或 ssh-keyscan 生成的 per-task 指纹
+文件），clone 注入 ``GIT_SSH_COMMAND``——**按团队 SSH key + 指纹 + 本地资源隔离，
+防单用户 qps 与任务互改**（见 ``app/git_workspace.py``）。
+
+D2 commit 作者绑定负责人：commit 时经 ``git_workspace.resolve_commit_author`` 推导
+**架构/设计阶段负责人**（context.author 若 schema 有，回退环境 ``DLC_COMMIT_AUTHOR_NAME``，
+email = ``{name}@pkfare.com``），随 ``commit_workspace(author=...)`` 写入本次提交；
+**钉钉打通后负责人流转进 schema author 字段**；缺省回退现有兜底（DLC AI Agent）。
+
 CI 构建融入（缺口⑯，见 ``app/ci_build.py``）：dev/test（及 cicd，即 _CODE_STAGES）
 阶段在 AI 产物生成后按架构 schema（ArchitectureSchema.buildCommand）执行构建：
 - buildCommand 来源（MVP 分层）：优先解析 StageContext.documents 里的架构/设计文档
@@ -95,7 +106,14 @@ from ._contracts import (
 )
 from .executor import StageExecutor
 from .ci_build import BuildError, resolve_build_command, run_build
-from .git_workspace import GitError, clone_workspace, commit_workspace, resolve_repo_branch
+from .git_workspace import (
+    GitError,
+    clone_workspace,
+    commit_workspace,
+    resolve_commit_author,
+    resolve_repo_branch,
+    resolve_ssh_auth,
+)
 
 logger = logging.getLogger(__name__)
 
@@ -273,9 +291,16 @@ class OpenHandsExecutor(StageExecutor):
 
         # 缺口⑧：repo/branch 来源（架构 schema，MVP env+documents 解析，见 git_workspace）。
         repo, branch = resolve_repo_branch(context)
+        # D1：按团队 + 指纹 + 本地资源隔离解析 SSH key/known_hosts（未配置 → (None, None)）。
+        ssh_key, ssh_known_hosts = resolve_ssh_auth(context)
         try:
             workspace_dir = self._ensure_workspace(
-                context.projectId, conversation_id, repo=repo, branch=branch
+                context.projectId,
+                conversation_id,
+                repo=repo,
+                branch=branch,
+                ssh_key=ssh_key,
+                ssh_known_hosts=ssh_known_hosts,
             )
             # G-16 沙箱只读：readOnly 时把可写根限定到 sandbox_root，工作区本体只读。
             sandbox_dir = (
@@ -332,7 +357,15 @@ class OpenHandsExecutor(StageExecutor):
             commit_message = (
                 _ARCHIVE_COMMIT_MSG if context.stageId.value == "doc" else None
             )
-            commit_workspace(workspace_dir, context.stageId.value, message=commit_message)
+            # D2：commit 作者 = 架构/设计阶段负责人（username@pkfare.com）——从
+            # context.author（若 schema 有）或环境 DLC_COMMIT_AUTHOR_NAME 推导；
+            # 缺省 None 时 commit_workspace 回退现有兜底（DLC AI Agent <dlc-agent@local>）。
+            commit_workspace(
+                workspace_dir,
+                context.stageId.value,
+                message=commit_message,
+                author=resolve_commit_author(context),
+            )
         duration_ms = int((time.monotonic() - started) * 1000)
         return StageResult(
             status=Status1.SUCCESS,
@@ -496,12 +529,16 @@ class OpenHandsExecutor(StageExecutor):
         conversation_id: str,
         repo: str | None = None,
         branch: str | None = None,
+        ssh_key: Path | None = None,
+        ssh_known_hosts: str | None = None,
     ) -> Path:
         """宿主侧 workspace 目录（挂载到 Agent Server 容器 /workspace/{conversation_id}）。
 
         缺口⑧：配置了 repo 且**非 readOnly** 时，AI 写代码前先 ``git clone`` 到该目录，
         分支非默认分支时 ``git checkout -b {branch}``；clone 失败抛 OpenHandsError
         （配置了仓库却 clone 不了 → 契约 FAILED，比静默跑空更诚实）。
+        D1：``ssh_key``/``ssh_known_hosts`` 非空时 clone 注入 GIT_SSH_COMMAND
+        （按团队 key + 指纹 + 本地资源隔离，见 git_workspace.resolve_ssh_auth）。
         readOnly 模式不 clone（工作区只读，产物走沙箱目录），保持原 mkdir 行为；
         **#13 OS 级只读**：readOnly 时把 workspace 树递归 chmod 为只读（等价
         ``chmod -R a-w``，生产应由容器只读挂载承载，MVP 用文件权限近似）；
@@ -512,7 +549,7 @@ class OpenHandsExecutor(StageExecutor):
         if repo and not self.read_only:
             _ensure_tree_writable(d)
             try:
-                clone_workspace(repo, branch, d)
+                clone_workspace(repo, branch, d, ssh_key=ssh_key, ssh_known_hosts=ssh_known_hosts)
             except GitError as exc:
                 raise OpenHandsError(f"git clone 失败：{exc}") from exc
         else:

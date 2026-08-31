@@ -31,6 +31,28 @@ describe('InMemoryOrgRepository', () => {
     expect(await repo.members.listByUser('u1')).toHaveLength(2);
   });
 
+  it('团队层级：listByParent 按父团队过滤（空 → 一级团队）', async () => {
+    const repo = createInMemoryOrgRepository();
+    await repo.teams.save({ id: 't1', code: 'flight', name: '机票团队' } as Team);
+    await repo.teams.save({ id: 't2', code: 'hotel', name: '酒店团队' } as Team);
+    await repo.teams.save({ id: 'c1', code: 'flight-inner', name: '机票核心小组', parentId: 't1' } as Team);
+    await repo.teams.save({ id: 'c2', code: 'flight-booking', name: '机票预订小组', parentId: 't1' } as Team);
+
+    // 一级团队：parentId 为空（未传 / 传空串结果一致）
+    const roots = await repo.teams.listByParent();
+    expect(roots.map((t) => t.id).sort()).toEqual(['t1', 't2']);
+    expect((await repo.teams.listByParent('')).map((t) => t.id).sort()).toEqual(['t1', 't2']);
+
+    // 二级团队：按父团队过滤
+    const children = await repo.teams.listByParent('t1');
+    expect(children.map((t) => t.id).sort()).toEqual(['c1', 'c2']);
+    expect(await repo.teams.listByParent('t2')).toHaveLength(0);
+
+    // 完整列表含层级字段
+    const all = await repo.teams.list();
+    expect(all.find((t) => t.id === 'c1')?.parentId).toBe('t1');
+  });
+
   it('需求：projectId 唯一、按团队隔离过滤', async () => {
     const repo = createInMemoryOrgRepository();
     const r1: Requirement = {

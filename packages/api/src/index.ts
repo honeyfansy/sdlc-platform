@@ -24,6 +24,10 @@ export {
   type ComposedRuntime,
 } from './compose.js';
 
+// B3 内存 HookRuntime（M-HOOK-01 接缝实现：gate:l1/l2/l3 + lint + coverage + pre:upstream，
+// compose 注入 flowEngineOptions.hookRuntime；也可独立复用/扩展）。
+export { InMemoryHookRuntime, type StageHookLike } from './hook-runtime.js';
+
 // M-TOOL-01 真实边车 HTTP 客户端（P6 I3-1）：SidecarHttpClient 实现 ToolExecutor 接缝。
 // 实现已下沉到共享包 @dlc/tool-client（api/worker 两组合根共用），此处 re-export 保持
 // @dlc/api 对外 API 兼容（下游 import 路径不变）。

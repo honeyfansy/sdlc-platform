@@ -1,14 +1,17 @@
 /**
- * 缺口⑪/⑫：测试结果全通过校验 + 阶段级放行开关 + TestResultReport 结构化校验。
+ * 缺口⑪/⑫ + E3 放行阈值：测试结果全通过校验 + 阶段级放行开关（附最低通过率阈值）
+ * + TestResultReport 结构化校验。
  *
  * 覆盖：
- * - checkTestPassGate 纯函数（缺口⑪）：全通过放行、failed>0 且无放行 block、
- *   failed>0 且放行 flag（allowNonFullPass=true）、覆盖率不足（默认 block / flag-coverage flag）、
- *   门槛可配、布尔/选项对象两种调用形态
+ * - checkTestPassGate 纯函数（缺口⑪ + E3）：全通过放行、failed>0 且无放行 block、
+ *   failed>0 且放行 flag（allowNonFullPass=true 且通过率达到放行阈值 minPassRate）、
+ *   通过率低于放行阈值 block（minPassRate=80 时 85% 放行 / 70% block、缺省 100 必须全通过、
+ *   边界 ≥）、覆盖率不足（默认 block / flag-coverage flag）、门槛可配、布尔/选项对象两种调用形态
  * - validateTestResultReport 纯函数（缺口⑫）：total>=0、passed+failed<=total、coverage/passRate
  *   0-100、cases status 合法、非对象输入
- * - runL2 规则接入：test-result-report（全通过 pass / failed>0 block / allowNonFullPass flag /
- *   覆盖率不足 / flag-coverage / 结构非法 block / 缺输入违规 / 门槛参数 / 阻断优先级）
+ * - runL2 规则接入：test-result-report（全通过 pass / failed>0 block / allowNonFullPass +
+ *   minPassRate 阈值 flag / 通过率低于阈值 block / 覆盖率不足 / flag-coverage / 结构非法 block /
+ *   缺输入违规 / 门槛参数 / 阻断优先级）
  */
 
 import { describe, expect, it } from 'vitest';
@@ -52,8 +55,20 @@ describe('checkTestPassGate — 测试结果全通过校验（缺口⑪ 纯函�
     expect(r.violations[0].message).toContain('需全通过或开阶段级放行');
   });
 
-  it('failed>0 但开阶段级放行（allowNonFullPass=true）→ 仅 flag（放行）', () => {
+  it('failed>0 + 开阶段级放行（布尔 true）但通过率 90% 低于缺省放行阈值 100% → block（E3：放行附最低通过率阈值）', () => {
     const r = checkTestPassGate({ ...VALID_REPORT, total: 10, passed: 9, failed: 1, passRate: 90 }, true);
+    expect(r.passed).toBe(false); // 缺省阈值 100 → 90% < 100%，不放行
+    expect(r.violations).toHaveLength(1);
+    expect(r.violations[0].code).toBe('not-full-pass');
+    expect(r.violations[0].severity).toBe('block');
+    expect(r.violations[0].message).toBe('测试通过率 90% 低于放行阈值 100%');
+  });
+
+  it('failed>0 + 开阶段级放行 + minPassRate=80 且通过率 85% ≥ 阈值 → 仅 flag（放行）', () => {
+    const r = checkTestPassGate(
+      { ...VALID_REPORT, total: 10, passed: 9, failed: 1, passRate: 85 },
+      { allowNonFullPass: true, minPassRate: 80 },
+    );
     expect(r.passed).toBe(true); // flag 不阻断 → 放行
     expect(r.violations).toHaveLength(1);
     expect(r.violations[0].code).toBe('not-full-pass');
@@ -61,11 +76,39 @@ describe('checkTestPassGate — 测试结果全通过校验（缺口⑪ 纯函�
     expect(r.violations[0].message).toContain('阶段级放行开关已开启');
   });
 
-  it('allowNonFullPass 支持选项对象形态（与布尔等价）', () => {
+  it('failed>0 + 开阶段级放行 + minPassRate=80 且通过率 70% < 阈值 → block「低于放行阈值」', () => {
+    const r = checkTestPassGate(
+      { ...VALID_REPORT, total: 10, passed: 7, failed: 3, passRate: 70 },
+      { allowNonFullPass: true, minPassRate: 80 },
+    );
+    expect(r.passed).toBe(false);
+    expect(r.violations).toHaveLength(1);
+    expect(r.violations[0].code).toBe('not-full-pass');
+    expect(r.violations[0].severity).toBe('block');
+    expect(r.violations[0].message).toBe('测试通过率 70% 低于放行阈值 80%');
+  });
+
+  it('通过率恰好等于放行阈值（80% vs minPassRate=80，选项对象形态）→ 放行（边界 ≥）', () => {
     const r = checkTestPassGate(
       { ...VALID_REPORT, total: 10, passed: 8, failed: 2, passRate: 80 },
+      { allowNonFullPass: true, minPassRate: 80 },
+    );
+    expect(r.passed).toBe(true);
+    expect(r.violations[0].severity).toBe('flag');
+  });
+
+  it('缺省放行阈值 100：开阶段级放行但通过率 99% → block（必须全通过，向后兼容）', () => {
+    const r = checkTestPassGate(
+      { ...VALID_REPORT, total: 10, passed: 9, failed: 1, passRate: 99 },
       { allowNonFullPass: true },
     );
+    expect(r.passed).toBe(false);
+    expect(r.violations[0].severity).toBe('block');
+    expect(r.violations[0].message).toBe('测试通过率 99% 低于放行阈值 100%');
+  });
+
+  it('布尔形态开阶段级放行且通过率 100% → 仅 flag（放行）', () => {
+    const r = checkTestPassGate({ ...VALID_REPORT, total: 10, passed: 9, failed: 1, passRate: 100 }, true);
     expect(r.passed).toBe(true);
     expect(r.violations[0].severity).toBe('flag');
   });
@@ -192,7 +235,21 @@ describe('runL2 — test-result-report 规则（缺口⑪/⑫ 接入）', () => 
     expect(r.decision).toBeUndefined(); // 阻断违规 → block
   });
 
-  it('failed>0 + allowNonFullPass=true（页面开阶段级放行）→ 违规标红但 decision=flag（放行）', () => {
+  it('failed>0 + allowNonFullPass=true + minPassRate=80 且通过率 90% ≥ 阈值 → decision=flag（放行）', () => {
+    const r = runL2({
+      artifacts: [makeArtifact({ type: 'test-report' })],
+      stageInputs: [],
+      rules: ['test-result-report:minPassRate=80'],
+      testReport: { ...VALID_REPORT, total: 10, passed: 9, failed: 1, passRate: 90 },
+      allowNonFullPass: true,
+    });
+    expect(r.passed).toBe(false);
+    expect(r.violations.join(';')).toContain('测试未全通过（failed=1）');
+    expect(r.violations.join(';')).toContain('阶段级放行开关已开启');
+    expect(r.decision).toBe('flag');
+  });
+
+  it('failed>0 + allowNonFullPass=true 但缺省阈值 100 且通过率 90% < 100 → decision 空（block，缺省必须全通过）', () => {
     const r = runL2({
       artifacts: [makeArtifact({ type: 'test-report' })],
       stageInputs: [],
@@ -201,8 +258,34 @@ describe('runL2 — test-result-report 规则（缺口⑪/⑫ 接入）', () => 
       allowNonFullPass: true,
     });
     expect(r.passed).toBe(false);
-    expect(r.violations.join(';')).toContain('测试未全通过（failed=1）');
-    expect(r.violations.join(';')).toContain('阶段级放行开关已开启');
+    expect(r.violations.join(';')).toContain('测试通过率 90% 低于放行阈值 100%');
+    expect(r.decision).toBeUndefined(); // 通过率低于缺省阈值 → block
+  });
+
+  it('failed>0 + allowNonFullPass=true + minPassRate=80 且通过率 70% < 阈值 → decision 空（block）', () => {
+    const r = runL2({
+      artifacts: [makeArtifact({ type: 'test-report' })],
+      stageInputs: [],
+      rules: ['test-result-report:minPassRate=80'],
+      testReport: { ...VALID_REPORT, total: 10, passed: 7, failed: 3, passRate: 70 },
+      allowNonFullPass: true,
+    });
+    expect(r.passed).toBe(false);
+    expect(r.violations.join(';')).toContain('测试通过率 70% 低于放行阈值 80%');
+    expect(r.decision).toBeUndefined();
+  });
+
+  it('minPassRate 与覆盖率参数共存：":70,minPassRate=80" + coverage=75 + 通过率 85% → decision=flag（放行）', () => {
+    const r = runL2({
+      artifacts: [makeArtifact({ type: 'test-report' })],
+      stageInputs: [],
+      rules: ['test-result-report:70,minPassRate=80'],
+      testReport: { ...VALID_REPORT, total: 10, passed: 9, failed: 1, passRate: 85, coverage: 75 },
+      allowNonFullPass: true,
+    });
+    expect(r.passed).toBe(false);
+    expect(r.violations.join(';')).not.toContain('覆盖率'); // coverage 75 ≥ 门槛 70，无覆盖率违规
+    expect(r.violations.join(';')).toContain('阶段级放行开关已开启'); // 85% ≥ 80 → flag
     expect(r.decision).toBe('flag');
   });
 

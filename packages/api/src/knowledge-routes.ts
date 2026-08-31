@@ -15,10 +15,14 @@
  *   POST /api/v1/knowledge/import/approve   → knowledgeLibrary.approveImport(body.ids)（人工 Gate 批准入库，
  *                                              入库前清洗去「项目特定信息」）
  *   GET  /api/v1/knowledge/import/sample-audit → knowledgeLibrary.sampleAudit()（10% 抽检清单，按 id 哈希确定性取样）
+ *   POST /api/v1/knowledge/archive             → F1 doc 归档桥接：接受 doc 阶段归档清单
+ *                                              （archive/ 文件列表），逐条写入知识库条目
+ *                                              （save UPSERT：同 path 幂等覆盖，重跑归档不重复入库）
  *
  * 错误映射：body 校验失败 → 400（与 org-routes.requireString 同款）；update 目标条目不存在 → 404
  * （ApiResourceNotFoundError，经 app.ts 统一错误映射）。
  */
+import { createHash } from 'node:crypto';
 import type { FastifyInstance } from 'fastify';
 import type {
   KnowledgeEntry,
@@ -217,4 +221,65 @@ export function registerKnowledgeRoutes(app: FastifyInstance, deps: KnowledgeRou
   });
 
   app.get('/api/v1/knowledge/import/sample-audit', async () => knowledgeLibrary.sampleAudit());
+
+  // =========================================================================
+  // F1 doc 归档桥接：doc 阶段归档产物 → 知识库条目（复用知识库路由）
+  // =========================================================================
+
+  app.post('/api/v1/knowledge/archive', async (request) => {
+    const body = (request.body ?? {}) as {
+      space?: unknown;
+      projectId?: unknown;
+      stageId?: unknown;
+      source?: unknown;
+      files?: unknown;
+    };
+    const space = requireString(body.space, 'space');
+    const files = Array.isArray(body.files) ? body.files : [];
+    if (files.length === 0) {
+      throw Object.assign(new Error('files 必填（archive/ 文件列表，至少一项）'), { statusCode: 400 });
+    }
+    const projectId = optionalString(body.projectId);
+    const stageId = optionalString(body.stageId);
+    const source = optionalString(body.source) ?? 'doc-archive';
+    const entries: KnowledgeEntry[] = [];
+    for (const [i, raw] of files.entries()) {
+      const file = (raw ?? {}) as { path?: unknown; title?: unknown; content?: unknown };
+      const path = requireString(file.path, `files[${i}].path`);
+      const content = requireString(file.content, `files[${i}].content`);
+      const title = optionalString(file.title) ?? path;
+      // 幂等键：doc-archive:{space}:{path 哈希} → 同文件重跑归档 UPSERT 覆盖（updatedAt 刷新），不重复入库
+      entries.push(
+        await knowledgeLibrary.save({
+          id: `doc-archive:${space}:${sha256(path).slice(0, 12)}`,
+          title,
+          content,
+          type: 'doc-archive',
+          space,
+          tags: [
+            'doc-archive',
+            ...(projectId !== undefined ? [`project:${projectId}`] : []),
+            ...(stageId !== undefined ? [stageId] : []),
+          ],
+          sourceRef: `${source}/${path}`,
+          confidence: 0.9,
+          ...(projectId !== undefined ? { scope: 'project' } : {}),
+          createdAt: new Date().toISOString(),
+          updatedAt: new Date().toISOString(),
+        }),
+      );
+    }
+    return {
+      archived: entries.length,
+      space,
+      ...(projectId !== undefined ? { projectId } : {}),
+      ...(stageId !== undefined ? { stageId } : {}),
+      entries,
+    };
+  });
+}
+
+/** sha256 hex（归档条目幂等 id 用；与 helpers.ts 同口径）。 */
+function sha256(content: string): string {
+  return createHash('sha256').update(content, 'utf8').digest('hex');
 }

@@ -56,9 +56,14 @@ export type {
   GitEngineeringViolationCode,
 } from './git-schema.js';
 
-// 缺口⑪/⑫：测试结果全通过 pass gate（阶段级放行开关）+ TestResultReport 结构化校验
+// 缺口⑪/⑫：测试结果全通过 pass gate（阶段级放行开关 + 最低通过率阈值）+ TestResultReport 结构化校验
 // （L2 规则 test-result-report）纯函数
-export { checkTestPassGate, validateTestResultReport, DEFAULT_COVERAGE_GATE_LINE } from './test-report.js';
+export {
+  checkTestPassGate,
+  validateTestResultReport,
+  DEFAULT_COVERAGE_GATE_LINE,
+  DEFAULT_MIN_PASS_RATE,
+} from './test-report.js';
 export type {
   TestPassGateOptions,
   TestPassGateResult,

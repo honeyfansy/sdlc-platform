@@ -33,15 +33,23 @@ CREATE TABLE IF NOT EXISTS sys_user (
 );
 
 CREATE TABLE IF NOT EXISTS team (
-  id          text        NOT NULL,
-  code        text        NOT NULL,
-  name        text        NOT NULL,
-  description text,
-  created_at  timestamptz,
-  updated_at  timestamptz,
+  id                    text        NOT NULL,
+  code                  text        NOT NULL,
+  name                  text        NOT NULL,
+  description           text,
+  parent_id             text,
+  template_ref_id       text,
+  template_ref_version  text,
+  created_at            timestamptz,
+  updated_at            timestamptz,
   PRIMARY KEY (id),
   UNIQUE (code)
 );
+-- 团队多层级（最多两级：一级团队 → 二级小团队）+ 模板挂载（一级挂默认、二级可覆盖）：
+-- 既有部署幂等升级加列（parent_id 空 = 一级团队；template_ref_id/version 空 = 继承上级/默认）
+ALTER TABLE team ADD COLUMN IF NOT EXISTS parent_id text;
+ALTER TABLE team ADD COLUMN IF NOT EXISTS template_ref_id text;
+ALTER TABLE team ADD COLUMN IF NOT EXISTS template_ref_version text;
 
 CREATE TABLE IF NOT EXISTS team_member (
   id               text        NOT NULL,

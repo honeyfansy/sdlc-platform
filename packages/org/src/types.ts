@@ -35,13 +35,18 @@ export interface User {
   updatedAt?: string;
 }
 
-/** 团队（机票团队 / 酒店团队…） */
+/** 团队（机票团队 / 酒店团队…；最多两级：一级团队 → 二级小团队） */
 export interface Team {
   id: string;
   /** 团队编码（如 flight / hotel，唯一） */
   code: string;
   name: string;
   description?: string;
+  /** 上级团队 id（一级团队无/空；最多两级，二级团队的 parentId 指向一级团队） */
+  parentId?: string;
+  /** 该团队挂载的 flow 模板引用（一级团队挂默认模板，二级团队可覆盖成自己一套；空 = 继承上级/默认） */
+  templateRefId?: string;
+  templateRefVersion?: string;
   createdAt?: string;
   updatedAt?: string;
 }

@@ -4,6 +4,10 @@
 - ``git_workspace.clone_workspace``：clone + 非默认分支 checkout -b（写代码前）
 - ``git_workspace.commit_workspace``：add -A + commit "feat({stageId}): AI 产物"（写完后）
 - ``resolve_repo_branch``：架构文档（documents）优先、环境变量 DLC_GIT_REPO/BRANCH 回退
+- D1 SSH 凭据（按团队 + 指纹 + 本地资源隔离）：``resolve_ssh_auth`` 按 teamId 解析 key
+  路径、GIT_SSH_COMMAND 注入、DLC_SSH_KNOWN_HOSTS / ssh-keyscan 指纹、per-task 隔离
+- D2 commit 作者绑定负责人：``commit_workspace`` author 参数 + ``resolve_commit_author``
+  （context.author / DLC_COMMIT_AUTHOR_NAME → username@pkfare.com），缺省回退兜底
 - OpenHandsExecutor.execute 全链路接线：clone → agent 写产物 → collect → commit；
   readOnly 不 clone 不 commit；clone 失败折叠 FAILED。
 
@@ -13,18 +17,23 @@
 from __future__ import annotations
 
 import json
+import os
 import shutil
 import subprocess
 from pathlib import Path
+from types import SimpleNamespace
 
 import pytest
 
+from app import git_workspace as gw
 from app._contracts import StageConfig, StageContext, Status1
 from app.git_workspace import (
     GitError,
     clone_workspace,
     commit_workspace,
+    resolve_commit_author,
     resolve_repo_branch,
+    resolve_ssh_auth,
 )
 from app.openhands_executor import OpenHandsExecutor
 
@@ -235,6 +244,217 @@ def test_resolve_repo_branch_none_when_unconfigured(monkeypatch):
 
 
 # ----------------------------------------------------------------------
+# D1 SSH 凭据（按团队 + 指纹 + 本地资源隔离）
+# ----------------------------------------------------------------------
+
+
+def test_resolve_ssh_auth_from_env(monkeypatch):
+    """D1：DLC_SSH_KEY_DIR + DLC_TEAM_ID → 按团队 key 路径 {keyDir}/{teamId}/id_rsa。"""
+    monkeypatch.setenv("DLC_SSH_KEY_DIR", "/keys")
+    monkeypatch.setenv("DLC_TEAM_ID", "team-a")
+    key, known_hosts = resolve_ssh_auth(_context())
+    assert key == Path("/keys/team-a/id_rsa")
+    assert known_hosts is None
+
+
+def test_resolve_ssh_auth_context_teamid_preferred(monkeypatch):
+    """D1：context.teamId 优先于环境变量（按任务/团队上下文解析）。"""
+    monkeypatch.setenv("DLC_SSH_KEY_DIR", "/keys")
+    monkeypatch.setenv("DLC_TEAM_ID", "team-env")
+    ctx = SimpleNamespace(teamId="team-ctx", projectId="proj-x", documents=[])
+    key, _ = resolve_ssh_auth(ctx)
+    assert key == Path("/keys/team-ctx/id_rsa")
+
+
+def test_resolve_ssh_auth_known_hosts_env(monkeypatch):
+    """D1：DLC_SSH_KNOWN_HOSTS 透传为指纹源（文件路径或 host[:port]）。"""
+    monkeypatch.setenv("DLC_SSH_KEY_DIR", "/keys")
+    monkeypatch.setenv("DLC_TEAM_ID", "team-a")
+    monkeypatch.setenv("DLC_SSH_KNOWN_HOSTS", "github.com")
+    key, known_hosts = resolve_ssh_auth(_context())
+    assert key == Path("/keys/team-a/id_rsa")
+    assert known_hosts == "github.com"
+
+
+def test_resolve_ssh_auth_none_when_unconfigured(monkeypatch):
+    """D1：未配置 key 目录/teamId → (None, None)（不注入 GIT_SSH_COMMAND，原行为不变）。"""
+    monkeypatch.delenv("DLC_SSH_KEY_DIR", raising=False)
+    monkeypatch.delenv("DLC_TEAM_ID", raising=False)
+    monkeypatch.delenv("DLC_SSH_KNOWN_HOSTS", raising=False)
+    assert resolve_ssh_auth(_context()) == (None, None)
+
+
+def test_git_ssh_env_injects_key_and_options(tmp_path):
+    """D1：GIT_SSH_COMMAND 含 -i {key}、IdentitiesOnly=yes、StrictHostKeyChecking=accept-new。"""
+    key = tmp_path / "keys" / "team-a" / "id_rsa"
+    key.parent.mkdir(parents=True)
+    env = gw._git_ssh_env(tmp_path / "ws", key, None)
+    cmd = env["GIT_SSH_COMMAND"]
+    assert cmd.startswith("ssh -i ")
+    assert str(key) in cmd
+    assert "IdentitiesOnly=yes" in cmd
+    assert "StrictHostKeyChecking=accept-new" in cmd
+    assert "UserKnownHostsFile" not in cmd  # 无指纹源 → accept-new 兜底
+
+
+def test_git_ssh_env_uses_existing_known_hosts_file(tmp_path):
+    """D1：DLC_SSH_KNOWN_HOSTS 为既有文件 → 直接作为 UserKnownHostsFile（操作者预置指纹）。"""
+    kh = tmp_path / "known_hosts"
+    kh.write_text("github.com ssh-ed25519 AAAAFINGERPRINT\n", encoding="utf-8")
+    env = gw._git_ssh_env(tmp_path / "ws", tmp_path / "key", str(kh))
+    assert f"UserKnownHostsFile={kh}" in env["GIT_SSH_COMMAND"]
+
+
+def test_known_hosts_file_keyscan_per_task(tmp_path, monkeypatch):
+    """D1 指纹 + 本地资源隔离：host 源 → ssh-keyscan 生成 **per-task** 文件（每任务独立路径）。"""
+    bin_dir = tmp_path / "bin"
+    bin_dir.mkdir()
+    script = bin_dir / "ssh-keyscan"
+    script.write_text("#!/bin/sh\necho 'fakehost ssh-ed25519 AAAAFINGERPRINT'\n", encoding="utf-8")
+    script.chmod(0o755)
+    monkeypatch.setenv("PATH", f"{bin_dir}:{os.environ['PATH']}")
+
+    dest = tmp_path / "task-ws"
+    kh = gw._known_hosts_file(dest, "fakehost")
+
+    assert kh == dest.parent / ".dlc-ssh" / f"{dest.name}-known_hosts"
+    assert "fakehost" in kh.read_text(encoding="utf-8")
+
+
+def test_ssh_host_spec():
+    """D1：SSH 形态 URL 提取 host[:port]；https/本地路径 → None（不触发 keyscan）。"""
+    assert gw._ssh_host_spec("ssh://git@github.com/org/repo.git") == "github.com"
+    assert gw._ssh_host_spec("ssh://git@gitlab.example.com:2222/org/repo.git") == "gitlab.example.com:2222"
+    assert gw._ssh_host_spec("git@github.com:org/repo.git") == "github.com"
+    assert gw._ssh_host_spec("https://github.com/org/repo.git") is None
+    assert gw._ssh_host_spec("/tmp/local/repo") is None
+
+
+def test_clone_passes_ssh_env_when_key_configured(tmp_path, monkeypatch):
+    """D1：配置 ssh_key 后 clone 注入 GIT_SSH_COMMAND（本地路径 clone 不受影响，env 仅透传）。"""
+    remote = _make_remote_repo(tmp_path)
+    dest = tmp_path / "ws-ssh"
+    key = tmp_path / "keys" / "team-a" / "id_rsa"
+    key.parent.mkdir(parents=True)
+    key.write_text("fake-key", encoding="utf-8")
+
+    captured: dict = {}
+    orig = gw._run_git
+
+    def spy(args, cwd=None, check=True, timeout=gw._CMD_TIMEOUT_S, env=None):
+        if args[0] == "clone":
+            captured["env"] = env
+        return orig(args, cwd=cwd, check=check, timeout=timeout, env=env)
+
+    monkeypatch.setattr(gw, "_run_git", spy)
+
+    clone_workspace(str(remote), None, dest, ssh_key=key)
+
+    assert (dest / ".git").exists()
+    assert captured["env"]["GIT_SSH_COMMAND"].startswith("ssh -i ")
+    assert str(key) in captured["env"]["GIT_SSH_COMMAND"]
+
+
+def test_clone_passes_known_hosts_file_to_env(tmp_path, monkeypatch):
+    """D1：ssh_known_hosts 为既有文件 → clone env 追加 UserKnownHostsFile（指纹锁定）。"""
+    remote = _make_remote_repo(tmp_path)
+    dest = tmp_path / "ws-kh"
+    key = tmp_path / "keys" / "team-a" / "id_rsa"
+    key.parent.mkdir(parents=True)
+    key.write_text("fake-key", encoding="utf-8")
+    kh = tmp_path / "known_hosts"
+    kh.write_text("example.com ssh-ed25519 AAAAFINGERPRINT\n", encoding="utf-8")
+
+    captured: dict = {}
+    orig = gw._run_git
+
+    def spy(args, cwd=None, check=True, timeout=gw._CMD_TIMEOUT_S, env=None):
+        if args[0] == "clone":
+            captured["env"] = env
+        return orig(args, cwd=cwd, check=check, timeout=timeout, env=env)
+
+    monkeypatch.setattr(gw, "_run_git", spy)
+
+    clone_workspace(str(remote), None, dest, ssh_key=key, ssh_known_hosts=str(kh))
+
+    assert f"UserKnownHostsFile={kh}" in captured["env"]["GIT_SSH_COMMAND"]
+
+
+def test_clone_missing_ssh_key_raises(tmp_path):
+    """D1：key 配置了但文件不存在 → GitError（凭据不可用诚实失败，不静默裸 clone）。"""
+    with pytest.raises(GitError, match="SSH key"):
+        clone_workspace("/nonexistent/repo", None, tmp_path / "ws", ssh_key=tmp_path / "missing" / "id_rsa")
+
+
+# ----------------------------------------------------------------------
+# D2 commit 作者绑定负责人
+# ----------------------------------------------------------------------
+
+
+def test_commit_workspace_with_author(tmp_path):
+    """D2：author=(name, email) → 本次提交作者 = 负责人（name + username@pkfare.com）。"""
+    remote = _make_remote_repo(tmp_path)
+    dest = tmp_path / "ws-author"
+    clone_workspace(str(remote), None, dest)
+    (dest / "out.py").write_text("print(1)\n", encoding="utf-8")
+
+    assert commit_workspace(dest, "dev", author=("zhangweixin", "zhangweixin@pkfare.com")) is True
+    assert _git(["log", "-1", "--pretty=%an"], dest) == "zhangweixin"
+    assert _git(["log", "-1", "--pretty=%ae"], dest) == "zhangweixin@pkfare.com"
+
+
+def test_commit_workspace_author_overrides_stale_local_config(tmp_path):
+    """D2：author 无条件覆盖本地 user 配置（防续跑时上次任务遗留配置把提交记到别人头上）。"""
+    remote = _make_remote_repo(tmp_path)
+    dest = tmp_path / "ws-author2"
+    clone_workspace(str(remote), None, dest)
+    _git(["config", "user.name", "someone-else"], dest)
+    _git(["config", "user.email", "someone-else@local"], dest)
+    (dest / "out.py").write_text("print(1)\n", encoding="utf-8")
+
+    assert commit_workspace(dest, "dev", author=("zhangweixin", "zhangweixin@pkfare.com")) is True
+    assert _git(["log", "-1", "--pretty=%an"], dest) == "zhangweixin"
+    assert _git(["log", "-1", "--pretty=%ae"], dest) == "zhangweixin@pkfare.com"
+
+
+def test_commit_workspace_author_none_keeps_fallback(tmp_path, monkeypatch):
+    """D2：author=None → 回退现有兜底（DLC AI Agent <dlc-agent@local>，行为不变）。
+
+    隔离 HOME：避免本机全局 git 身份（user.name/user.email）泄漏进提交——兜底逻辑
+    只在**无任何身份**时写本地配置，与既有行为一致。
+    """
+    monkeypatch.setenv("HOME", str(tmp_path / "home"))
+    monkeypatch.delenv("XDG_CONFIG_HOME", raising=False)
+    remote = _make_remote_repo(tmp_path)
+    dest = tmp_path / "ws-author3"
+    clone_workspace(str(remote), None, dest)
+    (dest / "out.py").write_text("print(1)\n", encoding="utf-8")
+
+    assert commit_workspace(dest, "dev") is True
+    assert _git(["log", "-1", "--pretty=%an"], dest) == "DLC AI Agent"
+    assert _git(["log", "-1", "--pretty=%ae"], dest) == "dlc-agent@local"
+
+
+def test_resolve_commit_author_from_env(monkeypatch):
+    """D2：DLC_COMMIT_AUTHOR_NAME → (name, name@pkfare.com)。"""
+    monkeypatch.setenv("DLC_COMMIT_AUTHOR_NAME", "zhangweixin")
+    assert resolve_commit_author(_context()) == ("zhangweixin", "zhangweixin@pkfare.com")
+
+
+def test_resolve_commit_author_from_context(monkeypatch):
+    """D2：context.author（若 schema 有）优先 → (name, name@pkfare.com)。"""
+    monkeypatch.setenv("DLC_COMMIT_AUTHOR_NAME", "env-author")
+    ctx = SimpleNamespace(author="li-guohong", projectId="proj-x", documents=[])
+    assert resolve_commit_author(ctx) == ("li-guohong", "li-guohong@pkfare.com")
+
+
+def test_resolve_commit_author_none(monkeypatch):
+    """D2：均未配置 → None（commit_workspace 回退兜底）。"""
+    monkeypatch.delenv("DLC_COMMIT_AUTHOR_NAME", raising=False)
+    assert resolve_commit_author(_context()) is None
+
+
+# ----------------------------------------------------------------------
 # OpenHandsExecutor.execute 全链路（clone 前置 / commit 收尾 / readOnly / 失败折叠）
 # ----------------------------------------------------------------------
 
@@ -308,3 +528,81 @@ def test_execute_clone_failure_folds_to_failed(tmp_path, monkeypatch):
 
     assert result.status == Status1.FAILED
     assert "git clone" in (result.failure.reason or "")
+
+
+def test_execute_ssh_auth_configured_does_not_break_clone(tmp_path, monkeypatch):
+    """D1 接线：配置 DLC_SSH_KEY_DIR/DLC_TEAM_ID 后本地路径 clone 仍成功（env 注入不破坏非 SSH clone）。"""
+    remote = _make_remote_repo(tmp_path)
+    monkeypatch.setenv("DLC_GIT_REPO", str(remote))
+    monkeypatch.setenv("DLC_GIT_BRANCH", "feature/ai-dev")
+    key_dir = tmp_path / "keys"
+    (key_dir / "team-a").mkdir(parents=True)
+    (key_dir / "team-a" / "id_rsa").write_text("fake-key", encoding="utf-8")
+    monkeypatch.setenv("DLC_SSH_KEY_DIR", str(key_dir))
+    monkeypatch.setenv("DLC_TEAM_ID", "team-a")
+
+    ws = tmp_path / "work" / CONVERSATION_ID
+    exe = _executor(_happy_client(), tmp_path)
+    result = exe.execute(_context("dev"), _config(), CONVERSATION_ID)
+
+    assert result.status == Status1.SUCCESS
+    assert (ws / ".git").exists(), "写代码前应已 clone 仓库"
+
+
+def test_execute_clone_missing_ssh_key_folds_to_failed(tmp_path, monkeypatch):
+    """D1：key 配置了但文件不存在 → clone 前抛 GitError → 契约 FAILED（诚实失败）。"""
+    monkeypatch.setenv("DLC_GIT_REPO", str(tmp_path / "unused-repo"))
+    monkeypatch.setenv("DLC_GIT_BRANCH", "feature/ai-dev")
+    monkeypatch.setenv("DLC_SSH_KEY_DIR", str(tmp_path / "keys"))
+    monkeypatch.setenv("DLC_TEAM_ID", "team-a")
+
+    exe = _executor(_happy_client(), tmp_path)
+    result = exe.execute(_context("dev"), _config(), CONVERSATION_ID)
+
+    assert result.status == Status1.FAILED
+    assert "SSH key" in (result.failure.reason or "")
+
+
+def test_execute_commit_uses_author_from_env(tmp_path, monkeypatch):
+    """D2 全链路：DLC_COMMIT_AUTHOR_NAME → 本次 git commit 作者 = 负责人（username@pkfare.com）。"""
+    remote = _make_remote_repo(tmp_path)
+    monkeypatch.setenv("DLC_GIT_REPO", str(remote))
+    monkeypatch.setenv("DLC_GIT_BRANCH", "feature/ai-dev")
+    monkeypatch.setenv("DLC_COMMIT_AUTHOR_NAME", "zhangweixin")
+
+    ws = tmp_path / "work" / CONVERSATION_ID
+
+    def _agent_writes_artifact():
+        (ws / "ai_output.py").write_text("print('ai')\n", encoding="utf-8")
+
+    exe = _executor(_happy_client(on_status_get=_agent_writes_artifact), tmp_path)
+    result = exe.execute(_context("dev"), _config(), CONVERSATION_ID)
+
+    assert result.status == Status1.SUCCESS
+    assert _git(["log", "-1", "--pretty=%an"], ws) == "zhangweixin"
+    assert _git(["log", "-1", "--pretty=%ae"], ws) == "zhangweixin@pkfare.com"
+
+
+def test_execute_commit_author_fallback_default(tmp_path, monkeypatch):
+    """D2 全链路：未配置作者 → 回退现有兜底（DLC AI Agent <dlc-agent@local>，行为不变）。
+
+    隔离 HOME：避免本机全局 git 身份泄漏进提交（兜底只在无任何身份时写本地配置）。
+    """
+    monkeypatch.setenv("HOME", str(tmp_path / "home"))
+    monkeypatch.delenv("XDG_CONFIG_HOME", raising=False)
+    remote = _make_remote_repo(tmp_path)
+    monkeypatch.setenv("DLC_GIT_REPO", str(remote))
+    monkeypatch.setenv("DLC_GIT_BRANCH", "feature/ai-dev")
+    monkeypatch.delenv("DLC_COMMIT_AUTHOR_NAME", raising=False)
+
+    ws = tmp_path / "work" / CONVERSATION_ID
+
+    def _agent_writes_artifact():
+        (ws / "ai_output.py").write_text("print('ai')\n", encoding="utf-8")
+
+    exe = _executor(_happy_client(on_status_get=_agent_writes_artifact), tmp_path)
+    result = exe.execute(_context("dev"), _config(), CONVERSATION_ID)
+
+    assert result.status == Status1.SUCCESS
+    assert _git(["log", "-1", "--pretty=%an"], ws) == "DLC AI Agent"
+    assert _git(["log", "-1", "--pretty=%ae"], ws) == "dlc-agent@local"

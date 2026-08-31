@@ -156,6 +156,71 @@ describe('小循环自动回流（#2：autoRework=true）', () => {
     expect(rollbacks[1]?.reason).toContain('maxRollbacks=1');
     expect(rollbacks[1]?.reason).toContain('挂起人工');
   });
+
+  it('E1 CR 打回单独计数：超 maxCrRejects（独立于 maxRollbacks）→ 不再自动回流，cr 挂起人工', async () => {
+    const audit = new InMemoryAuditRepository();
+    const h = createHarness({
+      resolveTemplate: async () => LOOP_TEMPLATE,
+      autoRework: true,
+      maxCrRejects: 1,
+      // 回退开发次数上限放宽到 5：证明是「CR 打回上限」先触发（与回退开发次数分开计数）
+      maxRollbacks: 5,
+      auditRepository: audit,
+    });
+    h.config.templates.set('dlc/loop@v1.0.0', LOOP_TEMPLATE);
+    h.tool.results.set('prepare', successResult('prepare'));
+    h.tool.results.set('dev', successResult('dev'));
+    // CR 评审持续不过（verdict=reject 一直拦截）
+    h.tool.results.set('cr', blockedResult('cr', 'CR_REJECTED', 'CR verdict=reject'));
+    h.tool.results.set('test', successResult('test'));
+
+    await h.engine.start({ projectId: PROJECT });
+
+    const pipeline = h.engine.getPipeline(PROJECT);
+    expect(pipeline.stages['cr']?.status).toBe('blocked'); // 挂起人工（CR 打回超限，不再自动回流）
+    expect(pipeline.stages['test']?.status).toBe('pending');
+    // 只自动回流 1 次（maxCrRejects=1），第 2 次 CR 打回被限制：dev/cr 各执行 2 次
+    expect(h.tool.calls.filter((c) => c.ctx.stageId === 'dev').length).toBe(2);
+    expect(h.tool.calls.filter((c) => c.ctx.stageId === 'cr').length).toBe(2);
+    // 审计链：1 次成功回流 + 1 次超 maxCrRejects 挂起（reason 标注 CR 打回上限，与 maxRollbacks 分开）
+    const rollbacks = (await audit.list({ projectId: PROJECT })).filter(
+      (r) => r.action === 'rollback',
+    );
+    expect(rollbacks).toHaveLength(2);
+    expect(rollbacks[1]?.reason).toContain('maxCrRejects=1');
+    expect(rollbacks[1]?.reason).toContain('挂起人工不再自动回流');
+    expect(rollbacks[1]?.reason).not.toContain('maxRollbacks');
+  });
+
+  it('E2 resolveReworkLimits：CR 打回上限按阶段（模板）解析，覆盖全局默认', async () => {
+    const audit = new InMemoryAuditRepository();
+    const h = createHarness({
+      resolveTemplate: async () => LOOP_TEMPLATE,
+      autoRework: true,
+      // 全局 maxCrRejects 放宽到 10，模板侧 cr 解析为 1 → 证明按模板覆盖全局默认
+      maxCrRejects: 10,
+      resolveReworkLimits: (stageId) =>
+        stageId === 'cr' ? { maxCrRejects: 1 } : undefined,
+      auditRepository: audit,
+    });
+    h.config.templates.set('dlc/loop@v1.0.0', LOOP_TEMPLATE);
+    h.tool.results.set('prepare', successResult('prepare'));
+    h.tool.results.set('dev', successResult('dev'));
+    h.tool.results.set('cr', blockedResult('cr', 'CR_REJECTED', 'CR verdict=reject'));
+    h.tool.results.set('test', successResult('test'));
+
+    await h.engine.start({ projectId: PROJECT });
+
+    const pipeline = h.engine.getPipeline(PROJECT);
+    expect(pipeline.stages['cr']?.status).toBe('blocked'); // 模板解析 maxCrRejects=1 → 第 2 次打回即挂起
+    expect(h.tool.calls.filter((c) => c.ctx.stageId === 'dev').length).toBe(2);
+    expect(h.tool.calls.filter((c) => c.ctx.stageId === 'cr').length).toBe(2);
+    const rollbacks = (await audit.list({ projectId: PROJECT })).filter(
+      (r) => r.action === 'rollback',
+    );
+    expect(rollbacks).toHaveLength(2);
+    expect(rollbacks[1]?.reason).toContain('maxCrRejects=1');
+  });
 });
 
 describe('小循环自动回流（#2：autoRework=false 缺省，向后兼容）', () => {

@@ -99,6 +99,141 @@ describe('M-HOOK-01 runStage 接 prevHooks/postHooks', () => {
   });
 });
 
+/**
+ * B2 前置校验：transitionStage 流转 manual 阶段前先跑 prev hook 自检（查上游文档），
+ * 不通过 → blocked **不流转**（HOOK_PRE_BLOCKED）；通过才继续 post hook 后置校验 → done。
+ * 语义：「进入阶段一次性前置校验 + 每次流转后置校验」。
+ */
+describe('B2 transitionStage 前置校验（prev hooks 查上游文档）', () => {
+  const TPL: FlowTemplate = {
+    id: 'dlc/hooks-b2',
+    version: 'v1.0.0',
+    name: '前置校验测试',
+    scope: 'team',
+    status: 'active',
+    nodes: [
+      { stageId: 'prepare', libraryRef: 'prepare', dependsOn: [], optional: false, mode: 'manual' },
+      {
+        stageId: 'req',
+        libraryRef: 'req',
+        dependsOn: [{ nodeId: 'prepare', waitFor: 'all' }],
+        optional: false,
+        mode: 'manual',
+        config: { prevHooks: ['pre:upstream-docs'], postHooks: ['post:req-doc'] },
+      },
+    ],
+  };
+
+  it('prev hook 不 ok（上游文档缺失）→ blocked（HOOK_PRE_BLOCKED）不流转', async () => {
+    const h = createHarness({ resolveTemplate: async () => TPL, gateManualStages: true });
+    h.config.templates.set('dlc/hooks-b2@v1.0.0', TPL);
+    // 上游 prepare 无文档 → prev hook 自检不通过
+    h.hooks.results.set('pre:req', { ok: false, violations: ['pre:upstream-docs: 上游文档缺失'] });
+
+    await h.engine.start({ projectId: PROJECT });
+    await h.engine.transitionStage({
+      requestId: 'b'.repeat(32),
+      projectId: PROJECT,
+      stageId: 'prepare',
+    });
+    await h.engine.transitionStage({
+      requestId: 'c'.repeat(32),
+      projectId: PROJECT,
+      stageId: 'req',
+    });
+
+    const p = h.engine.getPipeline(PROJECT);
+    expect(p.stages['prepare']?.status).toBe('done');
+    expect(p.stages['req']?.status).toBe('blocked'); // 前置校验不过 → 不流转
+    expect(p.stages['req']?.failure?.code).toBe('HOOK_PRE_BLOCKED');
+    // 校验历史：前置校验 block 留痕（decidedBy=hook）
+    const block = await h.validationHistory.listByStage(PROJECT, 'req');
+    expect(block[0]?.outcome).toBe('block');
+    expect(block[0]?.decidedBy).toBe('hook');
+    expect(block[0]?.violations).toEqual(['pre:upstream-docs: 上游文档缺失']);
+  });
+
+  it('prev hook 放行 + post hook 放行 → 正常流转 done（prev 查上游文档正文）', async () => {
+    const h = createHarness({ resolveTemplate: async () => TPL, gateManualStages: true });
+    h.config.templates.set('dlc/hooks-b2@v1.0.0', TPL);
+    // 上游 prepare 有文档 → prev hook 自检通过（查上游文档正文）
+    h.docs.documents.set('prepare', [
+      { stageId: 'prepare', title: 'charter', content: '上游 charter 文档正文' },
+    ]);
+
+    await h.engine.start({ projectId: PROJECT });
+    await h.engine.transitionStage({
+      requestId: 'd'.repeat(32),
+      projectId: PROJECT,
+      stageId: 'prepare',
+    });
+    await h.engine.transitionStage({
+      requestId: 'e'.repeat(32),
+      projectId: PROJECT,
+      stageId: 'req',
+    });
+
+    const p = h.engine.getPipeline(PROJECT);
+    expect(p.stages['req']?.status).toBe('done');
+    // prev hook 的入参 artifacts = 上游文档正文（查上游文档语义）
+    const preCall = h.hooks.calls.find((c) => c.phase === 'pre' && c.stageId === 'req');
+    expect(preCall?.input.artifacts).toEqual(['上游 charter 文档正文']);
+    // 前置 + 后置校验均放行 → 单条 pass 留痕
+    const pass = await h.validationHistory.listByStage(PROJECT, 'req');
+    expect(pass[0]?.outcome).toBe('pass');
+  });
+
+  it('prev hook 放行 + post hook 不 ok → blocked（HOOK_POST_BLOCKED），后置校验每次流转执行', async () => {
+    const h = createHarness({ resolveTemplate: async () => TPL, gateManualStages: true });
+    h.config.templates.set('dlc/hooks-b2@v1.0.0', TPL);
+    h.hooks.results.set('post:req', { ok: false, violations: ['post:req-doc: 缺少验收标准'] });
+
+    await h.engine.start({ projectId: PROJECT });
+    await h.engine.transitionStage({
+      requestId: 'f'.repeat(32),
+      projectId: PROJECT,
+      stageId: 'prepare',
+    });
+    await h.engine.transitionStage({
+      requestId: 'g'.repeat(32),
+      projectId: PROJECT,
+      stageId: 'req',
+    });
+
+    const p = h.engine.getPipeline(PROJECT);
+    expect(p.stages['req']?.status).toBe('blocked'); // 前置校验过了，后置校验不过
+    expect(p.stages['req']?.failure?.code).toBe('HOOK_POST_BLOCKED');
+  });
+
+  it('config 无 prevHooks → 不调 pre runHooks（向后兼容，仅 post 自检）', async () => {
+    const bareTpl: FlowTemplate = {
+      ...TPL,
+      nodes: TPL.nodes.map((n) =>
+        n.stageId === 'req' ? { ...n, config: { postHooks: ['post:req-doc'] } } : n,
+      ),
+    };
+    const h = createHarness({ resolveTemplate: async () => bareTpl, gateManualStages: true });
+    h.config.templates.set('dlc/hooks-b2@v1.0.0', bareTpl);
+
+    await h.engine.start({ projectId: PROJECT });
+    await h.engine.transitionStage({
+      requestId: 'h'.repeat(32),
+      projectId: PROJECT,
+      stageId: 'prepare',
+    });
+    await h.engine.transitionStage({
+      requestId: 'i'.repeat(32),
+      projectId: PROJECT,
+      stageId: 'req',
+    });
+
+    const p = h.engine.getPipeline(PROJECT);
+    expect(p.stages['req']?.status).toBe('done');
+    expect(h.hooks.calls.some((c) => c.phase === 'pre' && c.stageId === 'req')).toBe(false);
+    expect(h.hooks.calls.some((c) => c.phase === 'post' && c.stageId === 'req')).toBe(true);
+  });
+});
+
 /** 供 NEEDS_REVIEW 用例复用的 SUCCESS 结果（避免 import mocks 的 successResult 造成循环依赖语义混淆）。 */
 function successResultForTest(stageId: string) {
   return {

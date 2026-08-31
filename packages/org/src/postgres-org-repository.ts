@@ -188,9 +188,15 @@ interface TeamRow {
   code: string;
   name: string;
   description: string | null;
+  parent_id: string | null;
+  template_ref_id: string | null;
+  template_ref_version: string | null;
   created_at: Date | null;
   updated_at: Date | null;
 }
+
+const TEAM_COLUMNS =
+  'id, code, name, description, parent_id, template_ref_id, template_ref_version, created_at, updated_at';
 
 function rowToTeam(row: TeamRow): Team {
   return {
@@ -198,6 +204,13 @@ function rowToTeam(row: TeamRow): Team {
     code: row.code,
     name: row.name,
     ...(row.description != null ? { description: row.description } : {}),
+    ...(row.parent_id != null && row.parent_id !== '' ? { parentId: row.parent_id } : {}),
+    ...(row.template_ref_id != null && row.template_ref_id !== ''
+      ? {
+          templateRefId: row.template_ref_id,
+          ...(row.template_ref_version != null ? { templateRefVersion: row.template_ref_version } : {}),
+        }
+      : {}),
     ...(iso(row.created_at) !== undefined ? { createdAt: iso(row.created_at) } : {}),
     ...(iso(row.updated_at) !== undefined ? { updatedAt: iso(row.updated_at) } : {}),
   };
@@ -208,20 +221,33 @@ class PostgresTeamRepository implements TeamRepository {
 
   async save(team: Team): Promise<void> {
     await this.pool.query(
-      `INSERT INTO team (id, code, name, description, created_at, updated_at)
-       VALUES ($1, $2, $3, $4, $5, $6)
+      `INSERT INTO team (id, code, name, description, parent_id, template_ref_id, template_ref_version, created_at, updated_at)
+       VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9)
        ON CONFLICT (id) DO UPDATE SET
-         code        = EXCLUDED.code,
-         name        = EXCLUDED.name,
-         description = EXCLUDED.description,
-         updated_at  = EXCLUDED.updated_at`,
-      [team.id, team.code, team.name, team.description ?? null, team.createdAt ?? null, team.updatedAt ?? null],
+         code                 = EXCLUDED.code,
+         name                 = EXCLUDED.name,
+         description          = EXCLUDED.description,
+         parent_id            = EXCLUDED.parent_id,
+         template_ref_id      = EXCLUDED.template_ref_id,
+         template_ref_version = EXCLUDED.template_ref_version,
+         updated_at           = EXCLUDED.updated_at`,
+      [
+        team.id,
+        team.code,
+        team.name,
+        team.description ?? null,
+        team.parentId ?? null,
+        team.templateRefId ?? null,
+        team.templateRefVersion ?? null,
+        team.createdAt ?? null,
+        team.updatedAt ?? null,
+      ],
     );
   }
 
   async get(id: string): Promise<Team | undefined> {
     const { rows } = await this.pool.query<TeamRow>(
-      `SELECT id, code, name, description, created_at, updated_at FROM team WHERE id = $1`,
+      `SELECT ${TEAM_COLUMNS} FROM team WHERE id = $1`,
       [id],
     );
     return rows[0] === undefined ? undefined : rowToTeam(rows[0]);
@@ -229,7 +255,7 @@ class PostgresTeamRepository implements TeamRepository {
 
   async getByCode(code: string): Promise<Team | undefined> {
     const { rows } = await this.pool.query<TeamRow>(
-      `SELECT id, code, name, description, created_at, updated_at FROM team WHERE code = $1`,
+      `SELECT ${TEAM_COLUMNS} FROM team WHERE code = $1`,
       [code],
     );
     return rows[0] === undefined ? undefined : rowToTeam(rows[0]);
@@ -237,7 +263,21 @@ class PostgresTeamRepository implements TeamRepository {
 
   async list(): Promise<Team[]> {
     const { rows } = await this.pool.query<TeamRow>(
-      `SELECT id, code, name, description, created_at, updated_at FROM team ORDER BY code`,
+      `SELECT ${TEAM_COLUMNS} FROM team ORDER BY code`,
+    );
+    return rows.map(rowToTeam);
+  }
+
+  async listByParent(parentId?: string): Promise<Team[]> {
+    if (parentId === undefined || parentId === '') {
+      const { rows } = await this.pool.query<TeamRow>(
+        `SELECT ${TEAM_COLUMNS} FROM team WHERE parent_id IS NULL OR parent_id = '' ORDER BY code`,
+      );
+      return rows.map(rowToTeam);
+    }
+    const { rows } = await this.pool.query<TeamRow>(
+      `SELECT ${TEAM_COLUMNS} FROM team WHERE parent_id = $1 ORDER BY code`,
+      [parentId],
     );
     return rows.map(rowToTeam);
   }

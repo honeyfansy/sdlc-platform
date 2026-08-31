@@ -5,10 +5,12 @@
 import dlcRequest from '@/utils/request';
 import type {
   HealthResult,
+  OkResult,
   PipelineJson,
   RunningResult,
   StageConfigsResult,
   StartWorkflowResult,
+  TransitionStageInput,
 } from './typings';
 
 /** GET /api/v1/health → { ok, service } */
@@ -48,5 +50,18 @@ export function startProject(projectId: string): Promise<StartWorkflowResult> {
   return dlcRequest<StartWorkflowResult>(
     `/api/v1/projects/${encodeURIComponent(projectId)}/start`,
     { method: 'POST' },
+  );
+}
+
+/**
+ * POST /api/v1/stages/:stageId/transition → { ok: true }
+ * 门控流转（阶段 2）：manual 阶段人上传文档后手动推进（pending → done → advance 下游）。
+ * 仅 pending + mode=manual 阶段可流转；requestId（32 位 hex）幂等（AT-5）；
+ * 非 pending / 非 manual → 409（StateGuardError）。
+ */
+export function transitionStage(input: TransitionStageInput): Promise<OkResult> {
+  return dlcRequest<OkResult>(
+    `/api/v1/stages/${encodeURIComponent(input.stageId)}/transition`,
+    { method: 'POST', data: input },
   );
 }

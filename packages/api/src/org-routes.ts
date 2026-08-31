@@ -3,16 +3,25 @@
  *
  * MVP 认证：本地登录兜底（按姓名登录/注册，返回用户），钉钉接入前用 X-User-Id header 作伪会话；
  * 用户表已预留钉钉字段（dingtalkUnionId/UserId），后续切钉钉登录只改认证路由、不动数据模型。
+ *
+ * 钉钉通讯录同步：POST /api/v1/auth/dingtalk/sync 已注册（见 dingtalk-sync.ts，
+ * app.ts 调用 registerDingtalkSyncRoutes）—— 配好 DINGTALK_APP_KEY / DINGTALK_APP_SECRET
+ * 环境变量后调用该端点即可把钉钉通讯录（部门→用户→成员）upsert 进 @dlc/org 仓储；
+ * 未配置时端点返回 503 + 明确提示。用户数据源优先级：钉钉同步（生产）> 种子用户
+ * （assemble 空库 bootstrap，见 compose.ts seedDefaultUsers）> 本地注册。
  */
 import type { FastifyInstance } from 'fastify';
-import type {
-  ApprovalLog,
-  OrgRepository,
-  Requirement,
-  RequirementTemplate,
-  StageAssignment,
-  Team,
-  User,
+import type { FlowTemplate } from '@dlc/contracts';
+import {
+  DEFAULT_TEMPLATE_REF,
+  resolveTeamTemplate,
+  type ApprovalLog,
+  type OrgRepository,
+  type Requirement,
+  type RequirementTemplate,
+  type StageAssignment,
+  type Team,
+  type User,
 } from '@dlc/org';
 import type { EngineRuntime } from './compose.js';
 import { hashPassword, verifyPassword } from './password.js';
@@ -79,14 +88,22 @@ interface CreateRequirementBody {
   stageAssignments: StageAssignmentInput[];
 }
 
+/** 流程模板（flow）仓储只读面（GET /flow-templates 数据源；完整 FlowTemplate CRUD 留 TODO，
+ * 见下：orc-config TemplateRepository 有 save/get/list 但无 delete/发布接口）。 */
+export interface FlowTemplateRepository {
+  list(id?: string): Promise<FlowTemplate[]>;
+}
+
 export interface OrgRoutesDeps {
   org: OrgRepository;
   flowEngine: EngineRuntime;
+  /** flow 模板仓储（orc-config TemplateRepository 的结构子集；只读列表用）。 */
+  flowTemplateRepository: FlowTemplateRepository;
 }
 
 /** 注册组织与需求管理路由（在 buildApp 内调用）。 */
 export function registerOrgRoutes(app: FastifyInstance, deps: OrgRoutesDeps): void {
-  const { org, flowEngine } = deps;
+  const { org, flowEngine, flowTemplateRepository } = deps;
 
   // =========================================================================
   // 认证（本地登录兜底 + 钉钉-ready）
@@ -142,23 +159,90 @@ export function registerOrgRoutes(app: FastifyInstance, deps: OrgRoutesDeps): vo
   });
 
   // =========================================================================
-  // 团队
+  // 团队（最多两级：一级团队 → 二级小团队；一级挂默认模板、二级可覆盖）
   // =========================================================================
 
   app.get('/api/v1/teams', async () => org.teams.list());
 
+  /** 团队树形端点：一级团队嵌套二级小团队（children 缺省空数组）。 */
+  app.get('/api/v1/teams/tree', async () => {
+    const teams = await org.teams.list();
+    const childrenByParent = new Map<string, Team[]>();
+    const roots: Team[] = [];
+    for (const t of teams) {
+      if (t.parentId !== undefined && t.parentId !== '') {
+        const arr = childrenByParent.get(t.parentId) ?? [];
+        arr.push(t);
+        childrenByParent.set(t.parentId, arr);
+      } else {
+        roots.push(t);
+      }
+    }
+    const withChildren = (t: Team): Team & { children: Team[] } => ({
+      ...t,
+      children: (childrenByParent.get(t.id) ?? []).map(withChildren),
+    });
+    return roots.map(withChildren);
+  });
+
   app.post('/api/v1/teams', async (request) => {
-    const body = (request.body ?? {}) as { code?: string; name?: string; description?: string };
+    const body = (request.body ?? {}) as {
+      code?: string;
+      name?: string;
+      description?: string;
+      /** 上级团队 id（空 = 一级团队；最多两级，二级团队不能再建子团队） */
+      parentId?: string;
+      /** 挂载模板（org 模板 code → flow id dlc/{code} + 版本；二级可覆盖一级） */
+      templateCode?: string;
+      /** 显式 flow 模板引用（优先于 templateCode；与 Requirement.templateRefId 同形） */
+      templateRefId?: string;
+      templateRefVersion?: string;
+    };
     const code = requireString(body.code, 'code');
     const name = requireString(body.name, 'name');
     if ((await org.teams.getByCode(code)) !== undefined) {
       throw new OrgConflictError(`团队 code 已存在: ${code}`);
     }
+
+    // 多层级（最多两级）：parentId 非空 → 校验父团队存在且为一级团队（无 parentId）
+    let parentId: string | undefined;
+    const rawParentId = body.parentId?.trim();
+    if (rawParentId !== undefined && rawParentId !== '') {
+      const parent = await org.teams.get(rawParentId);
+      if (parent === undefined) throw new OrgNotFoundError(`上级团队不存在: ${rawParentId}`);
+      if (parent.parentId !== undefined && parent.parentId !== '') {
+        throw Object.assign(new Error('最多两级：二级团队不能再建子团队'), { statusCode: 400 });
+      }
+      parentId = parent.id;
+    }
+
+    // 模板挂载：显式 templateRefId（flow id）优先，其次 templateCode（org 模板 code → dlc/{code}）
+    let templateRefId: string | undefined;
+    let templateRefVersion: string | undefined;
+    const rawTemplateRefId = body.templateRefId?.trim();
+    if (rawTemplateRefId !== undefined && rawTemplateRefId !== '') {
+      templateRefId = rawTemplateRefId;
+      templateRefVersion = body.templateRefVersion?.trim() || undefined;
+    } else {
+      const rawTemplateCode = body.templateCode?.trim();
+      if (rawTemplateCode !== undefined && rawTemplateCode !== '') {
+        const tpl = (await org.templates.list(true)).find((t) => t.code === rawTemplateCode);
+        if (tpl !== undefined) {
+          templateRefId = tpl.code.startsWith('dlc/') ? tpl.code : `dlc/${tpl.code}`;
+          templateRefVersion = tpl.version;
+        }
+      }
+    }
+
     const team: Team = {
       id: uuid(),
       code,
       name,
       ...(body.description?.trim() ? { description: body.description.trim() } : {}),
+      ...(parentId !== undefined ? { parentId } : {}),
+      ...(templateRefId !== undefined
+        ? { templateRefId, ...(templateRefVersion !== undefined ? { templateRefVersion } : {}) }
+        : {}),
       createdAt: now(),
       updatedAt: now(),
     };
@@ -250,6 +334,61 @@ export function registerOrgRoutes(app: FastifyInstance, deps: OrgRoutesDeps): vo
     return template;
   });
 
+  app.put<{ Params: { id: string } }>('/api/v1/templates/:id', async (request) => {
+    const existing = await org.templates.get(request.params.id);
+    if (existing === undefined) throw new OrgNotFoundError(`模板不存在: ${request.params.id}`);
+    const body = (request.body ?? {}) as {
+      code?: string;
+      name?: string;
+      version?: string;
+      enabled?: boolean;
+      stages?: { stageId: string; approvalRequired?: boolean; reviewRequired?: boolean }[];
+    };
+    // 全量字段覆盖（缺省保留原值）：name/version/code 更新 + stages 重定义 + enabled 可恢复软删除
+    const stages =
+      body.stages === undefined
+        ? existing.stages
+        : body.stages.map((s) => ({
+            stageId: requireString(s.stageId, 'stages[].stageId'),
+            approvalRequired: s.approvalRequired === true,
+            reviewRequired: s.reviewRequired === true,
+          }));
+    if (stages.length === 0) {
+      throw Object.assign(new Error('至少一个阶段'), { statusCode: 400 });
+    }
+    const template: RequirementTemplate = {
+      ...existing,
+      ...(body.code?.trim() ? { code: body.code.trim() } : {}),
+      ...(body.name?.trim() ? { name: body.name.trim() } : {}),
+      ...(body.version?.trim() ? { version: body.version.trim() } : {}),
+      stages,
+      ...(typeof body.enabled === 'boolean' ? { enabled: body.enabled } : {}),
+      updatedAt: now(),
+    };
+    await org.templates.save(template);
+    return template;
+  });
+
+  app.delete<{ Params: { id: string } }>('/api/v1/templates/:id', async (request) => {
+    const existing = await org.templates.get(request.params.id);
+    if (existing === undefined) throw new OrgNotFoundError(`模板不存在: ${request.params.id}`);
+    // MVP 软删除：TemplateRepository（@dlc/org）无 remove（契约冻结），置 enabled=false 后 save；
+    // list(true) 不再返回该模板（get 仍可读，PUT enabled:true 可恢复）。物理删除留集成阶段。
+    await org.templates.save({ ...existing, enabled: false, updatedAt: now() });
+    return { ok: true, id: request.params.id, disabled: true };
+  });
+
+  // =========================================================================
+  // flow 流程模板（只读列表；完整 FlowTemplate CRUD 留 TODO —— orc-config
+  // TemplateRepository 有 save/get/list 但无 delete/发布接口，见 compose 的
+  // templateRepository；发布/版本冻结等语义留集成阶段）
+  // =========================================================================
+
+  app.get<{ Querystring: { id?: string } }>('/api/v1/flow-templates', async (request) => {
+    const id = request.query.id;
+    return flowTemplateRepository.list(id);
+  });
+
   // =========================================================================
   // 需求
   // =========================================================================
@@ -270,16 +409,30 @@ export function registerOrgRoutes(app: FastifyInstance, deps: OrgRoutesDeps): vo
       throw new OrgConflictError(`项目 ID 已存在: ${projectId}`);
     }
 
-    // 选模板带出阶段：templateId 优先，回退 templateRefId/version 显式值，再回退内置默认。
+    // 选模板带出阶段：显式选择（表单选 org 模板 templateId / 显式 templateRefId）优先，
+    // 否则按团队挂载链「二级 > 一级 > 默认」解析（resolveTeamTemplate：团队自己挂的模板
+    // 优先，其次父团队（一级）挂的，再回退默认 dlc/default-flow）。
     // 缺口①：统一存 flow 的 FlowTemplate id —— org 模板 code ↔ flow id 映射（dlc/{code}，
     // 如 default-flow ↔ dlc/default-flow，见 @dlc/orc-flow DEFAULT_TEMPLATE），使 compose 的
-    // resolveTemplate 能按 templateRefId 在流程模板仓库查到对应 FlowTemplate；未选模板回退内置默认。
+    // resolveTemplate 能按 templateRefId 在流程模板仓库查到对应 FlowTemplate。
+    const team = await org.teams.get(teamId);
+    if (team === undefined) throw new OrgNotFoundError(`团队不存在: ${teamId}`);
+    const parent = team.parentId ? await org.teams.get(team.parentId) : undefined;
     const template = body.templateId ? await org.templates.get(body.templateId) : undefined;
     const flowRefId = (code: string): string => (code.startsWith('dlc/') ? code : `dlc/${code}`);
-    const templateRefId =
-      body.templateRefId?.trim() ??
-      (template !== undefined ? flowRefId(template.code) : 'dlc/default-flow');
-    const templateRefVersion = body.templateRefVersion?.trim() ?? template?.version ?? 'v1.0.0';
+    const rawRefId = body.templateRefId?.trim();
+    const explicitRef =
+      rawRefId !== undefined && rawRefId !== ''
+        ? {
+            templateRefId: rawRefId,
+            templateRefVersion:
+              body.templateRefVersion?.trim() || DEFAULT_TEMPLATE_REF.templateRefVersion,
+          }
+        : template !== undefined
+          ? { templateRefId: flowRefId(template.code), templateRefVersion: template.version }
+          : undefined;
+    const { templateRefId, templateRefVersion } =
+      explicitRef ?? resolveTeamTemplate(team, parent, DEFAULT_TEMPLATE_REF);
 
     const req: Requirement = {
       id,

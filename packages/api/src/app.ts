@@ -47,6 +47,7 @@ import {
   transitionStageBodySchema,
 } from './schemas.js';
 import type { OrgRepository } from '@dlc/org';
+import type { TemplateRepository } from '@dlc/orc-config';
 import type { PromptLibrary } from '@dlc/prompt-library';
 import type { KnowledgeLibrary } from '@dlc/knowledge-base';
 import type { RequirementLearningArchive } from '@dlc/quality-archive';
@@ -77,6 +78,8 @@ export interface AppDeps {
   validationHistory: ValidationHistory;
   /** 审计仓储（Postgres 时供日志查询；测试无 pool 时 undefined）。 */
   auditRepository?: AuditRepository;
+  /** flow 流程模板仓储（GET /api/v1/flow-templates 只读列表数据源，见 org-routes.ts）。 */
+  templateRepository: TemplateRepository;
 }
 
 export interface BuildAppOptions {
@@ -201,7 +204,11 @@ export function buildApp(deps: AppDeps, options: BuildAppOptions = {}): FastifyI
   // 组织与需求管理域（认证 / 团队 / 成员 / 需求 / 阶段分配 / 用户）
   // =========================================================================
 
-  registerOrgRoutes(app, { org: deps.org, flowEngine: deps.flowEngine });
+  registerOrgRoutes(app, {
+    org: deps.org,
+    flowEngine: deps.flowEngine,
+    flowTemplateRepository: deps.templateRepository,
+  });
   registerDingtalkRoutes(app, { org: deps.org });
   registerDingtalkSyncRoutes(app, { org: deps.org });
 

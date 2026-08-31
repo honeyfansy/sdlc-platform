@@ -43,11 +43,13 @@
   - `architecture-schema-valid` — **缺口⑩** ArchitectureSchema 结构化字段校验
     （projectId/repo/branch 非空、repo 形如 git URL；输入来自 `L2RuleInput.architectureSchema`，
     缺输入即违规只严不松）
-  - `test-result-report[:<coverageGateLine>[,flag-coverage]]` — **缺口⑪/⑫** 测试结果报告校验 +
-    全通过 pass gate：`validateTestResultReport` 结构化校验（total>=0、passed+failed<=total、
+  - `test-result-report[:<coverageGateLine>[,flag-coverage][,minPassRate=<N>]]` — **缺口⑪/⑫ + E3 放行阈值**
+    测试结果报告校验 + 全通过 pass gate：`validateTestResultReport` 结构化校验（total>=0、passed+failed<=total、
     coverage/passRate 0-100、cases status 合法）；failed>0 且未开阶段级放行 → 违规
     「测试未全通过，需全通过或开阶段级放行」（block，打回补测），`L2RuleInput.allowNonFullPass`
-    （产品在页面开「允许不 100% 通过也放行」）= true → 仅 `flag`（放行，标红）；coverage 低于门槛
+    （产品在页面开「允许不 100% 通过也放行」）= true → 放行附带最低通过率阈值 `minPassRate=<N>`
+    （默认 100 = 必须全通过，向后兼容）：通过率低于阈值 → 违规「测试通过率 X% 低于放行阈值 Y%」
+    （block，打回），达到阈值 → 仅 `flag`（放行，标红）；coverage 低于门槛
     （默认 80，首个数值参数可覆盖）→ 违规（默认 block，`flag-coverage` 尾参 = 仅 flag）；
     输入来自 `L2RuleInput.testReport`，缺输入即违规只严不松；结构非法一律 block，不被放行语义降级
 - **L2 覆盖率接入**：`GateChainImpl.run` 在 gate config 声明 `ac-mapping-coverage` 时，从注入的
@@ -78,7 +80,7 @@
 - `coverage-gate.test.ts`（11，**B1 新增**）：100% pass、低于门禁线 flag（report-only）、blockMode→block（V2）、恰好等于门禁线/单需求下限（边界 ≥）、单需求低于下限 flag（防平均稀释）、自定义 gateLine/floor、covTotal=0 空分母 pass、默认常量、summary 完整输出。
 - `l2-coverage.test.ts`（11，**B1 新增**）：runL2 `ac-mapping-coverage`（未达标 flag/达标 pass/缺输入违规/超限违规/参数 90,70/block 尾参/与 checksum-present 共存）+ GateChainImpl 端到端（未达标 flag·decidedBy=l2、达标 pass·l2、空 store block、未声明不解析 store）。
 - `l2-git-schema.test.ts`（**缺口⑨/⑩ 新增**）：`checkGitEngineeringCompleteness` 纯函数（repo/branch 缺失违规、完整通过、缺架构 schema 声明、schema 推导/显式输入优先）+ `validateArchitectureSchema` 纯函数（必填字段非空、repo 形如 git URL、非对象输入）+ runL2 接入（`git-engineering-completeness` 默认 block / `:report-only` flag / 缺输入违规、`architecture-schema-valid` 合法通过 / 字段违规 / 缺输入违规 / 多规则共存 / git 阻断优先于 report-only）。
-- `test-report.test.ts`（28，**缺口⑪/⑫ 新增**）：`checkTestPassGate` 纯函数（全通过放行、failed>0 无放行 block、failed>0 + 放行 flag、覆盖率不足默认 block / coverageBlock=false flag、门槛可配、布尔/选项对象双形态、非对象防御跳过）+ `validateTestResultReport` 纯函数（total/passed/failed 非负、passed+failed<=total、coverage/passRate 0-100、cases status 合法、非对象输入）+ runL2 接入（`test-result-report` 全通过 pass / failed>0 block / allowNonFullPass flag / 覆盖率不足 / `flag-coverage` / 门槛参数 / 结构非法 block / 缺输入违规 / 放行不豁免覆盖率阻断 / 多规则共存）。
+- `test-report.test.ts`（35，**缺口⑪/⑫ + E3 新增**）：`checkTestPassGate` 纯函数（全通过放行、failed>0 无放行 block、failed>0 + 放行 flag、放行附最低通过率阈值 minPassRate=80 时 85% 放行 / 70% block、缺省 100 必须全通过、边界 ≥、覆盖率不足默认 block / coverageBlock=false flag、门槛可配、布尔/选项对象双形态、非对象防御跳过）+ `validateTestResultReport` 纯函数（total/passed/failed 非负、passed+failed<=total、coverage/passRate 0-100、cases status 合法、非对象输入）+ runL2 接入（`test-result-report` 全通过 pass / failed>0 block / allowNonFullPass + minPassRate 阈值 flag / 通过率低于阈值 block / 覆盖率不足 / `flag-coverage` / 门槛参数 / 结构非法 block / 缺输入违规 / 放行不豁免覆盖率阻断 / 多规则共存）。
 
 验证命令（均绿）：`pnpm --dir packages/orc-gate test` / `lint` / `build`；根 `pnpm build` 全绿（10/10）。
 ⚠️ 根 `pnpm test` / `pnpm lint` 当前因 **packages/orc-flow 未提交的 SK-04 并行开发文件**

@@ -58,6 +58,13 @@ export interface StageDefinition {
   defaultOptional: boolean;
   /** 平台必做阶段（F-1005 阶段齐备：缺失 / optional=true / mode=skip 均校验失败） */
   mandatory: boolean;
+  /**
+   * 打回/回退上限（E2 MVP：按模板可配置，注入 orc-flow 的 resolveReworkLimits）。
+   * 缺省字段 = 引擎全局默认（FlowEngineOptions.maxRollbacks / maxCrRejects，均默认 3）。
+   * 注：StageConfigOverride 无此字段（契约冻结，零 schema 变更），模板级覆盖由组合根
+   * 在 createReworkLimitsResolver 的 overrides 参数提供；契约解冻后移入 StageConfigOverride。
+   */
+  reworkLimits?: { maxRollbacks?: number; maxCrRejects?: number };
 }
 
 /**
@@ -152,6 +159,8 @@ export const STAGE_LIBRARY: Readonly<Record<StageLibraryId, StageDefinition>> = 
     defaultMode: 'ai',
     defaultOptional: false,
     mandatory: true,
+    // E2：dev 是打回目标（rejectToStepKey），回退开发次数上限按模板可配置（引擎全局默认 3）。
+    reworkLimits: { maxRollbacks: 3 },
   },
   cr: {
     libraryRef: 'cr',
@@ -168,6 +177,8 @@ export const STAGE_LIBRARY: Readonly<Record<StageLibraryId, StageDefinition>> = 
     defaultMode: 'ai',
     defaultOptional: false,
     mandatory: false,
+    // E1/E2：CR 打回单独计数上限（maxCrRejects，独立于回退开发次数 maxRollbacks）按模板可配置。
+    reworkLimits: { maxCrRejects: 3 },
   },
   test: {
     libraryRef: 'test',
@@ -283,4 +294,41 @@ export function getDefaultGlobalTemplate(): FlowTemplate {
       },
     ],
   };
+}
+
+/**
+ * E2：单阶段打回/回退上限（注入 orc-flow FlowEngineOptions.resolveReworkLimits 的载荷）。
+ * 字段缺省 = 引擎全局默认（maxRollbacks / maxCrRejects，均默认 3）。
+ */
+export interface StageReworkLimits {
+  maxRollbacks?: number;
+  maxCrRejects?: number;
+}
+
+/**
+ * E2 MVP：构建 `resolveReworkLimits(stageId) => StageReworkLimits | undefined` 注入函数
+ * （接 orc-flow FlowEngineOptions.resolveReworkLimits）。
+ *
+ * 解析链（按模板节点 → 阶段）：
+ *  - 阶段库默认：`STAGE_LIBRARY[node.libraryRef].reworkLimits`（平台预置，如 dev=maxRollbacks、
+ *    cr=maxCrRejects），模板引用该库阶段即生效；
+ *  - 模板/项目级覆盖：`overrides[stageId]` 就近覆盖（契约冻结期 StageConfigOverride 无此字段，
+ *    由组合根按模板/项目元数据提供；契约解冻后移入模板声明）。
+ *  - 未配置任何上限的阶段 → 返回 undefined = 引擎走全局默认（向后兼容）。
+ *
+ * 用法（组合根）：`resolveReworkLimits: createReworkLimitsResolver(template, overrides)`。
+ */
+export function createReworkLimitsResolver(
+  template?: Pick<FlowTemplate, 'nodes'>,
+  overrides?: Record<string, StageReworkLimits>,
+): (stageId: string) => StageReworkLimits | undefined {
+  const limitsByStage = new Map<string, StageReworkLimits>();
+  for (const node of template?.nodes ?? []) {
+    const lib = STAGE_LIBRARY[node.libraryRef];
+    const base = lib?.reworkLimits;
+    const override = overrides?.[node.stageId];
+    if (base === undefined && override === undefined) continue;
+    limitsByStage.set(node.stageId, { ...base, ...override });
+  }
+  return (stageId) => limitsByStage.get(stageId);
 }
