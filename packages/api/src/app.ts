@@ -217,7 +217,7 @@ export function buildApp(deps: AppDeps, options: BuildAppOptions = {}): FastifyI
   // G-06 度量看板 v1（只读聚合：summary / bhs / gates / failure-modes）
   // =========================================================================
 
-  registerMetricsRoutes(app, { observability: deps.observability });
+  registerMetricsRoutes(app, { observability: deps.observability, org: deps.org });
 
   // =========================================================================
   // G-20 prompt 模板库（WBS 3.6/5.4：list / by-stage / get / save）

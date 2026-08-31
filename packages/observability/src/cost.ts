@@ -31,6 +31,33 @@ export function tokensByTrace(events: TraceEvent[]): Record<string, number> {
   return out;
 }
 
+/** 按 stageId 汇总 token 数（阶段→人归因的中间层） */
+export function tokensByStage(events: TraceEvent[]): Record<string, number> {
+  const out: Record<string, number> = {};
+  for (const event of events) {
+    const stageId = event.stageId ?? '(unknown)';
+    out[stageId] = (out[stageId] ?? 0) + (event.metrics?.tokens ?? 0);
+  }
+  return out;
+}
+
+/**
+ * 按「人」（阶段负责人）汇总 token 数：tokensByStage → stageOwnerMap（stageId → 负责人用户名）归到人；
+ * 未映射的阶段归 '(unassigned)'。这是 token 统计到人粒度的落点（阶段划分到人，token 按阶段负责人归因）。
+ */
+export function tokensByPerson(
+  events: TraceEvent[],
+  stageOwnerMap: Record<string, string>,
+): Record<string, number> {
+  const byStage = tokensByStage(events);
+  const out: Record<string, number> = {};
+  for (const [stageId, tokens] of Object.entries(byStage)) {
+    const owner = stageOwnerMap[stageId] ?? '(unassigned)';
+    out[owner] = (out[owner] ?? 0) + tokens;
+  }
+  return out;
+}
+
 export interface CostBreakdown {
   traceId: string;
   tokens: number;

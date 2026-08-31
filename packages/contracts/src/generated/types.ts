@@ -430,6 +430,10 @@ export interface TraceEvent {
   parentSpanId?: string;
   type: 'stage-start' | 'stage-end' | 'gate' | 'human-gate' | 'tool-call' | 'back-to-spec';
   stageId?: string;
+  /**
+   * 项目/需求 ID（token 按人归因：stageId→阶段负责人→人）
+   */
+  projectId?: string;
   status?: string;
   channel?: 'orchestration' | 'sidecar';
   metrics?: {

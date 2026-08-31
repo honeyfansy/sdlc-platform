@@ -21,11 +21,14 @@ import {
   aggregateFailureModes,
   aggregateGateCounts,
   buildMetricsSummary,
+  tokensByPerson,
   type MetricsDiagnostics,
 } from '@dlc/observability';
+import type { OrgRepository } from '@dlc/org';
 
 export interface MetricsRoutesDeps {
   observability: Observability;
+  org: OrgRepository;
 }
 
 /** ObservabilityImpl 在接缝之外暴露的只读度量视图（readEvents 为 G-06 新增只读成员）。 */
@@ -86,4 +89,31 @@ export function registerMetricsRoutes(app: FastifyInstance, deps: MetricsRoutesD
     const topN = Number.isFinite(parsed) && parsed > 0 ? Math.floor(parsed) : 10;
     return aggregateFailureModes(await readEvents(), topN);
   });
+
+  // token 统计到「人」（阶段负责人）粒度：events 按 projectId 过滤 → tokensByStage →
+  // org.stageAssignments 映射 stageId→owner → tokensByPerson。
+  app.get<{ Querystring: { projectId?: string } }>(
+    '/api/v1/metrics/token-cost-by-person',
+    async ({ query }) => {
+      const events = (await readEvents()).filter(
+        (e) => !query.projectId || e.projectId === query.projectId,
+      );
+      const stageOwnerMap: Record<string, string> = {};
+      if (query.projectId) {
+        try {
+          const assignments = await deps.org.stageAssignments.listByRequirement(query.projectId);
+          for (const a of assignments) {
+            const ownerId = a.ownerIds?.[0];
+            if (ownerId) {
+              const user = await deps.org.users.get(ownerId);
+              if (user?.username) stageOwnerMap[a.stageId] = user.username;
+            }
+          }
+        } catch {
+          // org 查询失败：旁路，未映射的阶段归 '(unassigned)'。
+        }
+      }
+      return tokensByPerson(events, stageOwnerMap);
+    },
+  );
 }

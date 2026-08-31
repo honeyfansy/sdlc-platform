@@ -1201,6 +1201,7 @@ export class FlowEngineImpl implements FlowEngine {
       spanId: `${runtime.workflowId}:${stageId ?? ''}:${this.now()}`,
       type,
       stageId,
+      projectId: runtime.projectId,
       status,
       channel: 'orchestration',
       timestamp: this.now(),

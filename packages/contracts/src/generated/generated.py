@@ -504,6 +504,9 @@ class TraceEvent(BaseModel):
     parentSpanId: str | None = None
     type: Type1
     stageId: str | None = None
+    projectId: str | None = Field(
+        None, description='项目/需求 ID（token 按人归因：stageId→阶段负责人→人）'
+    )
     status: str | None = None
     channel: Channel | None = None
     metrics: Metrics1 | None = None

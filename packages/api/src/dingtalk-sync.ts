@@ -51,15 +51,17 @@ function apiFailed(body: { errcode?: number }, res: { ok: boolean }): boolean {
 
 /** 拿企业 access_token（gettoken，钉钉旧版 oapi 开放 API）。 */
 async function fetchDingtalkToken(cfg: { appKey: string; appSecret: string }): Promise<string> {
-  const url =
-    `https://oapi.dingtalk.com/gettoken?appkey=${encodeURIComponent(cfg.appKey)}` +
-    `&appsecret=${encodeURIComponent(cfg.appSecret)}`;
-  const res = await fetch(url, { method: 'POST' });
-  const body = (await res.json()) as { errcode?: number; errmsg?: string; access_token?: string };
-  if (apiFailed(body, res) || !body.access_token) {
-    throw dingtalkError(`钉钉拿 access_token 失败: ${body.errmsg ?? res.status}`);
+  // 新版：企业内部应用 accessToken（clientId 应用，旧版 gettoken 已废弃返回 Illegal appKey）
+  const res = await fetch('https://api.dingtalk.com/v1.0/oauth2/accessToken', {
+    method: 'POST',
+    headers: { 'content-type': 'application/json' },
+    body: JSON.stringify({ appKey: cfg.appKey, appSecret: cfg.appSecret }),
+  });
+  const body = (await res.json()) as { accessToken?: string; code?: string; message?: string };
+  if (!res.ok || !body.accessToken) {
+    throw dingtalkError(`钉钉拿 access_token 失败: ${body.message ?? res.status}`);
   }
-  return body.access_token;
+  return body.accessToken;
 }
 
 interface DingtalkDept {
