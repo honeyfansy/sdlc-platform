@@ -16,7 +16,9 @@ MVP 只支持 env + documents 解析两种来源。
 - 沙箱只读（readOnly）兼容：readOnly 模式**不 clone、不 commit**（工作区只读，产物
   走沙箱目录），由调用方（openhands_executor）在读分支前过滤，本模块不感知 readOnly；
 - clone 失败抛 :class:`GitError`（阻断阶段：配置了 repo 却 clone 不了，工作区不可用）；
-  commit 失败**只记日志不抛**（旁路，不阻断产物收集，见 :func:`commit_workspace`）。
+  commit 失败**只记日志不抛**（旁路，不阻断产物收集，见 :func:`commit_workspace`）；
+- commit message 可定制（缺口⑮ doc 阶段归档提交传 ``docs(archive): 阶段文档归档``，
+  缺省 ``feat({stageId}): AI 产物``，见 :func:`commit_workspace`）。
 """
 
 from __future__ import annotations
@@ -171,8 +173,14 @@ def clone_workspace(repo: str, branch: str | None, dest: Path) -> None:
 # ----------------------------------------------------------------------
 
 
-def commit_workspace(workspace_dir: Path, stage_id: str) -> bool:
-    """AI 写完产物后：``git add -A && git commit -m "feat({stageId}): AI 产物"``。
+def commit_workspace(
+    workspace_dir: Path, stage_id: str, message: str | None = None
+) -> bool:
+    """AI 写完产物后：``git add -A && git commit``。
+
+    commit message 缺省 ``feat({stageId}): AI 产物``；缺口⑮ doc 阶段（整理归档，
+    非编写新文档）由调用方传 ``docs(archive): 阶段文档归档``，归档文件随 doc 阶段
+    提交（复用同一 add -A / commit 逻辑，只是 message 不同）。
 
     - 不是 git 仓库 → 记警告返回 False（未 clone 或 .git 被删）；
     - 本地 user 配置兜底（克隆不携带 user.name/email，只在本次工作区写本地配置）；
@@ -182,6 +190,7 @@ def commit_workspace(workspace_dir: Path, stage_id: str) -> bool:
     if not (workspace_dir / ".git").exists():
         logger.warning("跳过 git commit：%s 不是 git 仓库（未 clone）", workspace_dir)
         return False
+    msg = message or f"feat({stage_id}): AI 产物"
     try:
         # 本地 user 配置兜底（git clone 不携带 user.name/email；不写全局配置）
         for key, value in (
@@ -194,7 +203,7 @@ def commit_workspace(workspace_dir: Path, stage_id: str) -> bool:
 
         _run_git(["add", "-A"], cwd=workspace_dir)
         proc = _run_git(
-            ["commit", "-m", f"feat({stage_id}): AI 产物"],
+            ["commit", "-m", msg],
             cwd=workspace_dir,
             check=False,
         )

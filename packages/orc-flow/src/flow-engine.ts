@@ -14,6 +14,13 @@
  *  - AT-3 状态机唯一写者：所有 status 变更一律经 StageStateMachine。
  *  - AT-5 写命令幂等：requestId 去重（processedRequests）。
  *  - 真实 Temporal 不接（留给集成阶段）：用内存 workflow 注册表模拟 workflow/activity 语义。
+ *
+ * 缺口⑥（下游按需附带上游产物，产物类型粒度）：StageConfigOverride 无
+ * 「需要的上游产物类型」字段且契约冻结中（零 schema 变更），MVP 用注入的纯函数
+ * FlowEngineOptions.resolveStageInputFilter(stageId) => string[] | undefined 按
+ * 产物 type 白名单筛选 stageInputs（见 buildStageContext）；缺省 undefined =
+ * 全量附带（向后兼容）。模板级声明字段（StageConfigOverride 加 requiredUpstreamTypes）
+ * 留契约解冻后。
  */
 import type {
   ArtifactQualityEntry,
@@ -122,6 +129,15 @@ export interface FlowEngineOptions {
    * 生产组合根（compose.ts）显式设 true 走门控；测试 harness 默认 false。
    */
   gateManualStages?: boolean;
+  /**
+   * 可选：下游阶段「按需附带上游产物」的产物类型筛选器（缺口⑥ MVP）。
+   * 纯函数注入：给定 stageId，返回该阶段需要的上游产物 type 白名单；
+   * buildStageContext 收集 stageInputs 时只保留 `artifact.type ∈ 白名单` 的产物；
+   * 返回 undefined / 空数组 = 全量附带（默认行为，向后兼容）。
+   * 注：模板级声明字段（StageConfigOverride 加 requiredUpstreamTypes）留契约解冻后
+   * （见文件头注释）；MVP 阶段由组合根按模板/项目接线此纯函数。
+   */
+  resolveStageInputFilter?: (stageId: string) => string[] | undefined;
 }
 
 /** 运行中的 workflow 内存注册表（P1 模拟 Temporal workflow；集成阶段换真实执行体）。 */
@@ -162,6 +178,9 @@ export class FlowEngineImpl implements FlowEngine {
   private readonly stageDocumentSource: StageDocumentSource | undefined;
   private readonly gateManualStages: boolean;
   private readonly maxRollbacks: number;
+  private readonly resolveStageInputFilter:
+    | ((stageId: string) => string[] | undefined)
+    | undefined;
 
   constructor(options: FlowEngineOptions) {
     this.namespace = options.namespace ?? DEFAULT_NAMESPACE;
@@ -180,6 +199,7 @@ export class FlowEngineImpl implements FlowEngine {
     this.stageDocumentSource = options.stageDocumentSource;
     this.gateManualStages = options.gateManualStages ?? false;
     this.maxRollbacks = options.maxRollbacks ?? 3;
+    this.resolveStageInputFilter = options.resolveStageInputFilter;
   }
 
   // =========================================================================
@@ -798,7 +818,15 @@ export class FlowEngineImpl implements FlowEngine {
     return stored;
   }
 
-  /** 组装 StageContext（上游 done 阶段的产物作为 stageInputs）。 */
+  /**
+   * 组装 StageContext（上游 done 阶段的产物作为 stageInputs）。
+   *
+   * 缺口⑥（产物类型粒度）：下游阶段「按需附带上游产物」——MVP 用注入的
+   * resolveStageInputFilter 纯函数按产物 type 白名单筛选（模板里配死，非运行时勾选，
+   * 小循环自动跑无需人工干预）；undefined / 空数组 = 全量附带（向后兼容）。
+   * 模板级声明字段（StageConfigOverride 加 requiredUpstreamTypes）留契约解冻后
+   * （见文件头注释）。
+   */
   private async buildStageContext(runtime: WorkflowRuntime, stageId: string): Promise<StageContext> {
     const stageInputs: ArtifactRef[] = [];
     const upstreamStageIds: string[] = [];
@@ -807,6 +835,12 @@ export class FlowEngineImpl implements FlowEngine {
       const upstream = runtime.stages[dep.nodeId];
       if (upstream?.status === 'done') stageInputs.push(...upstream.artifacts);
     }
+    // 缺口⑥：注入的 stageInputFilter 返回非空白名单时，只收集 type ∈ 白名单 的上游产物。
+    const whitelist = this.resolveStageInputFilter?.(stageId);
+    const inputs =
+      whitelist !== undefined && whitelist.length > 0
+        ? stageInputs.filter((a) => whitelist.includes(a.type))
+        : stageInputs;
     // M-DOC-01：读上游阶段人上传的文档正文（文档驱动 SDLC），供 AI 读上游文档 / 校验查文档。
     const documents: NonNullable<StageContext['documents']> = [];
     if (this.stageDocumentSource !== undefined) {
@@ -826,7 +860,7 @@ export class FlowEngineImpl implements FlowEngine {
       // TODO(seams): 模板 stageId 为自由字符串，而 StageContext.stageId 收窄为阶段库
       // 联合类型（'prepare'|'req'|...）。P1 用 as 断言；集成阶段需裁决是否放宽 StageContext。
       stageId: stageId as StageContext['stageId'],
-      stageInputs,
+      stageInputs: inputs,
       ...(documents.length > 0 ? { documents } : {}),
       traceId: traceIdFor(runtime.workflowId, stageId),
     };

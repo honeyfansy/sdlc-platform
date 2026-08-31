@@ -71,6 +71,16 @@ export interface L2RuleInput {
    * 是否声明架构 schema（缺口⑨）；声明了该规则但输入缺失 → 违规（只严不松）
    */
   gitEngineering?: GitEngineeringCompletenessInput;
+  /**
+   * test-result-report 规则输入：测试结果报告（TestResultReport，缺口⑫）；
+   * 声明了该规则但输入缺失 → 违规（只严不松，无法验证即不通过）
+   */
+  testReport?: unknown;
+  /**
+   * 阶段级放行开关（产品在页面开启，缺口⑪）：true = 允许测试非 100% 通过也放行
+   * （failed>0 仅 flag 标红不阻断；false/缺省 = 必须全通过 failed=0 才放行）
+   */
+  allowNonFullPass?: boolean;
 }
 
 /** L3 评估器输入（评估器所见：产物引用 + 上下文 + 与 based_on 对齐的输入版本快照） */

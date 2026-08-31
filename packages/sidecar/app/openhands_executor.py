@@ -54,6 +54,15 @@ CI 构建融入（缺口⑯，见 ``app/ci_build.py``）：dev/test（及 cicd�
   摘要）；无 buildCommand → 跳过构建（不阻断）；
 - **CD 暂不做**（缺口⑯ 只融入 CI 构建，不涉及部署）。
 
+文档阶段 = 整理归档（缺口⑮）：**doc 阶段不是产出文档**，而是把前置阶段需归档的
+产物文档（准备/需求/架构设计/用例/验收报告）整理成归档清单（``archive/`` 目录 +
+``ARCHIVE.md`` 清单），作为 doc 阶段产物收集，随后随 doc 阶段 git commit
+（message ``docs(archive): 阶段文档归档``，复用 ``app/git_workspace.commit_workspace``）
+提交到仓库；**代码不归档**（代码已在 dev 阶段直接提交 git）。
+**知识库归档留 api 层桥接**：knowledge-base 是 TS 包，Python 不能直接调用，需经
+sidecar API 层转发（TODO 见 execute 的 commit 段注释），MVP 只落地本地归档目录 +
+git commit。
+
 AT-4：不自建锁、不持有跨请求共享状态；AT-6：业务状态 SUCCESS/FAILED 由路由映射 200。
 """
 
@@ -107,10 +116,15 @@ _STAGE_TASKS = {
     "dev": "代码实现：按需求与架构实现代码（附关键实现说明）。",
     "test": "测试执行：执行测试并产出测试结果报告（通过/失败/覆盖率）。",
     "cicd": "CI/CD：编写或诊断 CI/CD 流水线配置。",
-    "doc": "文档：编写阶段文档（技术规格/说明）。",
+    # 缺口⑮：文档阶段 = 整理归档（非编写新文档）——把前置阶段需归档的产物文档
+    # （准备/需求/架构设计/用例/验收报告）整理成归档清单；代码不归档（dev 已提交 git）。
+    "doc": "文档归档：把前置阶段需归档的产物文档（准备、需求、架构/设计、用例、验收报告）整理成归档清单（archive/ 目录 + ARCHIVE.md 清单）；代码不归档（代码已在 dev 阶段提交 git）。",
 }
 _FALLBACK_TASK = "阶段产物生成：按 SDLC 阶段语义在 workspace 中完成实际工作。"
 _CODE_STAGES = ("dev", "test", "cicd")
+
+# 缺口⑮：doc 阶段归档提交的 commit message（归档文件随 doc 阶段提交）。
+_ARCHIVE_COMMIT_MSG = "docs(archive): 阶段文档归档"
 
 # agent 工具（真实读写文件 + bash）。注意用 Agent Server 的**注册名**（小写 file_editor/terminal），
 # 不是类名（FileEditorTool/TerminalTool 会报 "ToolDefinition is not registered"）。
@@ -242,9 +256,18 @@ class OpenHandsExecutor(StageExecutor):
                         f"CI 构建失败：{exc}", started, code="CI_BUILD_FAILED"
                     )
         # 缺口⑧：AI 写完产物后 git commit（git add -A && git commit -m "feat({stageId}): AI 产物"）。
+        # 缺口⑮：doc 阶段是「整理归档」——归档文件（archive/ + ARCHIVE.md）作为 doc 阶段
+        # 产物已收集，此处随 doc 阶段 git commit 提交（message 用 docs(archive): 阶段文档归档，
+        # 复用 commit_workspace 的 add -A / commit 逻辑，仅 message 不同）。
         # 仅非 readOnly 且配置了 repo 时提交；失败只记日志不抛（旁路，不阻断产物收集）。
+        # TODO（知识库归档 api 桥接）：knowledge-base 是 TS 包，Python 不能直接调用；
+        # 知识库仓库（文档知识库）提交需经 sidecar API 层转发（api 层桥接），
+        # MVP 只落地本地归档目录 + git commit，知识库提交留待 api 层。
         if repo and not self.read_only:
-            commit_workspace(workspace_dir, context.stageId.value)
+            commit_message = (
+                _ARCHIVE_COMMIT_MSG if context.stageId.value == "doc" else None
+            )
+            commit_workspace(workspace_dir, context.stageId.value, message=commit_message)
         duration_ms = int((time.monotonic() - started) * 1000)
         return StageResult(
             status=Status1.SUCCESS,
@@ -366,6 +389,11 @@ class OpenHandsExecutor(StageExecutor):
             "在当前 workspace 目录中真实完成该阶段的实际工作：创建/编辑产物文件，"
             "用 TerminalTool 执行必要的命令验证，完成后不要删除产物。"
         )
+        # 缺口⑮：doc 阶段（整理归档，非编写新文档）注入「归档要求」：
+        # 把前置阶段需归档的产物文档（准备/需求/架构设计/用例/验收报告）整理成
+        # 归档清单（archive/ + ARCHIVE.md），不改动/删除上游文档；代码不归档。
+        if stage_value == "doc":
+            prompt += self._archive_requirement_block()
         # G-16 沙箱只读：注入「工作区只读，产物写入请走沙箱目录」约束。
         if sandbox_dir is not None:
             prompt += (
@@ -376,6 +404,26 @@ class OpenHandsExecutor(StageExecutor):
                 "不要在工作区中创建或改写文件。"
             )
         return prompt
+
+    def _archive_requirement_block(self) -> str:
+        """缺口⑮：doc 阶段注入「归档要求」（整理归档，非编写新文档）。
+
+        归档对象 = 前置阶段需归档的产物文档（准备/需求/架构设计/用例/验收报告）；
+        产出 = ``archive/`` 目录 + ``ARCHIVE.md`` 归档清单；不改动/删除上游文档原件；
+        代码不归档（代码已在 dev 阶段提交 git）；知识库提交留 api 层桥接。
+        """
+        return (
+            "\n\n【归档要求（缺口⑮）】\n"
+            "本阶段是「整理归档」而非编写新文档：把前置阶段需归档的产物文档"
+            "（准备、需求、架构/设计、用例、验收报告）统一整理成归档清单：\n"
+            "- 在 workspace 中创建归档目录 ``archive/``；\n"
+            "- 生成归档清单 ``archive/ARCHIVE.md``：逐条列出归档文档"
+            "（来源阶段/文件名/归档说明）；\n"
+            "- 归档只做整理与引用，**不得改动或删除上游文档原件**；\n"
+            "- **代码不归档**（代码已在 dev 阶段提交 git）；\n"
+            "- 知识库（knowledge-base）归档提交留 api 层桥接（TS 包，Python 不直接调），"
+            "本阶段只落地本地归档目录 + git commit。"
+        )
 
     def _ensure_workspace(
         self,

@@ -22,6 +22,15 @@
  *                                         其余违规一律 block；需 L2RuleInput.gitEngineering
  *     architecture-schema-valid          缺口⑩：ArchitectureSchema 结构化字段校验（projectId/repo/
  *                                         branch 必填、repo 形如 git URL）；需 L2RuleInput.architectureSchema
+ *     test-result-report[:<coverageGateLine>[,flag-coverage]]
+ *                                         缺口⑪/⑫：测试结果报告校验 + 全通过 pass gate——
+ *                                         validateTestResultReport 结构化校验（total>=0、passed+failed<=total、
+ *                                         coverage/passRate 0-100、cases status 合法）；
+ *                                         failed>0 且未开阶段级放行 → 违规「测试未全通过，需全通过或开阶段级放行」，
+ *                                         allowNonFullPass=true 时仅 flag（放行）；
+ *                                         coverage 低于门槛（默认 80，首个数值参数可覆盖）→ 违规（默认 block，
+ *                                         'flag-coverage' 尾参 = 仅 flag）；需 L2RuleInput.testReport +
+ *                                         L2RuleInput.allowNonFullPass
  *   未知规则 = 违规（门禁只严不松 F-1002，避免静默降严）
  *
  * 注意：L2 只出判定（passed/violations），不写 StageState、不做状态转移（AT-3）。
@@ -33,6 +42,7 @@ import { computeCoverage, MAX_ACS_PER_TEST_CASE } from './coverage.js';
 import { evaluateCoverageGate } from './coverage-gate.js';
 import type { CoverageGateResult } from './coverage-gate.js';
 import { checkGitEngineeringCompleteness, validateArchitectureSchema } from './git-schema.js';
+import { checkTestPassGate, validateTestResultReport } from './test-report.js';
 import type { L2Result, L2RuleInput } from './types.js';
 
 /** driftCheck 纯函数实际所需的最小输入（接缝 DriftCheckInput 的超集） */
@@ -106,6 +116,26 @@ function parseGitParams(param: string | undefined): { reportOnly: boolean } {
 }
 
 /**
+ * 解析 test-result-report 规则参数：'80,flag-coverage' → { coverageGateLine: 80, coverageFlag: true }。
+ * 语法：逗号分隔，首个数值 = 覆盖率门槛（默认 80，由 checkTestPassGate 兜底），
+ * 'flag-coverage' 标记 = 覆盖率不足仅 flag（标红放行，不阻断）；
+ * 未知 token 忽略（参数合法性与取值范围归配置层，此处不静默改判）。
+ */
+function parseTestReportParams(param: string | undefined): { coverageGateLine?: number; coverageFlag?: boolean } {
+  const out: { coverageGateLine?: number; coverageFlag?: boolean } = {};
+  if (!param) return out;
+  for (const token of param.split(',')) {
+    const t = token.trim();
+    if (t === 'flag-coverage') {
+      out.coverageFlag = true;
+    } else if (/^\d+(\.\d+)?$/.test(t)) {
+      out.coverageGateLine = Number(t);
+    }
+  }
+  return out;
+}
+
+/**
  * L2 确定性规则求值：纯函数，同一输入 → 同一 violations。
  * 无规则 → 通过（空违规）；规则为空字符串被 mergeGateConfigs 过滤，此处防御性跳过。
  */
@@ -120,6 +150,10 @@ export function runL2(input: L2RuleInput): L2Result {
   let gitReportOnly = false;
   /** git-engineering-completeness：repo/branch 缺失或缺输入等阻断违规 → 整体 block（优先于 report-only 语义） */
   let gitBlocking = false;
+  /** test-result-report：结构非法 / failed>0 未开放行 / 覆盖率不足（默认）等阻断违规 → 整体 block */
+  let testBlocking = false;
+  /** test-result-report：failed>0 但开阶段级放行 / 覆盖率不足但 'flag-coverage' → 标红不阻断（最多 flag） */
+  let testFlag = false;
 
   for (const rule of rules) {
     const [id, param] = splitRule(rule);
@@ -245,22 +279,53 @@ export function runL2(input: L2RuleInput): L2Result {
         }
         break;
       }
+      case 'test-result-report': {
+        // 缺口⑪/⑫：测试结果报告结构化校验 + 全通过 pass gate（阶段级放行开关）。
+        // 需要 L2RuleInput.testReport（TestResultReport）+ allowNonFullPass（产品在页面开的
+        // 「允许不 100% 通过也放行」）；声明了规则但缺报告输入 → 违规（只严不松，无法验证即不通过）。
+        if (input.testReport === undefined) {
+          violations.push(
+            `规则 '${rule}': 缺少测试结果报告输入（TestResultReport）—— 无法验证，只严不松`,
+          );
+          testBlocking = true;
+          break;
+        }
+        // 缺口⑫：结构化校验（total/passed/failed/coverage/passRate/cases status），
+        // 结构非法 → 阻断（只严不松，报告内容不可信即不通过）
+        for (const v of validateTestResultReport(input.testReport)) {
+          violations.push(`测试结果报告${v.path}: ${v.message}`);
+          testBlocking = true;
+        }
+        // 缺口⑪：全通过 pass gate + 覆盖率门槛（允许非全通过 → 仅 flag 放行）
+        const p = parseTestReportParams(param);
+        const gate = checkTestPassGate(input.testReport, {
+          allowNonFullPass: input.allowNonFullPass,
+          coverageGateLine: p.coverageGateLine,
+          coverageBlock: !p.coverageFlag,
+        });
+        for (const v of gate.violations) {
+          violations.push(v.message);
+          if (v.severity === 'block') testBlocking = true;
+          else testFlag = true;
+        }
+        break;
+      }
       default:
         violations.push(`未知 L2 规则 '${rule}'（门禁只严不松，拒绝静默降严）`);
     }
   }
 
   // decision 仅当存在非阻断语义时输出（覆盖率未达标 / 缺覆盖率输入 / git 缺 schema 声明
-  // report-only），由 GateChainImpl 用于 L2 非通过时的决策；普通规则违规 + git repo/branch
-  // 缺失一律 block（只严不松）。git 阻断违规优先级最高：一旦存在整体 block，不允许被
-  // report-only 语义降级为 flag。
+  // report-only / 测试报告 flag 级放行），由 GateChainImpl 用于 L2 非通过时的决策；普通规则违规 +
+  // git repo/branch 缺失 + 测试报告结构非法/未全通过一律 block（只严不松）。阻断违规优先级最高：
+  // 一旦存在整体 block（git 或 test），不允许被任何 report-only / 放行语义降级为 flag。
   const coverageDecision =
-    gitBlocking
+    gitBlocking || testBlocking
       ? undefined
       : coverageGate && coverageGate.decision !== 'pass'
         ? coverageGate.decision
-        : coverageMissing || gitReportOnly
-          ? 'flag' // 缺覆盖率输入 / git 缺 schema 声明（report-only）= 标红不阻断
+        : coverageMissing || gitReportOnly || testFlag
+          ? 'flag' // 缺覆盖率输入 / git 缺 schema 声明（report-only）/ 测试放行 flag = 标红不阻断
           : undefined;
 
   return {

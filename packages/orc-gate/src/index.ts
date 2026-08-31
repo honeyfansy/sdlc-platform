@@ -50,6 +50,16 @@ export type {
   GitEngineeringViolationCode,
 } from './git-schema.js';
 
+// 缺口⑪/⑫：测试结果全通过 pass gate（阶段级放行开关）+ TestResultReport 结构化校验
+// （L2 规则 test-result-report）纯函数
+export { checkTestPassGate, validateTestResultReport, DEFAULT_COVERAGE_GATE_LINE } from './test-report.js';
+export type {
+  TestPassGateOptions,
+  TestPassGateResult,
+  TestPassGateViolation,
+  TestReportViolation,
+} from './test-report.js';
+
 // L3 评估器抽象 + 确定性 Mock + 证据链
 export { MockEvaluator, writeL3Evidence, MOCK_MODEL, MOCK_PROMPT_VERSION } from './l3.js';
 export type { L3Evaluator } from './types.js';

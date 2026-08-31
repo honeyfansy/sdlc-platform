@@ -348,6 +348,8 @@ export function createHarness(opts?: {
   hookRuntime?: HookRuntime;
   /** 门控调度开关（阶段 2）：true 时 manual 阶段不自动 advance，等 transitionStage。 */
   gateManualStages?: boolean;
+  /** 可选：缺口⑥ 注入的产物类型筛选器（下游按需附带上游产物，按 type 白名单）。 */
+  resolveStageInputFilter?: (stageId: string) => string[] | undefined;
 }): Harness {
   const gate = new MemoryGateChain();
   const hitl = new MemoryHITL();
@@ -369,6 +371,7 @@ export function createHarness(opts?: {
     auditRepository: opts?.auditRepository,
     hookRuntime: hooks,
     gateManualStages: opts?.gateManualStages,
+    resolveStageInputFilter: opts?.resolveStageInputFilter,
     gateChain: gate,
     hitlOrchestrator: hitl,
     artifactStore: store,
