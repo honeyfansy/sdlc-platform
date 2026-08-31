@@ -5,14 +5,18 @@
  * （Provider 注册完成）才启动。apply 里演示 contracts `prevHooks` / `postHooks`
  * 字段的运行时执行器如何工作（确定性、系统级、可阻断，不依赖 LLM）：
  *   1) list() —— 打印已注册 hook 的 id + phase（证明 hook 是声明式注册的，
- *      按 phase 分派，而不是写死在 agent prompt 里）；
+ *      按 phase 分派，而不是写死在 agent prompt 里）；预置 6 个：3 个基础
+ *      （lint/coverage/pre:upstream）+ 3 个门禁（gate:l1/l2/l3，缺口③）；
  *   2) runHooks('pre', ...) 空产物 —— pre hook 实际执行：`pre:upstream-artifacts`
  *      判定「上游产物缺失」违规，ok=false（可阻断阶段启动）；
- *   3) runHooks('post', ...) 脏输入 —— post 双违规：`coverage:floor-80` 命中
- *      62% < 80% + `lint:no-console` 命中 console.log，两条违规汇总，ok=false
- *      （覆盖 contracts postHooks 的「门禁/覆盖率，可阻断」语义）；
- *   4) runHooks 干净输入 —— 覆盖率 87% + 无 console 源码 → 零违规、ok=true
- *      （门禁通过路径）；pre 干净输入 → 上游产物就位 ok=true。
+ *   3) runHooks('post', ...) 脏输入 —— 多违规汇总：`coverage:floor-80` 命中
+ *      62% < 80% + `lint:no-console` 命中 console.log + 门禁 hook（gate:l1 缺
+ *      metaHeader 字段、gate:l2 缺 repo/branch/架构 schema 声明、gate:l3 标记
+ *      可追溯性风险），ok=false（覆盖 contracts postHooks 的「门禁/覆盖率，可阻断」语义）；
+ *   4) runHooks 干净输入 —— 带完整产物元信息头（type/stage/generated_at/
+ *      contractVersion + based_on + repo/branch）→ 覆盖率 87% + 无 console 源码
+ *      + 三层门禁全过 → 零违规、ok=true（门禁通过路径）；pre 干净输入 →
+ *      上游产物就位 ok=true。
  *
  * 真实落地时这些调用发生在 orc-flow 的 runStage：产物生成前跑 pre hooks、
  * 生成后跑 post hooks，任一不 ok 即 GATE_BLOCKED（见 definition/provider 文件头）。
@@ -40,22 +44,36 @@ export const hookRuntimeConsumer: Plugin.Object = {
       `[hook-runtime-consumer] runHooks('pre','dev',{artifacts:[]}) ok=${preBlock.ok} violations=${JSON.stringify(preBlock.violations)}  ← pre hook 执行：上游产物缺失，阻断阶段启动`,
     )
 
-    // 3) post 双违规（coverage + lint）：62% < 80 且源码含 console.log，汇总两条违规
+    // 3) post 多违规（coverage + lint + 门禁 hook）：62% < 80 且源码含 console.log，
+    //    且产物缺 metaHeader 字段（gate:l1）、缺 repo/branch/架构 schema 声明（gate:l2）、
+    //    缺 based_on 触发可追溯性风险标记（gate:l3）—— 汇总多条违规，ok=false
     const postBlock = await runtime.runHooks('post', 'dev', {
       artifacts: ['coverage: 62%'],
       source: 'console.log(1)',
     })
     console.log(
-      `[hook-runtime-consumer] runHooks('post','dev',{artifacts:['coverage: 62%'],source:'console.log(1)'}) ok=${postBlock.ok} violations=${JSON.stringify(postBlock.violations)}  ← post 双违规：coverage+lint，可阻断`,
+      `[hook-runtime-consumer] runHooks('post','dev',{artifacts:['coverage: 62%'],source:'console.log(1)'}) ok=${postBlock.ok} violations=${JSON.stringify(postBlock.violations)}  ← post 多违规：coverage+lint+gate:l1/l2/l3，可阻断`,
     )
 
-    // 4) 干净输入通过路径：覆盖率 87% ≥ 80 且源码无 console → 零违规 ok=true
+    // 4) 干净输入通过路径：产物带完整元信息头（type/stage/generated_at/contractVersion +
+    //    based_on + repo/branch）→ 覆盖率 87% ≥ 80、源码无 console、三层门禁全过 → 零违规 ok=true
     const clean = await runtime.runHooks('post', 'dev', {
-      artifacts: ['coverage: 87%'],
+      artifacts: [
+        [
+          'type: test-case',
+          'stage: dev',
+          'generated_at: 2026-08-29T10:00:00Z',
+          'contractVersion: 1.0.0',
+          'based_on: {"req":"REQ-001"}',
+          'coverage: 87%',
+          'repo: git@github.com:dlc/demo.git',
+          'branch: main',
+        ].join('\n'),
+      ],
       source: 'export const add = (a: number, b: number): number => a + b',
     })
     console.log(
-      `[hook-runtime-consumer] runHooks('post','dev',{artifacts:['coverage: 87%'],source:'clean'}) ok=${clean.ok} violations=${JSON.stringify(clean.violations)}  ← 干净通过`,
+      `[hook-runtime-consumer] runHooks('post','dev',{artifacts:[metaHeader 完整],source:'clean'}) ok=${clean.ok} violations=${JSON.stringify(clean.violations)}  ← 干净通过（含 gate:l1/l2/l3）`,
     )
 
     // 5) pre 通过路径：上游产物就位 → ok=true

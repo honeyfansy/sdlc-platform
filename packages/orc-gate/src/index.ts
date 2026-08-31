@@ -19,6 +19,11 @@ export type { GateChainDeps } from './gate-chain.js';
 export { runL1, L1_META_HEADER_SCHEMA, isContractVersionCompatible, requireReviewedGate } from './l1.js';
 export { driftCheck, runL2 } from './l2.js';
 
+// 缺口③ 门禁 hook 化：L1/L2/L3 封装成可组装校验 hook（pre/post 可挂，与 GateChain 并存：
+// GateChain=ArtifactRef 级全量校验，GateHook=string[] 级可组装校验）
+export { createGateHooks, gateHooks, GATE_L1_HOOK_ID, GATE_L2_HOOK_ID, GATE_L3_HOOK_ID } from './gate-hook.js';
+export type { GateHook, GateHookOptions } from './gate-hook.js';
+
 // B1 覆盖率门禁：AC 基线结构 + 用例计划完整度（AC 映射率）纯函数 + report-only 门禁判定
 export {
   computeCoverage,

@@ -1,9 +1,9 @@
 /**
  * DefaultHookRuntime — 「hook 执行」seam 三件套之二：Provider（实现类）。
  *
- * 内存 Map 注册表：加载即注册 `ctx.hooks`，构造时预置 3 个确定性 hook（2 个 post
- * 门禁 + 1 个 pre 前置检查）。hook 自报 phase，`runHooks(phase, stageId, input)`
- * 按 phase 统一调度执行并汇总 violations —— 系统级门禁，不塞进 agent。
+ * 内存 Map 注册表：加载即注册 `ctx.hooks`，构造时预置 6 个确定性 hook（3 个基础 + 3 个门禁
+ * gate:l1/l2/l3）。hook 自报 phase，`runHooks(phase, stageId, input)` 按 phase 统一调度执行并
+ * 汇总 violations —— 系统级门禁，不塞进 agent。
  *
  * Provider name = 'default-hooks'（经 `providerName()` 自报，与 seams/
  * {dev-profile,execution,ai-capability,gate-l3,stage-orchestration} 同约定）：作为
@@ -21,22 +21,36 @@
  *   - hook 实现可接 dev-profile 的 checkLint（确定性 lint）、eslint 适配器
  *     （typescript 已接真实 eslint）、覆盖率门禁（coverage:floor-80）等确定性门禁。
  *
- * ── 预置 3 个确定性 hook（同一输入 → 同一违规列表，不依赖 LLM）───────────────
+ * ── 预置 6 个确定性 hook（同一输入 → 同一违规列表，不依赖 LLM）───────────────
+ *   基础 3 个：
  *   lint:no-console        phase='post'  源码/产物含 console.log 即违规（确定性 lint）
  *   coverage:floor-80      phase='post'  从 artifacts 解析 `coverage: NN%`，<80 即违规；
  *                                        解析不到覆盖率数据也违规（L2「只严不松」）
  *   pre:upstream-artifacts phase='pre'   artifacts 为空即违规「上游产物缺失」（前置检查）
+ *   门禁 3 个（缺口③：L1/L2/L3 封装成可组装校验 hook，import @dlc/orc-gate ——
+ *   plugin-runtime 的 DEP_RULES（AT-1 依赖边界）已允许 import orc-gate）：
+ *   gate:l1  phase='post'  L1 metaHeader 校验（文本须含 type/stage/generated_at/contractVersion
+ *                         字样 + 契约版本兼容；JSON 产物复用 runL1 深校验），违规可阻断
+ *   gate:l2  phase='post'  L2 规则子集（默认 git-engineering-completeness：缺 repo/branch/
+ *                         架构 schema 声明即违规；可配 required-artifact-types），违规可阻断
+ *   gate:l3  phase='post'  L3 评估（l3-rules-v1 规则集，只标记不阻断：ok 恒 true，violations
+ *                         标记风险供人裁决；注意 runHooks 聚合会把其 violations 计入整体判定，
+ *                         纯标志场景应把 gate:l3 摘出阻断判定，见 gate-hook.ts 文件头边界说明）
  *
  * runHooks 按 phase 过滤注册表、按注册顺序逐个执行并汇总 violations；任一 hook 不
  * ok（产生 violations）→ 整体 ok=false，即「可阻断」语义。未注册该 phase 的 hook →
  * 空 violations、ok=true（阶段配置决定是否需要门禁）。
  */
 import { Context } from '@deepseek-ai/cordis'
+import { createGateHooks } from '@dlc/orc-gate'
 import type { HookRuntime as OrcHookRuntime } from '@dlc/contracts-internal'
 import { HookRuntime, type StageHook } from './definition.js'
 
-/** 预置 3 个确定性 hook（prev 前置 / post 后置门禁共用注册表，由运行时按 phase 调度）。 */
+/** 预置 6 个确定性 hook（prev 前置 / post 后置门禁共用注册表，由运行时按 phase 调度）。 */
 const presetHooks: StageHook[] = [
+  // 门禁 hook 化（缺口③）：L1/L2/L3 封装成可组装校验 hook（默认 phase='post'，可经
+  // createGateHooks options 指定 'pre' 作 prev hook）。结构等价于 StageHook（GateHook 本地声明）。
+  ...createGateHooks(),
   {
     // post 后置 lint 门禁：源码含 console.log 即违规（确定性，不依赖 LLM）。
     id: 'lint:no-console',
