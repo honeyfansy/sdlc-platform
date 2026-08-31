@@ -117,6 +117,10 @@ export default function Requirements() {
     [users],
   );
 
+  /** 姓名模糊搜索（大小写不敏感的子串匹配，支持中文名/英文名） */
+  const nameFilterOption = (input: string, option?: { label?: unknown }) =>
+    ((option?.label ?? '') as string).toLowerCase().includes(input.toLowerCase());
+
   const handleOpenCreate = () => {
     form.resetFields();
     form.setFieldValue('ownerId', currentUser?.id);
@@ -253,6 +257,9 @@ export default function Requirements() {
           mode="multiple"
           style={{ width: '100%' }}
           placeholder="选负责人"
+          showSearch
+          optionFilterProp="label"
+          filterOption={nameFilterOption}
           options={memberOptions}
           value={row.ownerIds}
           onChange={(v) =>
@@ -270,6 +277,9 @@ export default function Requirements() {
           style={{ width: '100%' }}
           placeholder="选审批人（可空）"
           allowClear
+          showSearch
+          optionFilterProp="label"
+          filterOption={nameFilterOption}
           options={memberOptions}
           value={row.approverIds}
           onChange={(v) =>
@@ -342,7 +352,14 @@ export default function Requirements() {
           </Form.Item>
           <Space size="large" style={{ display: 'flex' }} wrap>
             <Form.Item name="ownerId" label="需求负责人" rules={[{ required: true }]}>
-              <Select style={{ width: 200 }} options={memberOptions} placeholder="选负责人" />
+              <Select
+                style={{ width: 200 }}
+                options={memberOptions}
+                placeholder="选负责人"
+                showSearch
+                optionFilterProp="label"
+                filterOption={nameFilterOption}
+              />
             </Form.Item>
             <Form.Item name="priority" label="优先级">
               <Select
