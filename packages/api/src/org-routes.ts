@@ -270,10 +270,15 @@ export function registerOrgRoutes(app: FastifyInstance, deps: OrgRoutesDeps): vo
       throw new OrgConflictError(`项目 ID 已存在: ${projectId}`);
     }
 
-    // 选模板带出阶段：templateId 优先，回退 templateRefId/version 显式值，再回退内置默认
+    // 选模板带出阶段：templateId 优先，回退 templateRefId/version 显式值，再回退内置默认。
+    // 缺口①：统一存 flow 的 FlowTemplate id —— org 模板 code ↔ flow id 映射（dlc/{code}，
+    // 如 default-flow ↔ dlc/default-flow，见 @dlc/orc-flow DEFAULT_TEMPLATE），使 compose 的
+    // resolveTemplate 能按 templateRefId 在流程模板仓库查到对应 FlowTemplate；未选模板回退内置默认。
     const template = body.templateId ? await org.templates.get(body.templateId) : undefined;
+    const flowRefId = (code: string): string => (code.startsWith('dlc/') ? code : `dlc/${code}`);
     const templateRefId =
-      body.templateRefId?.trim() ?? template?.code ?? 'dlc/default-flow';
+      body.templateRefId?.trim() ??
+      (template !== undefined ? flowRefId(template.code) : 'dlc/default-flow');
     const templateRefVersion = body.templateRefVersion?.trim() ?? template?.version ?? 'v1.0.0';
 
     const req: Requirement = {
@@ -357,6 +362,17 @@ export function registerOrgRoutes(app: FastifyInstance, deps: OrgRoutesDeps): vo
   app.post<{ Params: { id: string } }>('/api/v1/requirements/:id/start', async (request) => {
     const req = await org.requirements.get(request.params.id);
     if (req === undefined) throw new OrgNotFoundError(`需求不存在: ${request.params.id}`);
+    // 缺口①兜底：start 前确保需求已有 templateRefId/templateRefVersion（历史数据 / 绕过路由
+    // 直接落库的需求可能缺失），缺失则补内置默认（dlc/default-flow@v1.0.0，assemble 已入仓），
+    // 保证 compose 的 resolveTemplate 按模板引用可解析。
+    const templateRefId = req.templateRefId?.trim() || 'dlc/default-flow';
+    const templateRefVersion = req.templateRefVersion?.trim() || 'v1.0.0';
+    if (templateRefId !== req.templateRefId || templateRefVersion !== req.templateRefVersion) {
+      req.templateRefId = templateRefId;
+      req.templateRefVersion = templateRefVersion;
+      req.updatedAt = now();
+      await org.requirements.save(req);
+    }
     const result = await flowEngine.start({ projectId: req.projectId });
     req.lifecycle = 'active';
     req.currentStage = req.currentStage ?? 'prepare';

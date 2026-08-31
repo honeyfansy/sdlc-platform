@@ -129,7 +129,7 @@ const RULE_CONFIG = {
       /\.(?:transit|transition)\s*\(/i,
     ],
     /** 从 contracts-internal 导入转移 API 的符号名（非属主包 import 即旁路） */
-    transitionSymbolPatterns: [/StateMachine/i, /\btransit\b/i, /Transition/i],
+    transitionSymbolPatterns: [/StateMachine/i, /\btransit\b/i, /Transition(?!Stage)/i],
   },
   // ---- AT-4：边车禁自建锁（锁载体=编排层 01 DB 租约，ADR-003 争议③）----
   at4: {

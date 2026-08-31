@@ -18,6 +18,20 @@ from pydantic import (
 )
 
 
+class ArchitectureSchema(BaseModel):
+    model_config = ConfigDict(
+        extra='forbid',
+    )
+    projectId: str
+    repo: str = Field(..., description='git 仓库地址（AI 写代码前 clone）')
+    branch: str = Field(..., description='分支名（架构/设计文档里定义）')
+    services: list[str] | None = Field(None, description='测试所需运行服务/依赖关系')
+    buildCommand: str | None = Field(
+        None, description='CI 构建命令（CI 融入开发/测试阶段）'
+    )
+    testCommand: str | None = Field(None, description='测试命令')
+
+
 class Type(Enum):
     REQ_DOC = 'req-doc'
     ARCH_DOC = 'arch-doc'
@@ -25,6 +39,36 @@ class Type(Enum):
     TEST_CASE = 'test-case'
     TEST_STRATEGY = 'test-strategy'
     DOC = 'doc'
+
+
+class Verdict(Enum):
+    PASS = 'pass'
+    REJECT = 'reject'
+
+
+class Severity(Enum):
+    BLOCKER = 'blocker'
+    MAJOR = 'major'
+    MINOR = 'minor'
+    NIT = 'nit'
+
+
+class Comment(BaseModel):
+    model_config = ConfigDict(
+        extra='forbid',
+    )
+    id: str
+    severity: Severity
+    location: str | None = Field(None, description='问题位置（文件/行号）')
+    message: str
+
+
+class CodeReviewResult(BaseModel):
+    model_config = ConfigDict(
+        extra='forbid',
+    )
+    verdict: Verdict = Field(..., description='pass=放行 / reject=打回开发')
+    comments: list[Comment]
 
 
 class Action(Enum):
@@ -284,6 +328,37 @@ class StageId(Enum):
     CICD = 'cicd'
 
 
+class Document(BaseModel):
+    model_config = ConfigDict(
+        extra='forbid',
+    )
+    stageId: str
+    title: str
+    content: str
+
+
+class ContentType(Enum):
+    PASTE = 'paste'
+    FILE = 'file'
+
+
+class StageDocument(BaseModel):
+    model_config = ConfigDict(
+        extra='forbid',
+    )
+    id: str
+    requirementId: str
+    stageId: str
+    title: str
+    content: str
+    contentType: ContentType = Field(
+        ..., description='paste=粘贴文本框 / file=上传文件（二选一）'
+    )
+    uploadedBy: str
+    uploadedAt: str
+    version: constr(pattern=r'^v[0-9]+$') | None = None
+
+
 class Mode1(Enum):
     AI = 'ai'
     MANUAL = 'manual'
@@ -346,6 +421,35 @@ class TemplateRef(BaseModel):
     )
     id: str
     version: constr(pattern=r'^v[0-9]+\.[0-9]+\.[0-9]+$')
+
+
+class Status3(Enum):
+    PASSED = 'passed'
+    FAILED = 'failed'
+    SKIPPED = 'skipped'
+
+
+class Case(BaseModel):
+    model_config = ConfigDict(
+        extra='forbid',
+    )
+    name: str
+    status: Status3
+    message: str | None = None
+
+
+class TestResultReport(BaseModel):
+    model_config = ConfigDict(
+        extra='forbid',
+    )
+    total: conint(ge=0)
+    passed: conint(ge=0)
+    failed: conint(ge=0)
+    coverage: confloat(ge=0.0, le=100.0)
+    passRate: confloat(ge=0.0, le=100.0) = Field(
+        ..., description='成功率（%）；100% 才算通过，除非阶段级放行开关'
+    )
+    cases: list[Case]
 
 
 class Type1(Enum):
@@ -444,6 +548,10 @@ class StageContext(BaseModel):
     stageId: StageId
     stageInputs: list[ArtifactRef]
     goalRef: str | None = None
+    documents: list[Document] | None = Field(
+        None,
+        description='上游阶段人上传的文档正文（文档驱动 SDLC：AI/校验据此读上游文档实际内容）',
+    )
     traceId: constr(pattern=r'^[0-9a-fA-F]{32}$')
 
 

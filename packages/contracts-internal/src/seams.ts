@@ -80,6 +80,13 @@ export interface PauseCommand {
   reason?: string;
 }
 
+/** 手动流转（门控调度，阶段 2）：manual 阶段人上传文档后触发流转（校验→done→推进下游） */
+export interface TransitionStageInput {
+  requestId: string;
+  projectId: string;
+  stageId: string;
+}
+
 export interface FlowEngine {
   /** 启动/实例化流程工作流（显式 REJECT_DUPLICATE 防双跑） */
   start(req: StartWorkflowRequest): Promise<StartWorkflowResult>;
@@ -87,6 +94,8 @@ export interface FlowEngine {
   retryStage(signal: RetryStageSignal): Promise<void>;
   /** 提交人工决策（Update 同步确认） */
   submitDecision(input: SubmitDecisionInput): Promise<void>;
+  /** 手动流转 manual 阶段（门控调度：上传文档后点流转 → 校验 → done → 推进） */
+  transitionStage(input: TransitionStageInput): Promise<void>;
   /** 应用暂停/恢复命令（唯一反向控制） */
   applyPause(cmd: PauseCommand): Promise<void>;
 }
@@ -365,4 +374,23 @@ export interface HookRuntime {
     stageId: string,
     input: { artifacts: string[]; source?: string },
   ): Promise<HookRunResult>;
+}
+
+// ===========================================================================
+// M-DOC-01 阶段文档源 —— 人上传的阶段文档读取（文档驱动 SDLC）
+// 接口清单：listByStage（读某需求某阶段的最新文档正文，喂给 AI / 校验）
+// 注意：编排层（orc-flow）只 import 本接口；实现由 org 的 stageDocuments 仓储提供
+//       （api 组合根接线），不 import org（AT-1）。
+// ===========================================================================
+
+/** 人上传的阶段文档正文（StageContext.documents 的数据源） */
+export interface StageDocumentLike {
+  stageId: string;
+  title: string;
+  content: string;
+}
+
+export interface StageDocumentSource {
+  /** 读取某需求某阶段的最新文档正文（latest 语义，供 AI 读上游文档 / 校验查文档） */
+  listByStage(requirementId: string, stageId: string): Promise<StageDocumentLike[]>;
 }

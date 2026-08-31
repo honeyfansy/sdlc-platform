@@ -26,6 +26,7 @@ const databaseUrl = process.env.DATABASE_URL ?? DEFAULT_DATABASE_URL;
 const runtime = await assemble({
   ...(sidecarBaseUrl ? { sidecarBaseUrl } : {}),
   databaseUrl,
+  gateManualStages: true, // 阶段 2 门控调度：manual 阶段等上传文档 + transitionStage 手动流转
 });
 // 生产/本地 listen 开启结构化请求日志（pino），便于排查；测试走 buildApp 默认静默。
 const app = buildApp(runtime, { logger: true });

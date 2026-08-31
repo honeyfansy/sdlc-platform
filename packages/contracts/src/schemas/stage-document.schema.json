@@ -1,0 +1,20 @@
+{
+  "$schema": "http://json-schema.org/draft-07/schema#",
+  "$id": "https://dlc/contracts/stage-document.schema.json",
+  "title": "StageDocument",
+  "description": "人上传/粘贴的阶段文档（文档驱动 SDLC：每个阶段一份独立文档，产品随时上传/粘贴）",
+  "type": "object",
+  "required": ["id", "requirementId", "stageId", "title", "content", "contentType", "uploadedBy", "uploadedAt"],
+  "additionalProperties": false,
+  "properties": {
+    "id": { "type": "string" },
+    "requirementId": { "type": "string" },
+    "stageId": { "type": "string" },
+    "title": { "type": "string" },
+    "content": { "type": "string" },
+    "contentType": { "type": "string", "enum": ["paste", "file"], "description": "paste=粘贴文本框 / file=上传文件（二选一）" },
+    "uploadedBy": { "type": "string" },
+    "uploadedAt": { "type": "string" },
+    "version": { "type": "string", "pattern": "^v[0-9]+$" }
+  }
+}

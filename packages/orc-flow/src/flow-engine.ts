@@ -28,10 +28,12 @@ import type {
   ProjectTemplateSnapshot,
   QualityArchive,
   RetryStageSignal,
+  StageDocumentSource,
   StartWorkflowRequest,
   StartWorkflowResult,
   SubmitDecisionInput,
   ToolExecutor,
+  TransitionStageInput,
 } from '@dlc/contracts-internal';
 import type {
   ArtifactRef,
@@ -108,6 +110,18 @@ export interface FlowEngineOptions {
    * （StageResult.status='GATE_BLOCKED'，failure.code=HOOK_PRE_BLOCKED / HOOK_POST_BLOCKED）。
    */
   hookRuntime?: HookRuntime;
+  /**
+   * 可选：阶段文档源（M-DOC-01，人上传的阶段文档正文）。
+   * 缺省 undefined = 不读文档（向后兼容）。注入后 buildStageContext 把上游阶段的
+   * 最新文档正文填进 StageContext.documents，供 AI 读上游文档 / 校验查文档。
+   */
+  stageDocumentSource?: StageDocumentSource;
+  /**
+   * 门控调度开关（阶段 2）：true 时 manual 阶段不自动 advance，停在 pending 等
+   * 「上传文档 + transitionStage 手动流转」；false（默认）时保持全自动（向后兼容）。
+   * 生产组合根（compose.ts）显式设 true 走门控；测试 harness 默认 false。
+   */
+  gateManualStages?: boolean;
 }
 
 /** 运行中的 workflow 内存注册表（P1 模拟 Temporal workflow；集成阶段换真实执行体）。 */
@@ -145,6 +159,8 @@ export class FlowEngineImpl implements FlowEngine {
   private readonly auditRepository: AuditRepository | undefined;
   private readonly qualityArchive: QualityArchive | undefined;
   private readonly hookRuntime: HookRuntime | undefined;
+  private readonly stageDocumentSource: StageDocumentSource | undefined;
+  private readonly gateManualStages: boolean;
   private readonly maxRollbacks: number;
 
   constructor(options: FlowEngineOptions) {
@@ -161,6 +177,8 @@ export class FlowEngineImpl implements FlowEngine {
     this.auditRepository = options.auditRepository;
     this.qualityArchive = options.qualityArchive;
     this.hookRuntime = options.hookRuntime;
+    this.stageDocumentSource = options.stageDocumentSource;
+    this.gateManualStages = options.gateManualStages ?? false;
     this.maxRollbacks = options.maxRollbacks ?? 3;
   }
 
@@ -319,6 +337,82 @@ export class FlowEngineImpl implements FlowEngine {
     await this.persist(runtime); // 决策落态后快照外置（approve 放行 / 打回重执行均已推进）
   }
 
+  /**
+   * 手动流转 manual 阶段（门控调度，阶段 2）：
+   * 人上传文档后触发 → post hook 自检（若注入 hookRuntime 且配置 postHooks）→
+   * 通过落 done → advance 推进下游。不跑 AI 执行体（manual 阶段的产物是人上传的文档）。
+   * 仅 pending + mode=manual 阶段可流转；requestId 幂等。
+   */
+  async transitionStage(input: TransitionStageInput): Promise<void> {
+    const runtime = this.requireWorkflow(input.projectId);
+    const stage = this.requireStage(runtime, input.stageId);
+    if (runtime.processedRequests.has(input.requestId)) return; // AT-5 幂等
+    if (stage.status !== 'pending') {
+      throw new StateGuardError(
+        `transition 仅允许 pending 阶段，当前 ${input.stageId}=${stage.status}`,
+      );
+    }
+    const node = runtime.plan.nodes.get(input.stageId);
+    if (node?.mode !== 'manual') {
+      throw new StateGuardError(
+        `transition 仅允许 manual 阶段（门控调度），当前 ${input.stageId} mode=${node?.mode ?? 'unknown'}`,
+      );
+    }
+    runtime.processedRequests.add(input.requestId);
+    await this.audit(runtime, {
+      action: 'stage-transition',
+      actor: 'human',
+      stageId: input.stageId,
+      requestId: input.requestId,
+    });
+
+    const cfg = await this.configService.resolveStageConfig({
+      snapshot: runtime.snapshot,
+      stageId: input.stageId,
+    });
+    const now = this.now();
+
+    // post hook 自检：校验人上传的文档（若注入 hookRuntime 且该阶段配置了 postHooks）。
+    if (this.hookRuntime !== undefined && cfg.postHooks && cfg.postHooks.length > 0) {
+      const docs = await this.collectStageDocuments(runtime, input.stageId);
+      const res = await this.hookRuntime.runHooks('post', input.stageId, {
+        artifacts: docs.map((d) => d.content),
+      });
+      if (!res.ok) {
+        runtime.stages[input.stageId] = this.machine.block(
+          stage,
+          { code: 'HOOK_POST_BLOCKED', reason: res.violations.join('; '), retryable: true },
+          now,
+        );
+        await this.emit(runtime, 'gate', input.stageId, 'blocked', { decidedBy: 'hook' });
+        await this.emit(runtime, 'stage-end', input.stageId, 'blocked');
+        await this.persist(runtime);
+        return;
+      }
+    }
+
+    // 通过 → done（manual 阶段无 AI 产物，artifacts 空）。先 start(pending→in-progress) 再 complete。
+    const running = this.machine.start(stage, now);
+    runtime.stages[input.stageId] = this.machine.complete({ ...running, artifacts: [] }, now);
+    await this.emit(runtime, 'stage-end', input.stageId, 'done');
+    await this.audit(runtime, { action: 'stage-done', actor: 'human', stageId: input.stageId });
+    await this.advance(runtime);
+    await this.persist(runtime);
+  }
+
+  /** 读当前阶段人上传的文档正文（供 transitionStage 的 post hook 自检）。 */
+  private async collectStageDocuments(
+    runtime: WorkflowRuntime,
+    stageId: string,
+  ): Promise<{ stageId: string; title: string; content: string }[]> {
+    if (this.stageDocumentSource === undefined) return [];
+    try {
+      return await this.stageDocumentSource.listByStage(runtime.projectId, stageId);
+    } catch {
+      return [];
+    }
+  }
+
   /** 应用暂停/恢复命令（I-09，观测侧唯一反向控制），经状态守卫。 */
   async applyPause(cmd: PauseCommand): Promise<void> {
     const runtime = this.requireWorkflow(cmd.projectId);
@@ -411,6 +505,9 @@ export class FlowEngineImpl implements FlowEngine {
         const state = runtime.stages[stageId];
         if (state === undefined || state.status !== 'pending') continue;
         if (runtime.pausedStages.has(stageId)) continue;
+        // 门控调度（阶段 2）：gateManualStages 开启时，manual 阶段不自动跑，停在 pending 等
+        // 「上传文档 + transitionStage 手动流转」。
+        if (this.gateManualStages && runtime.plan.nodes.get(stageId)?.mode === 'manual') continue;
         if (!isStageReady({ stageId, states: runtime.stages, nodes: runtime.plan.nodes }).ready) {
           continue;
         }
@@ -484,7 +581,7 @@ export class FlowEngineImpl implements FlowEngine {
       snapshot: runtime.snapshot,
       stageId,
     });
-    const ctx = this.buildStageContext(runtime, stageId);
+    const ctx = await this.buildStageContext(runtime, stageId);
     await this.emit(runtime, 'stage-start', stageId, 'in-progress', { reason });
 
     // M-HOOK-01：产物生成前跑 pre hooks（StageConfig.prevHooks）；任一不 ok → 阻断，不进入执行体。
@@ -702,11 +799,27 @@ export class FlowEngineImpl implements FlowEngine {
   }
 
   /** 组装 StageContext（上游 done 阶段的产物作为 stageInputs）。 */
-  private buildStageContext(runtime: WorkflowRuntime, stageId: string): StageContext {
+  private async buildStageContext(runtime: WorkflowRuntime, stageId: string): Promise<StageContext> {
     const stageInputs: ArtifactRef[] = [];
+    const upstreamStageIds: string[] = [];
     for (const dep of runtime.plan.nodes.get(stageId)?.dependsOn ?? []) {
+      upstreamStageIds.push(dep.nodeId);
       const upstream = runtime.stages[dep.nodeId];
       if (upstream?.status === 'done') stageInputs.push(...upstream.artifacts);
+    }
+    // M-DOC-01：读上游阶段人上传的文档正文（文档驱动 SDLC），供 AI 读上游文档 / 校验查文档。
+    const documents: NonNullable<StageContext['documents']> = [];
+    if (this.stageDocumentSource !== undefined) {
+      for (const upstreamId of upstreamStageIds) {
+        try {
+          const docs = await this.stageDocumentSource.listByStage(runtime.projectId, upstreamId);
+          documents.push(
+            ...docs.map((d) => ({ stageId: d.stageId, title: d.title, content: d.content })),
+          );
+        } catch {
+          // 文档源不可用：静默降级为空（旁路，不阻断主流程）。
+        }
+      }
     }
     return {
       projectId: runtime.projectId,
@@ -714,6 +827,7 @@ export class FlowEngineImpl implements FlowEngine {
       // 联合类型（'prepare'|'req'|...）。P1 用 as 断言；集成阶段需裁决是否放宽 StageContext。
       stageId: stageId as StageContext['stageId'],
       stageInputs,
+      ...(documents.length > 0 ? { documents } : {}),
       traceId: traceIdFor(runtime.workflowId, stageId),
     };
   }

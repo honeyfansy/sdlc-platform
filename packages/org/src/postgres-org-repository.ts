@@ -17,6 +17,7 @@ import type {
   RequirementListFilter,
   RequirementRepository,
   StageAssignmentRepository,
+  StageDocumentRepository,
   TeamMemberRepository,
   TeamRepository,
   TemplateRepository,
@@ -29,6 +30,7 @@ import type {
   RequirementTemplate,
   RequirementTemplateStage,
   StageAssignment,
+  StageDocument,
   Team,
   TeamMember,
   User,
@@ -758,6 +760,100 @@ class PostgresTemplateRepository implements TemplateRepository {
 }
 
 // ===========================================================================
+// StageDocument（缺口②：人上传/粘贴，文档驱动 SDLC）
+// ===========================================================================
+
+interface StageDocumentRow {
+  id: string;
+  requirement_id: string;
+  stage_id: string;
+  title: string;
+  content: string;
+  content_type: StageDocument['contentType'];
+  uploaded_by: string;
+  uploaded_at: Date;
+  version: string | null;
+}
+
+const STAGE_DOCUMENT_COLUMNS =
+  'id, requirement_id, stage_id, title, content, content_type, uploaded_by, uploaded_at, version';
+
+function rowToStageDocument(row: StageDocumentRow): StageDocument {
+  return {
+    id: row.id,
+    requirementId: row.requirement_id,
+    stageId: row.stage_id,
+    title: row.title,
+    content: row.content,
+    contentType: row.content_type,
+    uploadedBy: row.uploaded_by,
+    uploadedAt: row.uploaded_at.toISOString(),
+    ...(row.version != null ? { version: row.version } : {}),
+  };
+}
+
+class PostgresStageDocumentRepository implements StageDocumentRepository {
+  constructor(private readonly pool: pg.Pool) {}
+
+  async save(doc: StageDocument): Promise<void> {
+    await this.pool.query(
+      `INSERT INTO stage_document
+         (id, requirement_id, stage_id, title, content, content_type, uploaded_by, uploaded_at, version)
+       VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9)
+       ON CONFLICT (id) DO UPDATE SET
+         requirement_id = EXCLUDED.requirement_id,
+         stage_id       = EXCLUDED.stage_id,
+         title          = EXCLUDED.title,
+         content        = EXCLUDED.content,
+         content_type   = EXCLUDED.content_type,
+         uploaded_by    = EXCLUDED.uploaded_by,
+         uploaded_at    = EXCLUDED.uploaded_at,
+         version        = EXCLUDED.version`,
+      [
+        doc.id,
+        doc.requirementId,
+        doc.stageId,
+        doc.title,
+        doc.content,
+        doc.contentType,
+        doc.uploadedBy,
+        new Date(doc.uploadedAt),
+        doc.version ?? null,
+      ],
+    );
+  }
+
+  async get(id: string): Promise<StageDocument | undefined> {
+    const { rows } = await this.pool.query<StageDocumentRow>(
+      `SELECT ${STAGE_DOCUMENT_COLUMNS} FROM stage_document WHERE id = $1`,
+      [id],
+    );
+    return rows[0] === undefined ? undefined : rowToStageDocument(rows[0]);
+  }
+
+  async listByStage(requirementId: string, stageId: string): Promise<StageDocument[]> {
+    const { rows } = await this.pool.query<StageDocumentRow>(
+      `SELECT ${STAGE_DOCUMENT_COLUMNS} FROM stage_document
+       WHERE requirement_id = $1 AND stage_id = $2
+       ORDER BY uploaded_at DESC, id DESC`,
+      [requirementId, stageId],
+    );
+    return rows.map(rowToStageDocument);
+  }
+
+  async latestByStage(requirementId: string, stageId: string): Promise<StageDocument | undefined> {
+    const { rows } = await this.pool.query<StageDocumentRow>(
+      `SELECT ${STAGE_DOCUMENT_COLUMNS} FROM stage_document
+       WHERE requirement_id = $1 AND stage_id = $2
+       ORDER BY uploaded_at DESC, id DESC
+       LIMIT 1`,
+      [requirementId, stageId],
+    );
+    return rows[0] === undefined ? undefined : rowToStageDocument(rows[0]);
+  }
+}
+
+// ===========================================================================
 // 聚合工厂
 // ===========================================================================
 
@@ -770,6 +866,7 @@ export class PostgresOrgRepository implements OrgRepository {
   readonly approvals: ApprovalRepository;
   readonly templates: TemplateRepository;
   readonly approvalTickets: ApprovalTicketRepository;
+  readonly stageDocuments: StageDocumentRepository;
 
   private readonly pool: pg.Pool;
   private readonly ownsPool: boolean;
@@ -795,6 +892,7 @@ export class PostgresOrgRepository implements OrgRepository {
     this.approvals = new PostgresApprovalRepository(this.pool);
     this.templates = new PostgresTemplateRepository(this.pool);
     this.approvalTickets = new PostgresApprovalTicketRepository(this.pool);
+    this.stageDocuments = new PostgresStageDocumentRepository(this.pool);
   }
 
   /** 幂等建表入口（组合根启动时调用）。 */

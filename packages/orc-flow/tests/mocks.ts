@@ -346,6 +346,8 @@ export function createHarness(opts?: {
   auditRepository?: AuditRepository;
   /** 可选：注入阶段 hook 执行器（M-HOOK-01；缺省注入 MemoryHookRuntime）。 */
   hookRuntime?: HookRuntime;
+  /** 门控调度开关（阶段 2）：true 时 manual 阶段不自动 advance，等 transitionStage。 */
+  gateManualStages?: boolean;
 }): Harness {
   const gate = new MemoryGateChain();
   const hitl = new MemoryHITL();
@@ -366,6 +368,7 @@ export function createHarness(opts?: {
     pipelineStateStore: opts?.pipelineStateStore,
     auditRepository: opts?.auditRepository,
     hookRuntime: hooks,
+    gateManualStages: opts?.gateManualStages,
     gateChain: gate,
     hitlOrchestrator: hitl,
     artifactStore: store,

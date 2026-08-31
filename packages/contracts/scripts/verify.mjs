@@ -31,8 +31,8 @@ const invalid = JSON.parse(readFileSync(path.join(SAMPLES, 'stage-result.invalid
 console.log('[verify] ajv (draft-07) 运行时校验入口 = src/validate.ts');
 console.log(`[verify] schema 目录 = ${SCHEMAS_DIR}`);
 
-// 1) 20 个 schema 全部注册并编译成功
-check(`全部 schema 注册编译成功 (${schemaFiles.length} 个)`, schemaFiles.length === 20, `实际 ${schemaFiles.length} 个`);
+// 1) 24 个 schema 全部注册并编译成功（S0 基线 20 + G 批次 4：stage-document/architecture-schema/test-result-report/code-review-result）
+check(`全部 schema 注册编译成功 (${schemaFiles.length} 个)`, schemaFiles.length === 24, `实际 ${schemaFiles.length} 个`);
 
 // 2) 合法样本必须通过
 const ok = validator.validate('stage-result.schema.json', valid);

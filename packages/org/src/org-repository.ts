@@ -11,6 +11,7 @@ import type {
   Requirement,
   RequirementTemplate,
   StageAssignment,
+  StageDocument,
   Team,
   TeamMember,
   User,
@@ -25,6 +26,7 @@ export type {
   RequirementTemplate,
   RequirementTemplateStage,
   StageAssignment,
+  StageDocument,
   Team,
   TeamMember,
   User,
@@ -143,6 +145,20 @@ export class ApprovalTicketStateError extends Error {
 }
 
 // ===========================================================================
+// 阶段文档（缺口②：人上传/粘贴，文档驱动 SDLC）
+// ===========================================================================
+
+export interface StageDocumentRepository {
+  /** 保存一条阶段文档（追加式历史：每次上传/粘贴一条新记录）。 */
+  save(doc: StageDocument): Promise<void>;
+  get(id: string): Promise<StageDocument | undefined>;
+  /** 某需求某阶段的全部文档历史（新→旧）。 */
+  listByStage(requirementId: string, stageId: string): Promise<StageDocument[]>;
+  /** 某需求某阶段的最新文档（uploadedAt 最大；无 → undefined）。 */
+  latestByStage(requirementId: string, stageId: string): Promise<StageDocument | undefined>;
+}
+
+// ===========================================================================
 // 聚合（组合根一次注入）
 // ===========================================================================
 
@@ -155,4 +171,5 @@ export interface OrgRepository {
   approvals: ApprovalRepository;
   templates: TemplateRepository;
   approvalTickets: ApprovalTicketRepository;
+  stageDocuments: StageDocumentRepository;
 }

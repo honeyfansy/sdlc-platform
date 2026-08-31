@@ -23,7 +23,8 @@ export type AuditAction =
   | 'retry-stage'
   | 'rollback'
   | 'pause'
-  | 'resume';
+  | 'resume'
+  | 'stage-transition';
 
 /** 一条不可变审计事实（与 audit_log 表列一一对应；timestamp 为引擎 now() ISO 字符串）。 */
 export interface AuditRecord {

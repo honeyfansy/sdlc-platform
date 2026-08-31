@@ -16,6 +16,8 @@ import type {
   OrgRepository,
   StageAssignment,
   StageAssignmentRepository,
+  StageDocument,
+  StageDocumentRepository,
   Team,
   TeamMember,
   TeamMemberRepository,
@@ -233,6 +235,35 @@ class InMemoryApprovalTicketRepository implements ApprovalTicketRepository {
   }
 }
 
+class InMemoryStageDocumentRepository implements StageDocumentRepository {
+  private readonly store = new Map<string, StageDocument>();
+
+  async save(doc: StageDocument): Promise<void> {
+    this.store.set(doc.id, { ...doc });
+  }
+
+  async get(id: string): Promise<StageDocument | undefined> {
+    const d = this.store.get(id);
+    return d === undefined ? undefined : { ...d };
+  }
+
+  async listByStage(requirementId: string, stageId: string): Promise<StageDocument[]> {
+    return [...this.store.values()]
+      .filter((d) => d.requirementId === requirementId && d.stageId === stageId)
+      // 新→旧（与 Postgres ORDER BY uploaded_at DESC, id DESC 同序）
+      .sort(
+        (a, b) =>
+          b.uploadedAt.localeCompare(a.uploadedAt) || b.id.localeCompare(a.id),
+      )
+      .map((d) => ({ ...d }));
+  }
+
+  async latestByStage(requirementId: string, stageId: string): Promise<StageDocument | undefined> {
+    const docs = await this.listByStage(requirementId, stageId);
+    return docs[0] === undefined ? undefined : { ...docs[0] };
+  }
+}
+
 /** 组装一个全内存 OrgRepository（默认 / 测试用）。 */
 export function createInMemoryOrgRepository(): OrgRepository {
   return {
@@ -244,5 +275,6 @@ export function createInMemoryOrgRepository(): OrgRepository {
     approvals: new InMemoryApprovalRepository(),
     templates: new InMemoryTemplateRepository(),
     approvalTickets: new InMemoryApprovalTicketRepository(),
+    stageDocuments: new InMemoryStageDocumentRepository(),
   };
 }

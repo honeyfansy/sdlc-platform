@@ -59,6 +59,18 @@ export const retryStageBodySchema = {
   },
 } as const;
 
+/** POST /api/v1/stages/:stageId/transition 请求体（TransitionStageInput，门控流转）。 */
+export const transitionStageBodySchema = {
+  type: 'object',
+  additionalProperties: false,
+  required: ['requestId', 'projectId', 'stageId'],
+  properties: {
+    requestId: { type: 'string', minLength: 1 },
+    projectId: { type: 'string', minLength: 1 },
+    stageId: { type: 'string', minLength: 1 },
+  },
+} as const;
+
 /** POST /api/v1/artifacts 请求体（ArtifactPutInput：ref + content）。 */
 export const artifactPutBodySchema = {
   type: 'object',

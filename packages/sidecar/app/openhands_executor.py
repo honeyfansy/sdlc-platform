@@ -296,12 +296,23 @@ class OpenHandsExecutor(StageExecutor):
             or "（无上游产物）"
         )
         goal = context.goalRef or "（未指定）"
+        # M-DOC-01：读上游阶段人上传的文档正文（文档驱动 SDLC），供 AI 基于真实需求/架构文档工作。
+        upstream_docs = ""
+        docs = getattr(context, "documents", None)
+        if docs:
+            upstream_docs = "\n\n".join(
+                f"——《{d.stageId}》{d.title}——\n{d.content}" for d in docs
+            )
+        docs_block = (
+            f"\n\n【上游文档正文】\n{upstream_docs}" if upstream_docs else ""
+        )
         prompt = (
             f"你是 SDLC 平台的「{stage_value}」阶段 AI agent。\n\n"
             f"【阶段任务】\n{task}\n\n"
             f"【项目】\n{context.projectId}\n\n"
             f"【目标引用】\n{goal}\n\n"
-            f"【上游产物】\n{upstream}\n\n"
+            f"【上游产物】\n{upstream}\n"
+            f"{docs_block}\n\n"
             "【执行要求】\n"
             "在当前 workspace 目录中真实完成该阶段的实际工作：创建/编辑产物文件，"
             "用 TerminalTool 执行必要的命令验证，完成后不要删除产物。"

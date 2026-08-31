@@ -4,17 +4,19 @@
  */
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
 import type { FastifyInstance } from 'fastify';
-import { assemble, buildApp, MockToolExecutor } from '../src/index.js';
+import type { FlowTemplate } from '@dlc/contracts';
+import { assemble, buildApp, MockToolExecutor, type ComposedRuntime } from '../src/index.js';
 
 describe('org 审批闭环', () => {
   let app: FastifyInstance;
+  let runtime: ComposedRuntime;
   let u1 = '';
   let u2 = '';
   let teamId = '';
   let reqId = '';
 
   beforeAll(async () => {
-    const runtime = await assemble({ toolExecutor: new MockToolExecutor() });
+    runtime = await assemble({ toolExecutor: new MockToolExecutor() });
     app = buildApp(runtime);
 
     const register = async (username: string): Promise<string> => {
@@ -113,7 +115,7 @@ describe('org 审批闭环', () => {
     expect(stages.req.status).toBe('needs-review');
   });
 
-  it('流程模板定制：创建模板 + 建需求选模板带出 code@version', async () => {
+  it('流程模板定制：创建模板 + 建需求选模板带出 flow id（code 映射 dlc/{code}）@version', async () => {
     const tpl = await app.inject({
       method: 'POST',
       url: '/api/v1/templates',
@@ -145,7 +147,126 @@ describe('org 审批闭环', () => {
       },
     });
     const body = req.json() as { templateRefId: string; templateRefVersion: string };
-    expect(body.templateRefId).toBe('lite');
+    // 缺口①：统一存 flow 的 FlowTemplate id（org code 'lite' ↔ flow id 'dlc/lite'）
+    expect(body.templateRefId).toBe('dlc/lite');
     expect(body.templateRefVersion).toBe('v1.0.0');
+  });
+
+  it('缺口①：建需求选非默认模板 → start 后 pipeline 阶段集合 = 模板阶段集合（非默认 9 阶段）', async () => {
+    // 1) 向流程模板仓库注册非默认 FlowTemplate（8 阶段：7 必做 + test-prep，无 cicd；
+    //    F-1005 要求必做阶段齐备，故非默认模板 = 默认模板去掉可选 cicd 的结构）
+    const customFlow: FlowTemplate = {
+      id: 'dlc/slim',
+      version: 'v1.0.0',
+      name: '精简流程（无 CI/CD）',
+      scope: 'team',
+      status: 'active',
+      nodes: [
+        { stageId: 'prepare', libraryRef: 'prepare', dependsOn: [], optional: false, mode: 'manual' },
+        {
+          stageId: 'req',
+          libraryRef: 'req',
+          dependsOn: [{ nodeId: 'prepare', waitFor: 'all' }],
+          optional: false,
+          mode: 'manual',
+        },
+        {
+          stageId: 'arch',
+          libraryRef: 'arch',
+          dependsOn: [{ nodeId: 'req', waitFor: 'all' }],
+          optional: false,
+          mode: 'manual',
+        },
+        {
+          stageId: 'test-prep',
+          libraryRef: 'test-prep',
+          dependsOn: [{ nodeId: 'req', waitFor: 'any' }],
+          optional: true,
+          mode: 'ai',
+        },
+        {
+          stageId: 'test-case',
+          libraryRef: 'test-case',
+          dependsOn: [
+            { nodeId: 'req', waitFor: 'all' },
+            { nodeId: 'arch', waitFor: 'all' },
+            { nodeId: 'test-prep', waitFor: 'any', optional: true },
+          ],
+          optional: false,
+          mode: 'ai',
+        },
+        {
+          stageId: 'dev',
+          libraryRef: 'dev',
+          dependsOn: [{ nodeId: 'arch', waitFor: 'all' }],
+          optional: false,
+          mode: 'ai',
+        },
+        {
+          stageId: 'test',
+          libraryRef: 'test',
+          dependsOn: [
+            { nodeId: 'dev', waitFor: 'all' },
+            { nodeId: 'test-case', waitFor: 'all' },
+          ],
+          optional: false,
+          mode: 'ai',
+        },
+        {
+          stageId: 'doc',
+          libraryRef: 'doc',
+          dependsOn: [{ nodeId: 'test', waitFor: 'all' }],
+          optional: false,
+          mode: 'ai',
+        },
+      ],
+    };
+    await runtime.templateRepository.save(customFlow);
+
+    // 2) 创建 org 模板（code=slim，阶段与 flow 模板一致）→ 建需求选该模板
+    const tpl = await app.inject({
+      method: 'POST',
+      url: '/api/v1/templates',
+      payload: {
+        code: 'slim',
+        name: '精简流程（无 CI/CD）',
+        version: 'v1.0.0',
+        stages: customFlow.nodes.map((n) => ({ stageId: n.stageId })),
+      },
+    });
+    expect(tpl.statusCode).toBe(200);
+    const tplId = (tpl.json() as { id: string }).id;
+
+    const req = await app.inject({
+      method: 'POST',
+      url: '/api/v1/requirements',
+      payload: {
+        title: '选非默认模板的需求',
+        teamId,
+        ownerId: u1,
+        templateId: tplId,
+        stageAssignments: [{ stageId: 'prepare', ownerIds: [u1] }],
+      },
+    });
+    const reqBody = req.json() as { id: string; templateRefId: string };
+    expect(reqBody.templateRefId).toBe('dlc/slim');
+
+    // 3) start → pipeline 阶段集合 = 自定义模板节点集合（8 阶段，无默认 9 阶段的 cicd）
+    const start = await app.inject({
+      method: 'POST',
+      url: `/api/v1/requirements/${reqBody.id}/start`,
+    });
+    expect(start.statusCode).toBe(200);
+
+    const pipe = await app.inject({
+      method: 'GET',
+      url: `/api/v1/projects/${reqBody.id}/pipeline`,
+    });
+    expect(pipe.statusCode).toBe(200);
+    const pipeline = pipe.json() as { templateRef: { id: string; version: string }; stages: Record<string, { status: string }> };
+    expect(pipeline.templateRef).toEqual({ id: 'dlc/slim', version: 'v1.0.0' });
+    expect(Object.keys(pipeline.stages).sort()).toEqual(customFlow.nodes.map((n) => n.stageId).sort());
+    expect(Object.keys(pipeline.stages)).not.toContain('cicd');
+    expect(Object.keys(pipeline.stages)).toContain('test-prep');
   });
 });

@@ -33,6 +33,7 @@ import type {
   Observability,
   RetryStageSignal,
   SubmitDecisionInput,
+  TransitionStageInput,
 } from '@dlc/contracts-internal';
 import { StageNotFoundError, StateGuardError, WorkflowNotFoundError } from '@dlc/orc-flow';
 import type { AuditRepository, FlowEngineImpl } from '@dlc/orc-flow';
@@ -41,6 +42,7 @@ import {
   paramsSchema,
   retryStageBodySchema,
   submitDecisionBodySchema,
+  transitionStageBodySchema,
 } from './schemas.js';
 import type { OrgRepository } from '@dlc/org';
 import type { PromptLibrary } from '@dlc/prompt-library';
@@ -52,6 +54,7 @@ import { registerMetricsRoutes } from './metrics-routes.js';
 import { registerPromptRoutes } from './prompt-routes.js';
 import { registerKnowledgeRoutes } from './knowledge-routes.js';
 import { registerApprovalRoutes } from './approval-routes.js';
+import { registerStageDocumentRoutes } from './stage-document-routes.js';
 
 /** 路由注入的装配结果（来自 compose.assemble()）。 */
 export interface AppDeps {
@@ -150,6 +153,16 @@ export function buildApp(deps: AppDeps, options: BuildAppOptions = {}): FastifyI
     },
   );
 
+  app.post<{ Params: { stageId: string }; Body: TransitionStageInput }>(
+    '/api/v1/stages/:stageId/transition',
+    { schema: { params: paramsSchema('stageId'), body: transitionStageBodySchema } },
+    async (request) => {
+      assertRequestId({ ...request.body }, `transitionStage(${request.params.stageId})`);
+      await deps.flowEngine.transitionStage(request.body);
+      return { ok: true };
+    },
+  );
+
   // =========================================================================
   // 产物（I-27 简版 + MVP 写入测试入口）
   // =========================================================================
@@ -207,6 +220,12 @@ export function buildApp(deps: AppDeps, options: BuildAppOptions = {}): FastifyI
   // =========================================================================
 
   registerApprovalRoutes(app, { org: deps.org });
+
+  // =========================================================================
+  // 阶段文档（缺口②：产品上传/粘贴文档到阶段，文档驱动 SDLC）
+  // =========================================================================
+
+  registerStageDocumentRoutes(app, { org: deps.org });
 
   // =========================================================================
   // 观测 / 日志排查（观测诊断 + 最近审计记录）

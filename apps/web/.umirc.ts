@@ -72,6 +72,11 @@ export default defineConfig({
       component: './ApprovalTickets',
     },
     {
+      name: '阶段文档',
+      path: '/stage-documents',
+      component: './StageDocuments',
+    },
+    {
       name: '观测/日志',
       path: '/observability',
       component: './Observability',

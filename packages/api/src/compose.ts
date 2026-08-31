@@ -28,6 +28,7 @@ import type {
   ArtifactStore,
   ConfigService,
   QualityArchive,
+  StageDocumentSource,
   ToolExecutor,
   ToolHealth,
 } from '@dlc/contracts-internal';
@@ -44,6 +45,7 @@ import {
   InMemoryTemplateRepository,
   PostgresTemplateRepository,
   ensureFlowTemplateSchema,
+  type TemplateRepository,
 } from '@dlc/orc-config';
 import { GateChainImpl } from '@dlc/orc-gate';
 import { HITLOrchestratorImpl } from '@dlc/orc-human';
@@ -115,8 +117,15 @@ export interface AssembleOptions {
   sidecarBaseUrl?: string;
   /** Postgres 连接串：传入时四个数据域（配置/产物元数据/读模型/审计）接真实 Postgres（数据外置）。 */
   databaseUrl?: string;
-  /** 项目 → 流程模板解析（默认 DEFAULT_TEMPLATE，FlowEngineOptions.resolveTemplate）。 */
+  /**
+   * 项目 → 流程模板解析（FlowEngineOptions.resolveTemplate）。
+   * 缺省：按 projectId 查 org 需求（Requirement.templateRefId/templateRefVersion）→ 查流程模板
+   * 仓库（@dlc/orc-config TemplateRepository）返回对应 FlowTemplate；需求不存在 / 未选模板 /
+   * 仓库查不到 → 回退内置 DEFAULT_TEMPLATE（缺口①接线）。显式传入时完全覆写。
+   */
   resolveTemplate?: (projectId: string) => Promise<FlowTemplate>;
+  /** 门控调度（阶段 2）：true 时 manual 阶段等上传文档 + transitionStage 手动流转；默认 false（全自动）。 */
+  gateManualStages?: boolean;
 }
 
 /** assemble() 返回的装配结果（供路由注入 / 测试断言）。 */
@@ -129,6 +138,11 @@ export interface ComposedRuntime {
   toolExecutor: ToolExecutor;
   /** 组织与需求管理域仓储（用户/团队/成员/需求/阶段分配）。 */
   org: OrgRepository;
+  /**
+   * 流程模板仓储（M-ORC-05，FlowTemplate：get/list/save）—— 默认 resolveTemplate 的数据源；
+   * 测试/集成阶段可注册非默认模板（缺省仅预置 DEFAULT_TEMPLATE）。
+   */
+  templateRepository: TemplateRepository;
   /** 审计仓储（Postgres 时暴露给 api 查询日志；测试无 pool 时 undefined）。 */
   auditRepository?: AuditRepository;
   /** 产物质量档案（M-QA-01：BHS+成败记录 + 双周汇总；供后续路由查询）。 */
@@ -190,6 +204,29 @@ export async function assemble(options: AssembleOptions = {}): Promise<ComposedR
     options.toolExecutor ??
     (options.sidecarBaseUrl ? new SidecarHttpClient(options.sidecarBaseUrl) : new MockToolExecutor());
 
+  // ---- 缺口①：项目 → 流程模板解析（新建需求选的模板真正驱动流程引擎）----
+  // 闭包访问 assemble 内已构造的 org（查 Requirement）与 repository（查 FlowTemplate）：
+  //   按 projectId 查 org 需求 → 取 templateRefId/templateRefVersion → 查流程模板仓库返回
+  //   对应 FlowTemplate；需求不存在 / 未选模板 / 仓库查不到 → 回退内置 DEFAULT_TEMPLATE。
+  // （org-routes 建需求时已把 org 模板 code 统一映射为 flow 的 FlowTemplate id：dlc/{code}。）
+  const defaultResolveTemplate = async (projectId: string): Promise<FlowTemplate> => {
+    const req = await org.requirements.getByProjectId(projectId);
+    if (req !== undefined && req.templateRefId !== '' && req.templateRefVersion !== '') {
+      const found = await repository.get(req.templateRefId, req.templateRefVersion);
+      if (found !== undefined) return found;
+    }
+    return DEFAULT_TEMPLATE;
+  };
+
+  // ---- M-DOC-01：阶段文档源（org 的 stageDocuments 仓储 → contracts-internal StageDocumentSource）----
+  // orc-flow 用它在 buildStageContext 里读上游阶段人上传的文档正文，喂给 AI / 校验。
+  const stageDocumentSource: StageDocumentSource = {
+    listByStage: async (requirementId, stageId) => {
+      const docs = await org.stageDocuments.listByStage(requirementId, stageId);
+      return docs.map((d) => ({ stageId: d.stageId, title: d.title, content: d.content }));
+    },
+  };
+
   const flowEngineOptions: FlowEngineOptions = {
     gateChain,
     hitlOrchestrator,
@@ -204,9 +241,11 @@ export async function assemble(options: AssembleOptions = {}): Promise<ComposedR
         }
       : {}),
     qualityArchive,
+    stageDocumentSource,
+    gateManualStages: options.gateManualStages ?? false, // 阶段 2 门控调度（生产 server.ts 显式 true）
     ...(options.namespace !== undefined ? { namespace: options.namespace } : {}),
     ...(options.now !== undefined ? { now: options.now } : {}),
-    ...(options.resolveTemplate !== undefined ? { resolveTemplate: options.resolveTemplate } : {}),
+    resolveTemplate: options.resolveTemplate ?? defaultResolveTemplate,
   };
   const flowEngine = new FlowEngineImpl(flowEngineOptions);
 
@@ -217,6 +256,7 @@ export async function assemble(options: AssembleOptions = {}): Promise<ComposedR
     observability,
     toolExecutor,
     org,
+    templateRepository: repository,
     auditRepository,
     qualityArchive,
     promptLibrary,

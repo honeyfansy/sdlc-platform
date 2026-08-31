@@ -1,0 +1,17 @@
+{
+  "$schema": "http://json-schema.org/draft-07/schema#",
+  "$id": "https://dlc/contracts/architecture-schema.schema.json",
+  "title": "ArchitectureSchema",
+  "description": "给 AI 的 schema 文档（架构/设计阶段的机器可读产物：工程、git 仓库、分支、测试服务依赖）",
+  "type": "object",
+  "required": ["projectId", "repo", "branch"],
+  "additionalProperties": false,
+  "properties": {
+    "projectId": { "type": "string" },
+    "repo": { "type": "string", "description": "git 仓库地址（AI 写代码前 clone）" },
+    "branch": { "type": "string", "description": "分支名（架构/设计文档里定义）" },
+    "services": { "type": "array", "items": { "type": "string" }, "description": "测试所需运行服务/依赖关系" },
+    "buildCommand": { "type": "string", "description": "CI 构建命令（CI 融入开发/测试阶段）" },
+    "testCommand": { "type": "string", "description": "测试命令" }
+  }
+}

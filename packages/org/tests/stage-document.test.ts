@@ -1,0 +1,76 @@
+/**
+ * 缺口② 阶段文档仓储测试：save/get/listByStage/latestByStage。
+ * 被测对象：createInMemoryOrgRepository 装配出的 stageDocuments 子仓储。
+ */
+import { describe, expect, it } from 'vitest';
+import { createInMemoryOrgRepository } from '../src/inmemory-org-repository.js';
+import type { StageDocument } from '../src/types.js';
+
+function makeDoc(
+  id: string,
+  overrides: Partial<StageDocument> = {},
+): StageDocument {
+  return {
+    id,
+    requirementId: 'req-1',
+    stageId: 'req',
+    title: '需求说明书',
+    content: '业务背景……',
+    contentType: 'paste',
+    uploadedBy: 'u-1',
+    uploadedAt: '2025-01-01T00:00:00.000Z',
+    version: 'v1',
+    ...overrides,
+  };
+}
+
+describe('StageDocumentRepository (InMemory)', () => {
+  it('save/get：完整往返，contentType paste/file 均可', async () => {
+    const repo = createInMemoryOrgRepository();
+    await repo.stageDocuments.save(makeDoc('d1'));
+    await repo.stageDocuments.save(
+      makeDoc('d2', { contentType: 'file', title: '架构方案.pdf', content: 'PDF 文本', version: 'v2' }),
+    );
+
+    expect(await repo.stageDocuments.get('d1')).toEqual(makeDoc('d1'));
+    expect((await repo.stageDocuments.get('d2'))?.contentType).toBe('file');
+    expect(await repo.stageDocuments.get('missing')).toBeUndefined();
+  });
+
+  it('listByStage：按 requirementId + stageId 过滤，跨需求/跨阶段隔离', async () => {
+    const repo = createInMemoryOrgRepository();
+    await repo.stageDocuments.save(makeDoc('d1'));
+    await repo.stageDocuments.save(makeDoc('d2', { id: 'd2', uploadedAt: '2025-01-02T00:00:00.000Z', version: 'v2' }));
+    // 同需求不同阶段 / 同阶段不同需求
+    await repo.stageDocuments.save(makeDoc('d3', { id: 'd3', stageId: 'arch' }));
+    await repo.stageDocuments.save(makeDoc('d4', { id: 'd4', requirementId: 'req-2' }));
+
+    const docs = await repo.stageDocuments.listByStage('req-1', 'req');
+    expect(docs.map((d) => d.id)).toEqual(['d2', 'd1']); // 新→旧
+    expect(await repo.stageDocuments.listByStage('req-1', 'arch')).toHaveLength(1);
+    expect(await repo.stageDocuments.listByStage('req-2', 'req')).toHaveLength(1);
+  });
+
+  it('latestByStage：返回该阶段最新一条（uploadedAt 最大）；无记录 → undefined', async () => {
+    const repo = createInMemoryOrgRepository();
+    await repo.stageDocuments.save(makeDoc('d1'));
+    await repo.stageDocuments.save(makeDoc('d2', { uploadedAt: '2025-01-03T00:00:00.000Z', version: 'v3' }));
+    await repo.stageDocuments.save(makeDoc('d3', { uploadedAt: '2025-01-02T00:00:00.000Z', version: 'v2' }));
+
+    const latest = await repo.stageDocuments.latestByStage('req-1', 'req');
+    expect(latest?.id).toBe('d2');
+    expect(latest?.version).toBe('v3');
+
+    expect(await repo.stageDocuments.latestByStage('req-1', 'arch')).toBeUndefined();
+  });
+
+  it('追加式历史：每次上传生成新记录，不覆盖旧版本', async () => {
+    const repo = createInMemoryOrgRepository();
+    await repo.stageDocuments.save(makeDoc('d1', { version: 'v1' }));
+    await repo.stageDocuments.save(makeDoc('d2', { version: 'v2' }));
+
+    const all = await repo.stageDocuments.listByStage('req-1', 'req');
+    expect(all).toHaveLength(2);
+    expect(all.map((d) => d.version)).toEqual(['v2', 'v1']);
+  });
+});

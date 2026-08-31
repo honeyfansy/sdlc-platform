@@ -1,4 +1,4 @@
--- 001-org.sql — 组织与需求管理域 6 张表（应用层业务域，DDL 真源）
+-- 001-org.sql — 组织与需求管理域 7 张表（应用层业务域，DDL 真源）
 --
 -- 用法：
 --   1) 运行时：`ensureOrgSchema(pool)`（src/postgres-org-repository.ts）幂等执行本文件。
@@ -133,3 +133,22 @@ CREATE TABLE IF NOT EXISTS approval_ticket (
   decided_at     timestamptz,
   PRIMARY KEY (id)
 );
+
+-- 阶段文档（缺口②：人上传/粘贴的阶段文档，文档驱动 SDLC）。
+-- 语义：每个阶段一份独立文档，产品随时上传（file）/ 粘贴（paste）二选一；
+-- 每次上传/粘贴生成一条新记录（追加式历史，latest = uploaded_at 最大的那条）；
+-- version 由服务端按阶段自动 v1 / 递增，存 text（'v1'、'v2'…）。
+CREATE TABLE IF NOT EXISTS stage_document (
+  id             text        NOT NULL,
+  requirement_id text        NOT NULL,
+  stage_id       text        NOT NULL,
+  title          text        NOT NULL,
+  content        text        NOT NULL,
+  content_type   text        NOT NULL,
+  uploaded_by    text        NOT NULL,
+  uploaded_at    timestamptz NOT NULL,
+  version        text,
+  PRIMARY KEY (id)
+);
+CREATE INDEX IF NOT EXISTS idx_stage_document_requirement_stage
+  ON stage_document (requirement_id, stage_id);

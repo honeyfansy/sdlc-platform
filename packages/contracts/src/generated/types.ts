@@ -8,6 +8,32 @@
  * 聚合根：20 个契约 schema 的 definitions 容器（仅用于代码生成，不做校验）
  */
 /**
+ * 给 AI 的 schema 文档（架构/设计阶段的机器可读产物：工程、git 仓库、分支、测试服务依赖）
+ */
+export interface ArchitectureSchema {
+  projectId: string;
+  /**
+   * git 仓库地址（AI 写代码前 clone）
+   */
+  repo: string;
+  /**
+   * 分支名（架构/设计文档里定义）
+   */
+  branch: string;
+  /**
+   * 测试所需运行服务/依赖关系
+   */
+  services?: string[];
+  /**
+   * CI 构建命令（CI 融入开发/测试阶段）
+   */
+  buildCommand?: string;
+  /**
+   * 测试命令
+   */
+  testCommand?: string;
+}
+/**
  * 契约#2 产物引用（Claim Check）
  */
 export interface ArtifactRef {
@@ -31,6 +57,24 @@ export interface MetaHeader {
   based_on: {
     [k: string]: string;
   };
+}
+/**
+ * 代码评审结论（小循环 CR 阶段的产物：独立评审者「第二双眼睛」输出的结构化结论）
+ */
+export interface CodeReviewResult {
+  /**
+   * pass=放行 / reject=打回开发
+   */
+  verdict: 'pass' | 'reject';
+  comments: {
+    id: string;
+    severity: 'blocker' | 'major' | 'minor' | 'nit';
+    /**
+     * 问题位置（文件/行号）
+     */
+    location?: string;
+    message: string;
+  }[];
 }
 /**
  * FR-01 审批/重跑命令统一信封（幂等）
@@ -246,7 +290,32 @@ export interface StageContext {
   stageId: 'prepare' | 'req' | 'arch' | 'test-prep' | 'test-case' | 'dev' | 'test' | 'doc' | 'cicd';
   stageInputs: ArtifactRef[];
   goalRef?: string;
+  /**
+   * 上游阶段人上传的文档正文（文档驱动 SDLC：AI/校验据此读上游文档实际内容）
+   */
+  documents?: {
+    stageId: string;
+    title: string;
+    content: string;
+  }[];
   traceId: string;
+}
+/**
+ * 人上传/粘贴的阶段文档（文档驱动 SDLC：每个阶段一份独立文档，产品随时上传/粘贴）
+ */
+export interface StageDocument {
+  id: string;
+  requirementId: string;
+  stageId: string;
+  title: string;
+  content: string;
+  /**
+   * paste=粘贴文本框 / file=上传文件（二选一）
+   */
+  contentType: 'paste' | 'file';
+  uploadedBy: string;
+  uploadedAt: string;
+  version?: string;
 }
 /**
  * 契约#1 执行单元输出
@@ -257,6 +326,24 @@ export interface StageResult {
   gateReport?: GateReport;
   failure?: Failure;
   metrics: Metrics;
+}
+/**
+ * 测试结果报告（测试阶段的产物：通过/失败清单 + 覆盖率 + 成功/失败率统计）
+ */
+export interface TestResultReport {
+  total: number;
+  passed: number;
+  failed: number;
+  coverage: number;
+  /**
+   * 成功率（%）；100% 才算通过，除非阶段级放行开关
+   */
+  passRate: number;
+  cases: {
+    name: string;
+    status: 'passed' | 'failed' | 'skipped';
+    message?: string;
+  }[];
 }
 /**
  * 契约#5 观测事件（span 树节点）
