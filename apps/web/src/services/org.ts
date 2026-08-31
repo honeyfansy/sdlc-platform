@@ -52,7 +52,8 @@ export interface Requirement {
   projectId: string;
   title: string;
   description?: string;
-  teamId: string;
+  /** 团队数据源已改为全部自维护；需求可不归属团队（可选）。 */
+  teamId?: string;
   ownerId: string;
   priority?: string;
   dueDate?: string;
@@ -73,7 +74,8 @@ export interface StageAssignmentInput {
 export interface CreateRequirementInput {
   title: string;
   description?: string;
-  teamId: string;
+  /** 可选：不传则需求不归属团队。 */
+  teamId?: string;
   ownerId: string;
   priority?: string;
   dueDate?: string;
@@ -129,6 +131,13 @@ export function addTeamMember(teamId: string, userId: string, role: 'lead' | 'me
     method: 'PUT',
     data: { userId, role },
   });
+}
+
+export function removeTeamMember(teamId: string, userId: string): Promise<{ ok: boolean }> {
+  return dlcRequest<{ ok: boolean }>(
+    `/api/v1/teams/${encodeURIComponent(teamId)}/members/${encodeURIComponent(userId)}`,
+    { method: 'DELETE' },
+  );
 }
 
 // ===========================================================================

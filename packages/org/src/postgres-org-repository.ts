@@ -355,7 +355,7 @@ interface RequirementRow {
   project_id: string;
   title: string;
   description: string | null;
-  team_id: string;
+  team_id: string | null;
   owner_id: string;
   priority: string | null;
   due_date: string | null;
@@ -375,7 +375,7 @@ function rowToRequirement(row: RequirementRow): Requirement {
     projectId: row.project_id,
     title: row.title,
     ...(row.description != null ? { description: row.description } : {}),
-    teamId: row.team_id,
+    ...(row.team_id != null ? { teamId: row.team_id } : {}),
     ownerId: row.owner_id,
     ...(row.priority != null ? { priority: row.priority } : {}),
     ...(row.due_date != null ? { dueDate: row.due_date } : {}),
@@ -422,7 +422,7 @@ class PostgresRequirementRepository {
         req.projectId,
         req.title,
         req.description ?? null,
-        req.teamId,
+        req.teamId ?? null,
         req.ownerId,
         req.priority ?? null,
         req.dueDate ?? null,

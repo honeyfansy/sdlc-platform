@@ -31,8 +31,11 @@ export default defineConfig({
       path: '/requirements',
       component: './Requirements',
     },
-    // 「团队管理」已隐藏（团队数据来自钉钉通讯录同步；自维护 vs 只读方向待定，见会话讨论）
-    // { name: '团队管理', path: '/teams', component: './Teams' },
+    {
+      name: '团队管理',
+      path: '/teams',
+      component: './Teams',
+    },
     {
       name: '看板',
       path: '/dashboard',

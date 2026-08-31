@@ -69,7 +69,8 @@ export interface Requirement {
   projectId: string;
   title: string;
   description?: string;
-  teamId: string;
+  /** 可选：无团队的需求（创建时只选模板、不选团队） */
+  teamId?: string;
   /** 需求负责人（全生命周期 1 人） */
   ownerId: string;
   /** 优先级（高/中/低，自由文本） */

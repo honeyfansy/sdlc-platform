@@ -154,7 +154,8 @@ interface CreateRequirementBody {
   projectId?: string;
   title: string;
   description?: string;
-  teamId: string;
+  /** 可选：创建时只选模板、不选团队的需求可省略（需求可无团队） */
+  teamId?: string;
   ownerId: string;
   priority?: string;
   dueDate?: string;
@@ -568,7 +569,9 @@ export function registerOrgRoutes(app: FastifyInstance, deps: OrgRoutesDeps): vo
   app.post('/api/v1/requirements', async (request) => {
     const body = (request.body ?? {}) as CreateRequirementBody;
     const title = requireString(body.title, 'title');
-    const teamId = requireString(body.teamId, 'teamId');
+    // 团队可选：创建时只选模板、不选团队的需求可省略 teamId（需求可无团队）
+    const teamId =
+      typeof body.teamId === 'string' && body.teamId.trim() !== '' ? body.teamId.trim() : undefined;
     const ownerId = requireString(body.ownerId, 'ownerId');
 
     const id = uuid();
@@ -578,14 +581,16 @@ export function registerOrgRoutes(app: FastifyInstance, deps: OrgRoutesDeps): vo
     }
 
     // 选模板带出阶段：显式选择（表单选 org 模板 templateId / 显式 templateRefId）优先，
-    // 否则按团队挂载链「二级 > 一级 > 默认」解析（resolveTeamTemplate：团队自己挂的模板
-    // 优先，其次父团队（一级）挂的，再回退默认 dlc/default-flow）。
+    // 否则有团队时按团队挂载链「二级 > 一级 > 默认」解析（resolveTeamTemplate：团队自己挂的模板
+    // 优先，其次父团队（一级）挂的，再回退默认 dlc/default-flow）；无团队时直接用默认模板引用兜底。
     // 缺口①：统一存 flow 的 FlowTemplate id —— org 模板 code ↔ flow id 映射（dlc/{code}，
     // 如 default-flow ↔ dlc/default-flow，见 @dlc/orc-flow DEFAULT_TEMPLATE），使 compose 的
     // resolveTemplate 能按 templateRefId 在流程模板仓库查到对应 FlowTemplate。
-    const team = await org.teams.get(teamId);
-    if (team === undefined) throw new OrgNotFoundError(`团队不存在: ${teamId}`);
-    const parent = team.parentId ? await org.teams.get(team.parentId) : undefined;
+    const team = teamId !== undefined ? await org.teams.get(teamId) : undefined;
+    if (teamId !== undefined && team === undefined) {
+      throw new OrgNotFoundError(`团队不存在: ${teamId}`);
+    }
+    const parent = team?.parentId ? await org.teams.get(team.parentId) : undefined;
     const template = body.templateId ? await org.templates.get(body.templateId) : undefined;
     const flowRefId = (code: string): string => (code.startsWith('dlc/') ? code : `dlc/${code}`);
     const rawRefId = body.templateRefId?.trim();
@@ -600,14 +605,14 @@ export function registerOrgRoutes(app: FastifyInstance, deps: OrgRoutesDeps): vo
           ? { templateRefId: flowRefId(template.code), templateRefVersion: template.version }
           : undefined;
     const { templateRefId, templateRefVersion } =
-      explicitRef ?? resolveTeamTemplate(team, parent, DEFAULT_TEMPLATE_REF);
+      explicitRef ?? (team ? resolveTeamTemplate(team, parent, DEFAULT_TEMPLATE_REF) : DEFAULT_TEMPLATE_REF);
 
     const req: Requirement = {
       id,
       projectId,
       title,
       ...(body.description?.trim() ? { description: body.description.trim() } : {}),
-      teamId,
+      ...(teamId !== undefined ? { teamId } : {}),
       ownerId,
       ...(body.priority?.trim() ? { priority: body.priority.trim() } : {}),
       ...(body.dueDate?.trim() ? { dueDate: body.dueDate.trim() } : {}),

@@ -69,7 +69,7 @@ CREATE TABLE IF NOT EXISTS requirement (
   project_id           text        NOT NULL,
   title                text        NOT NULL,
   description          text,
-  team_id              text        NOT NULL,
+  team_id              text,
   owner_id             text        NOT NULL,
   priority             text,
   due_date             text,
@@ -171,3 +171,6 @@ CREATE TABLE IF NOT EXISTS stage_document (
 );
 CREATE INDEX IF NOT EXISTS idx_stage_document_requirement_stage
   ON stage_document (requirement_id, stage_id);
+
+-- 需求可无团队（创建时只选模板）：既有部署幂等迁移，重复执行无副作用
+ALTER TABLE requirement ALTER COLUMN team_id DROP NOT NULL;

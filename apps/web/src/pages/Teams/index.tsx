@@ -14,7 +14,7 @@ import {
   Tag,
   Typography,
 } from 'antd';
-import { SyncOutlined, UserAddOutlined } from '@ant-design/icons';
+import { UserAddOutlined } from '@ant-design/icons';
 import type { ColumnsType } from 'antd/es/table';
 import {
   addTeamMember,
@@ -25,14 +25,14 @@ import {
   getTemplates,
   getUsers,
   register,
-  syncDingtalkUsers,
+  removeTeamMember,
   type RequirementTemplate,
   type Team,
   type TeamMember,
   type TeamNode,
   type User,
 } from '@/services/org';
-import { getErrorMessage, getHttpStatus } from '@/utils/error';
+import { getErrorMessage } from '@/utils/error';
 
 /** 团队挂载模板的展示解析：自己挂的 > 父团队（一级）挂的 > 默认。 */
 function resolveTeamTemplateRef(team: Team, parent?: Team): string {
@@ -59,7 +59,6 @@ export default function Teams() {
   const [regForm] = Form.useForm<{ username: string; password: string; name?: string }>();
   const [registerOpen, setRegisterOpen] = useState(false);
   const [registering, setRegistering] = useState(false);
-  const [syncing, setSyncing] = useState(false);
 
   const loadTeams = useCallback(async () => {
     try {
@@ -139,30 +138,21 @@ export default function Teams() {
     }
   };
 
-  /**
-   * 同步钉钉用户（A2）：POST /api/v1/auth/dingtalk/sync（幂等 upsert，返回新建统计）；
-   * 未配置 DINGTALK_* → 503，单独提示配置缺失。
-   */
-  const handleDingtalkSync = async () => {
-    setSyncing(true);
+  /** 移除团队成员：DELETE /api/v1/teams/:id/members/:userId，成功后刷新成员列表。 */
+  const handleRemoveMember = async (member: TeamMember) => {
+    if (!drawerTeam) return;
     try {
-      const stats = await syncDingtalkUsers();
-      message.success(
-        `钉钉同步完成：新增用户 ${stats.syncedUsers}、团队 ${stats.syncedTeams}、成员 ${stats.syncedMembers}`,
-      );
-      await loadUsers();
+      await removeTeamMember(drawerTeam.id, member.userId);
+      message.success('成员已移除');
+      setMembers(await getTeamMembers(drawerTeam.id));
     } catch (err) {
-      if (getHttpStatus(err) === 503) {
-        message.error('钉钉未配置（DINGTALK_* 环境变量缺失），无法同步');
-      } else {
-        message.error(getErrorMessage(err));
-      }
-    } finally {
-      setSyncing(false);
+      message.error(err instanceof Error ? err.message : String(err));
     }
   };
 
-  /** 手动添加用户（A2）：走 POST /api/v1/auth/register 创建本地账号。 */
+  /**
+   * 手动添加用户（A2）：走 POST /api/v1/auth/register 创建本地账号。
+   */
   const handleRegisterUser = async () => {
     let values: { username: string; password: string; name?: string };
     try {
@@ -236,6 +226,16 @@ export default function Teams() {
       width: 100,
       render: (v: TeamMember['role']) =>
         v === 'lead' ? <Tag color="blue">团队负责人</Tag> : <Tag>成员</Tag>,
+    },
+    {
+      title: '操作',
+      key: 'action',
+      width: 80,
+      render: (_, m) => (
+        <Button size="small" danger onClick={() => void handleRemoveMember(m)}>
+          移除
+        </Button>
+      ),
     },
   ];
 
@@ -322,7 +322,7 @@ export default function Teams() {
               description={
                 <>
                   GET /api/v1/users 当前只返回了管理员/空列表 —— 属后端用户数据问题，前端仅如实展示。
-                  可通过下方「同步钉钉用户」从钉钉通讯录导入，或「手动添加用户」创建本地账号（register）。
+                  可通过「手动添加用户」创建本地账号，或由钉钉登录时自动建号。
                 </>
               }
             />
@@ -353,9 +353,6 @@ export default function Teams() {
             </Form>
           </Space.Compact>
           <Space wrap>
-            <Button icon={<SyncOutlined />} loading={syncing} onClick={() => void handleDingtalkSync()}>
-              同步钉钉用户
-            </Button>
             <Button
               icon={<UserAddOutlined />}
               onClick={() => {
