@@ -174,3 +174,6 @@ CREATE INDEX IF NOT EXISTS idx_stage_document_requirement_stage
 
 -- 需求可无团队（创建时只选模板）：既有部署幂等迁移，重复执行无副作用
 ALTER TABLE requirement ALTER COLUMN team_id DROP NOT NULL;
+
+-- max_impact 高影响需求标注（WBS 4.4）：补列幂等迁移（旧库缺此列，CREATE TABLE IF NOT EXISTS 不补列）
+ALTER TABLE requirement ADD COLUMN IF NOT EXISTS max_impact boolean;
