@@ -51,12 +51,13 @@ import { HITLOrchestratorImpl } from '@dlc/orc-human';
 import {
   DEFAULT_TEMPLATE,
   FlowEngineImpl,
+  InMemoryValidationHistory,
   PostgresAuditRepository,
   PostgresPipelineStateStore,
   ensureAuditLogSchema,
   ensureProjectSnapshotSchema,
 } from '@dlc/orc-flow';
-import type { AuditRepository, FlowEngineOptions } from '@dlc/orc-flow';
+import type { AuditRepository, FlowEngineOptions, ValidationHistory } from '@dlc/orc-flow';
 import { ObservabilityImpl } from '@dlc/observability';
 import { SidecarHttpClient } from '@dlc/tool-client';
 import { InMemoryQualityArchive, type RequirementLearningArchive } from '@dlc/quality-archive';
@@ -150,6 +151,8 @@ export interface ComposedRuntime {
   promptLibrary: PromptLibrary;
   /** 知识库（G-01 / WBS 3.3：条目 CRUD + 检索 + AI 写回 + 导入；G-21 知识导入数据源）。 */
   knowledgeLibrary: KnowledgeLibrary;
+  /** 校验历史（缺口⑤：每次校验留痕，按需求查询/diff/导出）。 */
+  validationHistory: ValidationHistory;
 }
 
 /**
@@ -226,6 +229,9 @@ export async function assemble(options: AssembleOptions = {}): Promise<ComposedR
     },
   };
 
+  // 校验历史（缺口⑤）：每次校验留痕，按需求查询/diff/导出。
+  const validationHistory = new InMemoryValidationHistory();
+
   const flowEngineOptions: FlowEngineOptions = {
     gateChain,
     hitlOrchestrator,
@@ -241,6 +247,7 @@ export async function assemble(options: AssembleOptions = {}): Promise<ComposedR
       : {}),
     qualityArchive,
     stageDocumentSource,
+    validationHistory,
     gateManualStages: options.gateManualStages ?? false, // 阶段 2 门控调度（生产 server.ts 显式 true）
     ...(options.namespace !== undefined ? { namespace: options.namespace } : {}),
     ...(options.now !== undefined ? { now: options.now } : {}),
@@ -260,5 +267,6 @@ export async function assemble(options: AssembleOptions = {}): Promise<ComposedR
     qualityArchive,
     promptLibrary,
     knowledgeLibrary,
+    validationHistory,
   };
 }

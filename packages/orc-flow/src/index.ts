@@ -54,6 +54,13 @@ export {
   ensureAuditLogSchema,
   type PostgresAuditRepositoryOptions,
 } from './postgres-audit-repository.js';
+// 校验历史（缺口⑤）：append-only 校验留痕（内存 MVP；真实 DB 接线留集成阶段）。
+export {
+  InMemoryValidationHistory,
+  type ValidationHistory,
+  type ValidationOutcome,
+  type ValidationRecord,
+} from './validation-history.js';
 // SK-04 测试环节（B2）：档位分类 / 承诺登记 / 双时点调度 / L1 检查（见 src/sk04/README.md）。
 export * from './sk04/index.js';
 export {

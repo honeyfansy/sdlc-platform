@@ -69,6 +69,7 @@ import { bumpVersion, compareVersions, StageStateMachine } from './state-machine
 import { buildExecutionPlan, isStageReady, type ExecutionPlan } from './template-interpreter.js';
 import type { PipelineStateStore } from './pipeline-state-store.js';
 import type { AuditRecord, AuditRepository } from './audit-repository.js';
+import type { ValidationHistory, ValidationRecord } from './validation-history.js';
 
 /** 引擎构造注入项（除 6 个服务接口外，含可覆写的 namespace / 模板解析 / 时钟，便于测试与多租户）。 */
 export interface FlowEngineOptions {
@@ -103,6 +104,13 @@ export interface FlowEngineOptions {
    * （审计旁路，与观测 emit() 同风格）。
    */
   auditRepository?: AuditRepository;
+  /**
+   * 可选：校验历史（缺口⑤：append-only 校验留痕，门禁 block/pass/flag + transitionStage
+   * post hook 自检）。缺省 undefined = 不记录（向后兼容，现有用例零改动）。注入后每次
+   * 校验 append 一条 ValidationRecord；append 失败只记日志不阻断主流程（校验历史是
+   * **旁路**，append-only，与 audit()/emit() 同风格）。
+   */
+  validationHistory?: ValidationHistory;
   /**
    * 可选：产物质量档案（M-QA-01，WBS 4.4：质量档案 + 学习闭环输入）。
    * 缺省 undefined = 不记录（向后兼容，现有用例零改动）。注入后每个阶段终态
@@ -173,6 +181,7 @@ export class FlowEngineImpl implements FlowEngine {
   private readonly now: () => string;
   private readonly pipelineStateStore: PipelineStateStore | undefined;
   private readonly auditRepository: AuditRepository | undefined;
+  private readonly validationHistory: ValidationHistory | undefined;
   private readonly qualityArchive: QualityArchive | undefined;
   private readonly hookRuntime: HookRuntime | undefined;
   private readonly stageDocumentSource: StageDocumentSource | undefined;
@@ -181,6 +190,8 @@ export class FlowEngineImpl implements FlowEngine {
   private readonly resolveStageInputFilter:
     | ((stageId: string) => string[] | undefined)
     | undefined;
+  /** 校验历史记录 id 的进程内单调计数器（vh-<seq>，缺口⑤）。 */
+  private validationSeq = 0;
 
   constructor(options: FlowEngineOptions) {
     this.namespace = options.namespace ?? DEFAULT_NAMESPACE;
@@ -194,6 +205,7 @@ export class FlowEngineImpl implements FlowEngine {
     this.now = options.now ?? (() => new Date().toISOString());
     this.pipelineStateStore = options.pipelineStateStore;
     this.auditRepository = options.auditRepository;
+    this.validationHistory = options.validationHistory;
     this.qualityArchive = options.qualityArchive;
     this.hookRuntime = options.hookRuntime;
     this.stageDocumentSource = options.stageDocumentSource;
@@ -392,30 +404,49 @@ export class FlowEngineImpl implements FlowEngine {
     });
     const now = this.now();
 
+    // 先 start（pending→in-progress）：post hook 自检与落态都要求非 pending（与 runStage 同语义；
+    // 自检不通过时 block 从 in-progress 转移——修复原实现 block(pending) 被状态机拒绝的问题）。
+    const running = this.machine.start(stage, now);
+    runtime.stages[input.stageId] = running;
+
     // post hook 自检：校验人上传的文档（若注入 hookRuntime 且该阶段配置了 postHooks）。
+    // postHookValidated 标记本轮确实发生了校验（有 postHooks 才留痕 pass，缺口⑤）。
+    let postHookValidated = false;
     if (this.hookRuntime !== undefined && cfg.postHooks && cfg.postHooks.length > 0) {
+      postHookValidated = true;
       const docs = await this.collectStageDocuments(runtime, input.stageId);
       const res = await this.hookRuntime.runHooks('post', input.stageId, {
         artifacts: docs.map((d) => d.content),
       });
       if (!res.ok) {
         runtime.stages[input.stageId] = this.machine.block(
-          stage,
+          running,
           { code: 'HOOK_POST_BLOCKED', reason: res.violations.join('; '), retryable: true },
           now,
         );
         await this.emit(runtime, 'gate', input.stageId, 'blocked', { decidedBy: 'hook' });
+        await this.recordValidation(runtime, input.stageId, {
+          outcome: 'block',
+          violations: [...res.violations],
+          decidedBy: 'hook',
+        });
         await this.emit(runtime, 'stage-end', input.stageId, 'blocked');
         await this.persist(runtime);
         return;
       }
     }
 
-    // 通过 → done（manual 阶段无 AI 产物，artifacts 空）。先 start(pending→in-progress) 再 complete。
-    const running = this.machine.start(stage, now);
+    // 通过 → done（manual 阶段无 AI 产物，artifacts 空）。
     runtime.stages[input.stageId] = this.machine.complete({ ...running, artifacts: [] }, now);
     await this.emit(runtime, 'stage-end', input.stageId, 'done');
     await this.audit(runtime, { action: 'stage-done', actor: 'human', stageId: input.stageId });
+    if (postHookValidated) {
+      await this.recordValidation(runtime, input.stageId, {
+        outcome: 'pass',
+        violations: [],
+        decidedBy: 'hook',
+      });
+    }
     await this.advance(runtime);
     await this.persist(runtime);
   }
@@ -712,6 +743,14 @@ export class FlowEngineImpl implements FlowEngine {
         stageId,
         reason: failure.reason,
       });
+      await this.recordValidation(runtime, stageId, {
+        outcome: 'block',
+        violations: collectValidationViolations(result, gateReport),
+        decidedBy: gateDecidedBy(result, gateReport),
+        ...(result.artifacts[0]?.version !== undefined
+          ? { artifactVersion: result.artifacts[0].version }
+          : {}),
+      });
       await this.persist(runtime); // blocked 落态快照外置
       await this.recordQuality(runtime, stageId, ctx, cfg, result, 'blocked');
       return;
@@ -774,6 +813,11 @@ export class FlowEngineImpl implements FlowEngine {
         stageId,
         reason: failure.reason,
       });
+      await this.recordValidation(runtime, stageId, {
+        outcome: 'block',
+        violations: [failure.reason ?? '门禁结果缺失/未审阅，禁止直接合并'],
+        decidedBy: gateReport?.decidedBy ?? 'system',
+      });
       await this.persist(runtime); // NO_BLIND_MERGE blocked 落态快照外置
       await this.recordQuality(runtime, stageId, ctx, cfg, result, 'blocked');
       return;
@@ -788,6 +832,13 @@ export class FlowEngineImpl implements FlowEngine {
     await this.audit(runtime, { action: 'stage-done', actor: 'system', stageId });
     await this.persist(runtime); // done 落态快照外置
     await this.recordQuality(runtime, stageId, ctx, cfg, result, 'done');
+    // 门禁 pass 点（缺口⑤）：decision=pass → pass；decision=flag → flag（标记风险但放行）。
+    await this.recordValidation(runtime, stageId, {
+      outcome: gateReport.decision === 'flag' ? 'flag' : 'pass',
+      violations: collectValidationViolations(result, gateReport),
+      decidedBy: gateReport.decidedBy ?? 'gate',
+      ...(stored[0]?.version !== undefined ? { artifactVersion: stored[0].version } : {}),
+    });
   }
 
   /** 记录产物引用：以产物库 head + 上轮快照为版本基准，保证版本单调不减（Claim Check；内容写入在集成阶段由边车完成）。 */
@@ -920,6 +971,49 @@ export class FlowEngineImpl implements FlowEngine {
   }
 
   /**
+   * 校验历史旁路（append-only，缺口⑤）：校验点（门禁 block/pass/flag、transitionStage
+   * post hook 自检）append 一条 ValidationRecord。与 audit()/emit() 同风格——**校验历史
+   * 故障响亮记日志但不抛**，不阻断主流程；缺省无仓储 = no-op（向后兼容）。
+   * id 为进程内单调递增（vh-<seq>，同阶段同次校验多次记录不冲突）；timestamp 用引擎
+   * 时钟 this.now()（跨实例对齐确定性测试）。projectId/traceId 自动取 runtime。
+   */
+  private async recordValidation(
+    runtime: WorkflowRuntime,
+    stageId: string,
+    input: {
+      outcome: ValidationRecord['outcome'];
+      violations: string[];
+      decidedBy: string;
+      artifactVersion?: string;
+    },
+  ): Promise<void> {
+    if (this.validationHistory === undefined) return;
+    const now = this.now();
+    this.validationSeq += 1;
+    const record: ValidationRecord = {
+      id: `vh-${String(this.validationSeq).padStart(6, '0')}`,
+      projectId: runtime.projectId,
+      stageId,
+      traceId: traceIdFor(runtime.workflowId, stageId),
+      outcome: input.outcome,
+      violations: [...input.violations],
+      decidedBy: input.decidedBy,
+      timestamp: now,
+      ...(input.artifactVersion !== undefined ? { artifactVersion: input.artifactVersion } : {}),
+    };
+    try {
+      await this.validationHistory.append(record);
+    } catch (err) {
+      // 校验历史旁路：故障响亮记日志，不阻断状态转移主流程（与 audit()/emit() 同风格）。
+      console.error(
+        `[validation-history] 校验历史写入失败（stage=${stageId} outcome=${input.outcome} project=${runtime.projectId}）: ${
+          err instanceof Error ? err.message : String(err)
+        }`,
+      );
+    }
+  }
+
+  /**
    * 质量档案旁路（append-only，M-QA-01 WBS 4.4 学习闭环输入）：阶段终态
    * （done/blocked/failed）记录一次产物质量（BHS + 成败记录）。与 audit()/emit() 同风格——
    * **质量档案故障响亮记日志但不抛**，不阻断主流程；缺省无仓储 = no-op（向后兼容）。
@@ -999,6 +1093,48 @@ function traceIdFor(workflowId: string, stageId: string | undefined): string {
  */
 function requireReviewedGate(report: GateReport | undefined): boolean {
   return report !== undefined && (report.decision === 'pass' || report.decision === 'flag');
+}
+
+/**
+ * 校验违规明细（缺口⑤）：门禁/hook 校验结论的 violations 收集——
+ * - hook/执行阻断（result.failure.reason 已把 violations join('; ')）→ 单条摘要；
+ * - 门禁报告（L1 errors / L2 violations / L3 风险标记）→ 逐条展开；
+ * - 无违规（pass）→ 空数组。
+ */
+function collectValidationViolations(
+  result: StageResult,
+  gateReport: GateReport | undefined,
+): string[] {
+  if (result.failure?.reason !== undefined && result.failure.reason.trim() !== '') {
+    return [result.failure.reason];
+  }
+  if (gateReport !== undefined) {
+    const violations: string[] = [];
+    if (gateReport.l1?.errors !== undefined && gateReport.l1.errors.length > 0) {
+      violations.push(...gateReport.l1.errors);
+    }
+    if (gateReport.l2?.violations !== undefined && gateReport.l2.violations.length > 0) {
+      violations.push(...gateReport.l2.violations);
+    }
+    if (gateReport.l3?.flagged === true) {
+      violations.push(
+        `L3 风险标记（score=${gateReport.l3.score ?? '-'} risk=${gateReport.l3.risk ?? '-'}）`,
+      );
+    }
+    return violations;
+  }
+  return [];
+}
+
+/** 校验裁决者（缺口⑤）：hook 阻断 → 'hook'；门禁 → gateReport.decidedBy；未知 → 'gate'。 */
+function gateDecidedBy(result: StageResult, gateReport: GateReport | undefined): string {
+  if (
+    result.failure?.code === 'HOOK_PRE_BLOCKED' ||
+    result.failure?.code === 'HOOK_POST_BLOCKED'
+  ) {
+    return 'hook';
+  }
+  return gateReport?.decidedBy ?? 'gate';
 }
 
 /** 组装 StageState.failure（FAILED/GATE_BLOCKED/执行失败统一入口）。 */

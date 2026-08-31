@@ -36,7 +36,8 @@ import type {
   TransitionStageInput,
 } from '@dlc/contracts-internal';
 import { StageNotFoundError, StateGuardError, WorkflowNotFoundError } from '@dlc/orc-flow';
-import type { AuditRepository, FlowEngineImpl } from '@dlc/orc-flow';
+import type { AuditRepository, FlowEngineImpl, ValidationHistory } from '@dlc/orc-flow';
+import { registerValidationHistoryRoutes } from './validation-history-routes.js';
 import {
   artifactPutBodySchema,
   paramsSchema,
@@ -71,6 +72,8 @@ export interface AppDeps {
   knowledgeLibrary: KnowledgeLibrary;
   /** 质量档案（M-QA-01：BHS+成败记录 + 学习闭环按需求评估）。 */
   qualityArchive: RequirementLearningArchive;
+  /** 校验历史（缺口⑤：每次校验留痕，按需求查询/diff/导出）。 */
+  validationHistory: ValidationHistory;
   /** 审计仓储（Postgres 时供日志查询；测试无 pool 时 undefined）。 */
   auditRepository?: AuditRepository;
 }
@@ -239,6 +242,12 @@ export function buildApp(deps: AppDeps, options: BuildAppOptions = {}): FastifyI
     qualityArchive: deps.qualityArchive,
     knowledgeLibrary: deps.knowledgeLibrary,
   });
+
+  // =========================================================================
+  // 校验历史（缺口⑤：按需求查询校验记录 + diff 比对 + 下载导出）
+  // =========================================================================
+
+  registerValidationHistoryRoutes(app, { validationHistory: deps.validationHistory });
 
   // =========================================================================
   // 观测 / 日志排查（观测诊断 + 最近审计记录）

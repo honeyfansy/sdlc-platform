@@ -77,6 +77,11 @@ export default defineConfig({
       component: './StageDocuments',
     },
     {
+      name: '校验历史',
+      path: '/validation-history',
+      component: './ValidationHistory',
+    },
+    {
       name: '观测/日志',
       path: '/observability',
       component: './Observability',

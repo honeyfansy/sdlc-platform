@@ -37,6 +37,10 @@ import { FlowEngineImpl } from '../src/flow-engine.js';
 import { DEFAULT_TEMPLATE } from '../src/default-template.js';
 import type { PipelineStateStore } from '../src/pipeline-state-store.js';
 import type { AuditRepository } from '../src/audit-repository.js';
+import {
+  InMemoryValidationHistory,
+  type ValidationHistory,
+} from '../src/validation-history.js';
 
 /** 可手动放行/拒绝的 Promise（用于把某阶段「挂起」在 in-progress，测 applyPause）。 */
 class Deferred<T> {
@@ -331,6 +335,8 @@ export interface Harness {
   tool: MemoryToolExecutor;
   obs: MemoryObservability;
   hooks: MemoryHookRuntime;
+  /** 校验历史（缺口⑤）：缺省注入 InMemoryValidationHistory（测试可读记录断言）。 */
+  validationHistory: ValidationHistory;
   /** 确定性时钟（每调用 +1 秒，保证 spanId/timestamp 不冲突）。 */
   clock: () => string;
 }
@@ -344,6 +350,8 @@ export function createHarness(opts?: {
   pipelineStateStore?: PipelineStateStore;
   /** 可选：注入审计日志仓储（审计链落库验证用）。 */
   auditRepository?: AuditRepository;
+  /** 可选：注入校验历史仓储（缺口⑤；缺省注入 InMemoryValidationHistory）。 */
+  validationHistory?: ValidationHistory;
   /** 可选：注入阶段 hook 执行器（M-HOOK-01；缺省注入 MemoryHookRuntime）。 */
   hookRuntime?: HookRuntime;
   /** 门控调度开关（阶段 2）：true 时 manual 阶段不自动 advance，等 transitionStage。 */
@@ -358,6 +366,7 @@ export function createHarness(opts?: {
   const tool = new MemoryToolExecutor();
   const obs = new MemoryObservability();
   const hooks = opts?.hookRuntime ?? new MemoryHookRuntime();
+  const validationHistory = opts?.validationHistory ?? new InMemoryValidationHistory();
   let tick = 0;
   const clock = () => {
     const s = String(tick++ % 60).padStart(2, '0');
@@ -369,6 +378,7 @@ export function createHarness(opts?: {
     maxRollbacks: opts?.maxRollbacks,
     pipelineStateStore: opts?.pipelineStateStore,
     auditRepository: opts?.auditRepository,
+    validationHistory,
     hookRuntime: hooks,
     gateManualStages: opts?.gateManualStages,
     resolveStageInputFilter: opts?.resolveStageInputFilter,
@@ -380,7 +390,7 @@ export function createHarness(opts?: {
     observability: obs,
     now: clock,
   });
-  return { engine, gate, hitl, store, config, tool, obs, hooks, clock };
+  return { engine, gate, hitl, store, config, tool, obs, hooks, validationHistory, clock };
 }
 
 /** 轮询等待条件成立（测试用，带超时）。 */
