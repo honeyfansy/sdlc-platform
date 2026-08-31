@@ -21,7 +21,6 @@ import {
   createRequirement,
   getApprovals,
   getRequirements,
-  getTeams,
   getTemplates,
   getUsers,
   startRequirement,
@@ -30,7 +29,6 @@ import {
   type RequirementTemplate,
   type StageApprovalStatus,
   type StageAssignmentInput,
-  type Team,
   type User,
 } from '@/services/org';
 import { loadCurrentUser } from '@/utils/auth';
@@ -62,7 +60,6 @@ function stagesFromTemplate(template?: RequirementTemplate): StageAssignmentInpu
 export default function Requirements() {
   const { message } = App.useApp();
   const currentUser = useMemo(() => loadCurrentUser(), []);
-  const [teams, setTeams] = useState<Team[]>([]);
   const [requirements, setRequirements] = useState<Requirement[]>([]);
   const [users, setUsers] = useState<User[]>([]);
   const [loading, setLoading] = useState(false);
@@ -80,9 +77,6 @@ export default function Requirements() {
   const [detailReq, setDetailReq] = useState<Requirement>();
 
   useEffect(() => {
-    getTeams()
-      .then(setTeams)
-      .catch(() => message.error('加载团队失败'));
     getTemplates()
       .then(setTemplates)
       .catch(() => setTemplates([]));
@@ -197,12 +191,6 @@ export default function Requirements() {
 
   const columns: ColumnsType<Requirement> = [
     { title: '标题', dataIndex: 'title', ellipsis: true },
-    {
-      title: '团队',
-      dataIndex: 'teamId',
-      width: 120,
-      render: (id?: string) => teams.find((t) => t.id === id)?.name ?? (id ?? '-'),
-    },
     {
       title: '当前阶段',
       dataIndex: 'currentStage',
