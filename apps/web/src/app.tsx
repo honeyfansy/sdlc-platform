@@ -1,8 +1,9 @@
 // 运行时配置
 
 import { history, type RunTimeLayoutConfig } from '@umijs/max';
-import { App as AntdApp } from 'antd';
-import { loadCurrentUser } from '@/utils/auth';
+import { App as AntdApp, Avatar, Dropdown, Space } from 'antd';
+import { LogoutOutlined, UserOutlined } from '@ant-design/icons';
+import { clearCurrentUser, loadCurrentUser } from '@/utils/auth';
 
 /**
  * 用 antd <App> 包裹整棵应用树，使 message/modal/notification 走 context
@@ -34,6 +35,36 @@ export const layout: RunTimeLayoutConfig = () => {
     logo: 'https://img.alicdn.com/tfs/TB1YHEpwUT1gK0jSZFhXXaAtVXa-28-27.svg',
     menu: {
       locale: false,
+    },
+    avatarProps: {
+      render: () => {
+        const user = loadCurrentUser();
+        return (
+          <Dropdown
+            menu={{
+              items: [
+                {
+                  key: 'logout',
+                  icon: <LogoutOutlined />,
+                  label: '退出登录',
+                  danger: true,
+                },
+              ],
+              onClick: ({ key }) => {
+                if (key === 'logout') {
+                  clearCurrentUser();
+                  history.push('/login');
+                }
+              },
+            }}
+          >
+            <Space style={{ cursor: 'pointer', padding: '0 8px' }}>
+              <Avatar size="small" icon={<UserOutlined />} />
+              <span>{user?.name ?? '未登录'}</span>
+            </Space>
+          </Dropdown>
+        );
+      },
     },
   };
 };
