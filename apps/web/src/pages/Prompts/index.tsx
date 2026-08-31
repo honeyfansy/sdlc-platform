@@ -1,7 +1,8 @@
 import { useCallback, useEffect, useState } from 'react';
-import { App, Alert, Button, Card, Form, Input, Modal, Space, Table, Tag } from 'antd';
+import { App, Alert, Button, Card, Form, Input, Modal, Select, Space, Table, Tag } from 'antd';
 import type { ColumnsType } from 'antd/es/table';
 import { createPrompt, listPrompts, type PromptTemplate } from '@/services/prompt';
+import { STAGE_IDS, stageLabel } from '@/utils/stages';
 
 /**
  * G-20 prompt 模板库（WBS 5.4）：模板 id / name / stageId / version / tags 列表 + 简单新增。
@@ -36,7 +37,7 @@ export default function Prompts() {
   const columns: ColumnsType<PromptTemplate> = [
     { title: '模板 id', dataIndex: 'id', key: 'id', ellipsis: true },
     { title: '名称', dataIndex: 'name', key: 'name' },
-    { title: '阶段', dataIndex: 'stageId', key: 'stageId', width: 90 },
+    { title: '阶段', dataIndex: 'stageId', key: 'stageId', width: 110, render: (v: string) => stageLabel(v) },
     { title: '版本', dataIndex: 'version', key: 'version', width: 100 },
     {
       title: '标签',
@@ -139,7 +140,10 @@ export default function Prompts() {
             <Input placeholder="如 需求阶段提示词" />
           </Form.Item>
           <Form.Item name="stageId" label="阶段" rules={[{ required: true, message: '必填' }]}>
-            <Input placeholder="如 req / arch / dev / test / doc" />
+            <Select
+              placeholder="选择阶段"
+              options={STAGE_IDS.map((id) => ({ label: stageLabel(id), value: id }))}
+            />
           </Form.Item>
           <Form.Item name="version" label="版本" rules={[{ required: true, message: '必填' }]}>
             <Input placeholder="如 v1.0.0" />
