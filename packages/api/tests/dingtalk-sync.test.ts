@@ -11,6 +11,7 @@
 import { afterAll, beforeAll, describe, expect, it, vi } from 'vitest';
 import type { FastifyInstance } from 'fastify';
 import { assemble, buildApp, MockToolExecutor, type ComposedRuntime } from '../src/index.js';
+import { authHeader, registerUser } from './helpers.js';
 import type { Team } from '@dlc/org';
 
 /** 钉钉开放平台 mock：按 URL + body.dept_id 返回部门/用户（errcode 0 成功）。 */
@@ -87,6 +88,7 @@ describe('钉钉通讯录同步（子部门递归 + parent 关系）', () => {
   let app: FastifyInstance;
   let runtime: ComposedRuntime;
   let mock: ReturnType<typeof makeDingtalkMock>;
+  let token: string;
   const prevKey = process.env.DINGTALK_APP_KEY;
   const prevSecret = process.env.DINGTALK_APP_SECRET;
 
@@ -97,6 +99,8 @@ describe('钉钉通讯录同步（子部门递归 + parent 关系）', () => {
     process.env.DINGTALK_APP_SECRET = 'test-secret';
     runtime = await assemble({ toolExecutor: new MockToolExecutor() });
     app = await buildApp(runtime);
+    // POST /auth/dingtalk/sync 挂 requireAuth 后，写请求需带 Bearer 头（register 返回 {user,token}）。
+    token = (await registerUser(app, 'dingtalk-sync')).token;
   });
 
   afterAll(async () => {
@@ -112,7 +116,7 @@ describe('钉钉通讯录同步（子部门递归 + parent 关系）', () => {
     delete process.env.DINGTALK_APP_KEY;
     delete process.env.DINGTALK_APP_SECRET;
     try {
-      const r = await app.inject({ method: 'POST', url: '/api/v1/auth/dingtalk/sync' });
+      const r = await app.inject({ method: 'POST', url: '/api/v1/auth/dingtalk/sync', headers: authHeader(token) });
       expect(r.statusCode).toBe(503);
       const body = r.json() as { ok: boolean; error: { name: string } };
       expect(body.ok).toBe(false);
@@ -124,7 +128,7 @@ describe('钉钉通讯录同步（子部门递归 + parent 关系）', () => {
   });
 
   it('全量同步：一级 + 二级部门都落 Team，parent 关系正确（一级 parent 空、二级 parentId=一级团队 id）', async () => {
-    const r = await app.inject({ method: 'POST', url: '/api/v1/auth/dingtalk/sync' });
+    const r = await app.inject({ method: 'POST', url: '/api/v1/auth/dingtalk/sync', headers: authHeader(token) });
     expect(r.statusCode).toBe(200);
     const stats = r.json() as { syncedUsers: number; syncedTeams: number; syncedMembers: number };
     expect(stats.syncedTeams).toBe(5); // 101/102 + 1011/1012/1021（depth<=2；10111 不落 Team）
@@ -191,7 +195,7 @@ describe('钉钉通讯录同步（子部门递归 + parent 关系）', () => {
   });
 
   it('幂等：二次同步新建统计全 0', async () => {
-    const r = await app.inject({ method: 'POST', url: '/api/v1/auth/dingtalk/sync' });
+    const r = await app.inject({ method: 'POST', url: '/api/v1/auth/dingtalk/sync', headers: authHeader(token) });
     expect(r.statusCode).toBe(200);
     const stats = r.json() as { syncedUsers: number; syncedTeams: number; syncedMembers: number };
     expect(stats).toEqual({ syncedUsers: 0, syncedTeams: 0, syncedMembers: 0 });

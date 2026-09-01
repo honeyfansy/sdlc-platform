@@ -311,7 +311,7 @@ export interface DingtalkSyncRoutesDeps {
 export function registerDingtalkSyncRoutes(app: FastifyInstance, deps: DingtalkSyncRoutesDeps): void {
   const { org } = deps;
 
-  app.post('/api/v1/auth/dingtalk/sync', async (_request, reply) => {
+  app.post('/api/v1/auth/dingtalk/sync', { preHandler: app.requireAuth }, async (_request, reply) => {
     const cfg = config();
     if (!cfg) {
       return reply.code(503).send({

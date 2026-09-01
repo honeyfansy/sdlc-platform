@@ -2,8 +2,8 @@ import { useEffect, useState } from 'react';
 import { Button, Card, Divider, Form, Input, Space, Typography, App } from 'antd';
 import { QrcodeOutlined } from '@ant-design/icons';
 import { history } from '@umijs/max';
-import { login, register, type User } from '@/services/org';
-import { saveCurrentUser, saveToken } from '@/utils/auth';
+import { login, register } from '@/services/org';
+import { clearSession, saveCurrentUser, saveToken } from '@/utils/auth';
 
 interface FormValues {
   username: string;
@@ -20,21 +20,15 @@ export default function Login() {
   const [loading, setLoading] = useState(false);
   const [form] = Form.useForm<FormValues>();
 
-  // 钉钉 OAuth 回调：后端 GET /api/v1/auth/dingtalk/callback 验证后 redirect 到
-  // /login?userId=...&name=...，这里把登录态落 localStorage 并跳需求列表。
+  // 钉钉 OAuth 回调：后端 GET /api/v1/auth/dingtalk/callback 目前只 redirect 带
+  // ?userId&name、不签发会话 token，无法建立真会话（Task 5 守卫要求「有 user 且 有 token」）。
+  // 因此不进入半登录态：清掉可能残留的 user/token，提示改用账号密码登录，留在 /login。
   useEffect(() => {
     const params = new URLSearchParams(window.location.search);
     const userId = params.get('userId');
     if (!userId) return;
-    const user: User = {
-      id: userId,
-      name: params.get('name') ?? '钉钉用户',
-      authSource: 'dingtalk',
-      status: 'active',
-    };
-    saveCurrentUser(user);
-    message.success(`欢迎，${user.name}`);
-    history.replace('/requirements');
+    clearSession();
+    message.warning('钉钉登录尚未接入会话令牌，请先用账号密码登录');
   }, [message]);
 
   const handleSubmit = async () => {
