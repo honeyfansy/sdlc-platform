@@ -36,11 +36,7 @@ export default defineConfig({
       path: '/teams',
       component: './Teams',
     },
-    {
-      name: '看板',
-      path: '/dashboard',
-      component: './Dashboard',
-    },
+    // 「看板」已并入需求详情「看板」Tab（按需求展示流程总览）
     // 「审批台」已并入需求详情「阶段评审」Tab（按需求查询阶段人工把关）
     {
       name: '配置台',

@@ -40,10 +40,12 @@ import { loadSavedProjectId, saveProjectId } from '@/utils/storage';
  * 看板：项目执行总览（契约#6 Dashboard 数据协议）。
  * 输入 projectId → start（POST /projects/:id/start）+ pipeline（GET /projects/:id/pipeline），
  * 用 Steps/Timeline 展示各阶段 status：blocked/failed 标红、needs-review 标橙。
+ * 嵌入模式（传 projectId）：锁定需求、隐藏 projectId 输入、自动加载。
  */
-export default function Dashboard() {
+export default function Dashboard({ projectId: lockedProjectId }: { projectId?: string }) {
   const { message } = App.useApp();
   const [projectId, setProjectId] = useState<string>(() => {
+    if (lockedProjectId) return lockedProjectId;
     // 从需求列表跳转时带 ?projectId=；否则回退到上次保存的 projectId
     const q = new URLSearchParams(window.location.search);
     return q.get('projectId') ?? loadSavedProjectId();
@@ -63,6 +65,15 @@ export default function Dashboard() {
       .then(() => setBackendOk(true))
       .catch(() => setBackendOk(false));
   }, []);
+
+  // 嵌入模式：锁定 projectId 后自动加载 pipeline
+  useEffect(() => {
+    if (lockedProjectId !== undefined && lockedProjectId.trim() !== '') {
+      setProjectId(lockedProjectId);
+      void loadPipeline(lockedProjectId);
+    }
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [lockedProjectId]);
 
   const loadPipeline = useCallback(
     async (pid: string) => {
@@ -146,15 +157,19 @@ export default function Dashboard() {
       <Card title="项目执行总览">
         <Space direction="vertical" size="middle" style={{ display: 'flex' }}>
           <Space wrap>
-            <Input.Search
-              placeholder="projectId，如 demo-project"
-              value={projectId}
-              onChange={(e) => setProjectId(e.target.value)}
-              onSearch={() => void loadPipeline(projectId)}
-              enterButton="刷新"
-              allowClear
-              style={{ width: 300 }}
-            />
+            {lockedProjectId === undefined ? (
+              <Input.Search
+                placeholder="projectId，如 demo-project"
+                value={projectId}
+                onChange={(e) => setProjectId(e.target.value)}
+                onSearch={() => void loadPipeline(projectId)}
+                enterButton="刷新"
+                allowClear
+                style={{ width: 300 }}
+              />
+            ) : (
+              <Typography.Text type="secondary">项目：{projectId}</Typography.Text>
+            )}
             <Button type="primary" loading={starting} onClick={() => void handleStart()}>
               启动项目
             </Button>

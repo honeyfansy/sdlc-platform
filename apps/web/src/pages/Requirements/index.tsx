@@ -15,7 +15,6 @@ import {
   Tag,
   Typography,
 } from 'antd';
-import { history } from '@umijs/max';
 import type { ColumnsType } from 'antd/es/table';
 import {
   createRequirement,
@@ -38,6 +37,7 @@ import ValidationHistory from '@/pages/ValidationHistory';
 import RequirementArtifacts from '@/pages/RequirementArtifacts';
 import ApprovalTickets from '@/pages/ApprovalTickets';
 import Approvals from '@/pages/Approvals';
+import Dashboard from '@/pages/Dashboard';
 
 const LIFECYCLE_META: Record<string, { label: string; color: string }> = {
   draft: { label: '新建', color: 'default' },
@@ -151,7 +151,8 @@ export default function Requirements() {
       message.success(
         result.alreadyRunning ? `已在运行（${result.workflowId}）` : `已启动（${result.workflowId}）`,
       );
-      history.push(`/dashboard?projectId=${encodeURIComponent(req.projectId)}`);
+      // 启动后打开需求详情（默认「看板」Tab）查看流程总览
+      setDetailReq(req);
     } catch (err) {
       message.error(err instanceof Error ? err.message : String(err));
     }
@@ -219,12 +220,6 @@ export default function Requirements() {
               启动
             </Button>
           )}
-          <Button
-            size="small"
-            onClick={() => history.push(`/dashboard?projectId=${encodeURIComponent(req.projectId)}`)}
-          >
-            看板
-          </Button>
           <Button size="small" onClick={() => setDetailReq(req)}>
             详情
           </Button>
@@ -454,12 +449,17 @@ export default function Requirements() {
         title={detailReq?.title ?? '需求详情'}
         open={!!detailReq}
         onClose={() => setDetailReq(undefined)}
-        width={1080}
+        width={1200}
         destroyOnClose
       >
         {detailReq && (
           <Tabs
             items={[
+              {
+                key: 'dashboard',
+                label: '看板',
+                children: <Dashboard projectId={detailReq.projectId} />,
+              },
               {
                 key: 'stage-docs',
                 label: '阶段文档',
