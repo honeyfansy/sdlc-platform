@@ -11,6 +11,8 @@ export interface User {
   status: string;
   avatar?: string;
   dingtalkUnionId?: string;
+  /** 全局管理员标记（requireGlobalAdmin 依据） */
+  isGlobalAdmin?: boolean;
 }
 
 export interface Team {
@@ -35,6 +37,10 @@ export interface TeamMember {
   teamId: string;
   userId: string;
   role: 'lead' | 'member';
+  /** 子管理员（团队内可代行 lead 部分权限） */
+  subAdmin?: boolean;
+  /** 职能角色（业务域角色标识） */
+  functionalRole?: string;
   user?: User;
 }
 
@@ -87,12 +93,23 @@ export interface CreateRequirementInput {
 // 认证
 // ===========================================================================
 
-export function register(input: { username: string; password: string; name?: string }): Promise<User> {
-  return dlcRequest<User>('/api/v1/auth/register', { method: 'POST', data: input });
+/** 登录/注册成功返回：用户 + 会话 token（Task 5 起与后端一致）。 */
+export interface LoginResult {
+  user: User;
+  token: string;
 }
 
-export function login(input: { username: string; password: string }): Promise<User> {
-  return dlcRequest<User>('/api/v1/auth/login', { method: 'POST', data: input });
+export function register(input: { username: string; password: string; name?: string }): Promise<LoginResult> {
+  return dlcRequest<LoginResult>('/api/v1/auth/register', { method: 'POST', data: input });
+}
+
+export function login(input: { username: string; password: string }): Promise<LoginResult> {
+  return dlcRequest<LoginResult>('/api/v1/auth/login', { method: 'POST', data: input });
+}
+
+/** GET /api/v1/auth/me：按 token 取当前登录用户。 */
+export function getMe(): Promise<User> {
+  return dlcRequest<User>('/api/v1/auth/me', { method: 'GET' });
 }
 
 // ===========================================================================

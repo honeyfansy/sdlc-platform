@@ -5,6 +5,7 @@
 import type { User } from '@/services/org';
 
 const USER_KEY = 'dlc_current_user';
+const TOKEN_KEY = 'dlc_token';
 
 export function loadCurrentUser(): User | null {
   try {
@@ -21,4 +22,22 @@ export function saveCurrentUser(user: User): void {
 
 export function clearCurrentUser(): void {
   localStorage.removeItem(USER_KEY);
+}
+
+export function loadToken(): string | null {
+  return localStorage.getItem(TOKEN_KEY);
+}
+
+export function saveToken(token: string): void {
+  localStorage.setItem(TOKEN_KEY, token);
+}
+
+export function clearToken(): void {
+  localStorage.removeItem(TOKEN_KEY);
+}
+
+/** 清空会话（用户 + token）；401 拦截器与退出登录共用。 */
+export function clearSession(): void {
+  localStorage.removeItem(USER_KEY);
+  clearToken();
 }

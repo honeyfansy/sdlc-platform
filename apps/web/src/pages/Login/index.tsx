@@ -3,7 +3,7 @@ import { Button, Card, Divider, Form, Input, Space, Typography, App } from 'antd
 import { QrcodeOutlined } from '@ant-design/icons';
 import { history } from '@umijs/max';
 import { login, register, type User } from '@/services/org';
-import { saveCurrentUser } from '@/utils/auth';
+import { saveCurrentUser, saveToken } from '@/utils/auth';
 
 interface FormValues {
   username: string;
@@ -41,7 +41,7 @@ export default function Login() {
     const values = await form.validateFields();
     setLoading(true);
     try {
-      const user =
+      const { user, token } =
         mode === 'login'
           ? await login({ username: values.username, password: values.password })
           : await register({
@@ -50,6 +50,7 @@ export default function Login() {
               name: values.name,
             });
       saveCurrentUser(user);
+      saveToken(token);
       message.success(`欢迎，${user.name}`);
       history.push('/requirements');
     } catch (err) {
