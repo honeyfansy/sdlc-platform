@@ -157,6 +157,34 @@ export function removeTeamMember(teamId: string, userId: string): Promise<{ ok: 
   );
 }
 
+/** PUT /api/v1/teams/:id/members 部分更新：委派/回收子管理员（仅 lead/全局管理员，后端 403 兜底）。 */
+export function setMemberSubAdmin(teamId: string, userId: string, subAdmin: boolean): Promise<TeamMember> {
+  return dlcRequest<TeamMember>(`/api/v1/teams/${encodeURIComponent(teamId)}/members`, {
+    method: 'PUT',
+    data: { userId, subAdmin },
+  });
+}
+
+/** PUT /api/v1/teams/:id/members 部分更新：设置/清空职能角色（空串 = 清空，后端 undefined 语义）。 */
+export function updateMemberFunctionalRole(
+  teamId: string,
+  userId: string,
+  functionalRole: string,
+): Promise<TeamMember> {
+  return dlcRequest<TeamMember>(`/api/v1/teams/${encodeURIComponent(teamId)}/members`, {
+    method: 'PUT',
+    data: { userId, functionalRole },
+  });
+}
+
+/** PATCH /api/v1/users/:id：禁用/恢复用户（仅全局管理员，后端 requireGlobalAdmin 403 兜底）。 */
+export function setUserStatus(userId: string, status: 'active' | 'disabled'): Promise<User> {
+  return dlcRequest<User>(`/api/v1/users/${encodeURIComponent(userId)}`, {
+    method: 'PATCH',
+    data: { status },
+  });
+}
+
 // ===========================================================================
 // 用户（成员候选）
 // ===========================================================================

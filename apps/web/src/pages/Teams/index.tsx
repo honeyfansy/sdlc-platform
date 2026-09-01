@@ -1,10 +1,8 @@
 import { useCallback, useEffect, useMemo, useState } from 'react';
 import {
-  Alert,
   App,
   Button,
   Card,
-  Drawer,
   Form,
   Input,
   Modal,
@@ -14,10 +12,8 @@ import {
   Tag,
   Typography,
 } from 'antd';
-import { UserAddOutlined } from '@ant-design/icons';
 import type { ColumnsType } from 'antd/es/table';
 import {
-  addTeamMember,
   createTeam,
   getTeamMembers,
   getTeams,
@@ -25,14 +21,16 @@ import {
   getTemplates,
   getUsers,
   register,
-  removeTeamMember,
   type RequirementTemplate,
   type Team,
   type TeamMember,
   type TeamNode,
   type User,
 } from '@/services/org';
+import { canManageTeam, isGlobalAdmin } from '@/utils/permission';
 import { getErrorMessage } from '@/utils/error';
+import { loadCurrentUser } from '@/utils/auth';
+import MemberDrawer from './MemberDrawer';
 
 /** 团队挂载模板的展示解析：自己挂的 > 父团队（一级）挂的 > 默认。 */
 function resolveTeamTemplateRef(team: Team, parent?: Team): string {
@@ -47,28 +45,46 @@ export default function Teams() {
   const [tree, setTree] = useState<TeamNode[]>([]);
   const [teams, setTeams] = useState<Team[]>([]);
   const [templates, setTemplates] = useState<RequirementTemplate[]>([]);
-  const [members, setMembers] = useState<TeamMember[]>([]);
   const [users, setUsers] = useState<User[]>([]);
+  /** 各团队成员名单（用于 lead/子管理员仅见本团队的权限过滤）。 */
+  const [membersByTeam, setMembersByTeam] = useState<Map<string, TeamMember[]>>(new Map());
   const [createOpen, setCreateOpen] = useState(false);
   /** 创建子团队时预填的上级团队 id（空 = 创建一级团队） */
   const [createParentId, setCreateParentId] = useState<string>();
   const [drawerTeam, setDrawerTeam] = useState<Team>();
   const [form] = Form.useForm();
-  const [addForm] = Form.useForm();
   /** 手动添加用户（register 入口，A2） */
   const [regForm] = Form.useForm<{ username: string; password: string; name?: string }>();
   const [registerOpen, setRegisterOpen] = useState(false);
   const [registering, setRegistering] = useState(false);
+
+  /** 当前登录用户（本地登录态，来自 localStorage）。 */
+  const currentUser = useMemo(() => loadCurrentUser(), []);
+  const isAdmin = isGlobalAdmin(currentUser);
 
   const loadTeams = useCallback(async () => {
     try {
       const [flat, t] = await Promise.all([getTeams(), getTeamTree()]);
       setTeams(flat);
       setTree(t);
+      // 非全局管理员需按 lead/子管理员身份过滤：拉各团队成员名单（单队失败降级为空，不影响整体）。
+      if (!isAdmin) {
+        const map = new Map<string, TeamMember[]>();
+        await Promise.all(
+          flat.map(async (team) => {
+            try {
+              map.set(team.id, await getTeamMembers(team.id));
+            } catch {
+              map.set(team.id, []);
+            }
+          }),
+        );
+        setMembersByTeam(map);
+      }
     } catch {
       message.error('加载团队失败');
     }
-  }, []);
+  }, [isAdmin]);
 
   const loadUsers = useCallback(async () => {
     try {
@@ -88,13 +104,22 @@ export default function Teams() {
   const rootTeams = useMemo(() => teams.filter((t) => !t.parentId), [teams]);
   const teamById = useMemo(() => new Map(teams.map((t) => [t.id, t])), [teams]);
 
-  const openMembers = async (team: Team) => {
-    setDrawerTeam(team);
-    try {
-      setMembers(await getTeamMembers(team.id));
-    } catch {
-      setMembers([]);
+  /** 全局管理员展示全部团队；lead/子管理员仅本团队（canManageTeam 判定）。 */
+  const visibleTree = useMemo(() => {
+    if (isAdmin) return tree;
+    const myTeamIds = new Set<string>();
+    for (const [teamId, ms] of membersByTeam) {
+      if (canManageTeam(currentUser, ms)) myTeamIds.add(teamId);
     }
+    const filterNodes = (nodes: TeamNode[]): TeamNode[] =>
+      nodes
+        .filter((n) => myTeamIds.has(n.id))
+        .map((n) => ({ ...n, children: n.children ? filterNodes(n.children) : n.children }));
+    return filterNodes(tree);
+  }, [isAdmin, tree, membersByTeam, currentUser]);
+
+  const openMembers = (team: Team) => {
+    setDrawerTeam(team);
   };
 
   /** 打开创建弹窗：presetParent 非空 = 新建子团队（上级固定） */
@@ -120,31 +145,6 @@ export default function Teams() {
       setCreateOpen(false);
       form.resetFields();
       void loadTeams();
-    } catch (err) {
-      message.error(err instanceof Error ? err.message : String(err));
-    }
-  };
-
-  const handleAddMember = async () => {
-    if (!drawerTeam) return;
-    const values = await addForm.validateFields();
-    try {
-      await addTeamMember(drawerTeam.id, values.userId, values.role);
-      message.success('成员已添加');
-      addForm.resetFields();
-      setMembers(await getTeamMembers(drawerTeam.id));
-    } catch (err) {
-      message.error(err instanceof Error ? err.message : String(err));
-    }
-  };
-
-  /** 移除团队成员：DELETE /api/v1/teams/:id/members/:userId，成功后刷新成员列表。 */
-  const handleRemoveMember = async (member: TeamMember) => {
-    if (!drawerTeam) return;
-    try {
-      await removeTeamMember(drawerTeam.id, member.userId);
-      message.success('成员已移除');
-      setMembers(await getTeamMembers(drawerTeam.id));
     } catch (err) {
       message.error(err instanceof Error ? err.message : String(err));
     }
@@ -218,27 +218,6 @@ export default function Teams() {
     },
   ];
 
-  const memberColumns: ColumnsType<TeamMember> = [
-    { title: '成员', dataIndex: 'userId', render: (_, m) => m.user?.name ?? m.userId },
-    {
-      title: '角色',
-      dataIndex: 'role',
-      width: 100,
-      render: (v: TeamMember['role']) =>
-        v === 'lead' ? <Tag color="blue">团队负责人</Tag> : <Tag>成员</Tag>,
-    },
-    {
-      title: '操作',
-      key: 'action',
-      width: 80,
-      render: (_, m) => (
-        <Button size="small" danger onClick={() => void handleRemoveMember(m)}>
-          移除
-        </Button>
-      ),
-    },
-  ];
-
   return (
     <Card
       title="团队管理"
@@ -257,7 +236,7 @@ export default function Teams() {
       <Table
         rowKey="id"
         columns={columns}
-        dataSource={tree}
+        dataSource={visibleTree}
         pagination={false}
         expandable={{ defaultExpandAllRows: true }}
       />
@@ -307,71 +286,16 @@ export default function Teams() {
         </Form>
       </Modal>
 
-      <Drawer
-        title={drawerTeam ? `成员 — ${drawerTeam.name}` : '成员'}
-        open={!!drawerTeam}
+      <MemberDrawer
+        team={drawerTeam}
+        currentUser={currentUser}
+        users={users}
         onClose={() => setDrawerTeam(undefined)}
-        width={480}
-      >
-        <Space direction="vertical" size="middle" style={{ width: '100%' }}>
-          {users.length === 0 && (
-            <Alert
-              type="warning"
-              showIcon
-              message="用户列表为空（后端数据问题）"
-              description={
-                <>
-                  GET /api/v1/users 当前只返回了管理员/空列表 —— 属后端用户数据问题，前端仅如实展示。
-                  可通过「手动添加用户」创建本地账号，或由钉钉登录时自动建号。
-                </>
-              }
-            />
-          )}
-          <Space.Compact style={{ width: '100%' }}>
-            <Form form={addForm} layout="inline" style={{ width: '100%' }}>
-              <Form.Item name="userId" rules={[{ required: true, message: '选人' }]}>
-                <Select
-                  style={{ width: 200 }}
-                  placeholder="选用户"
-                  options={users.map((u) => ({ label: u.name, value: u.id }))}
-                  showSearch
-                  optionFilterProp="label"
-                />
-              </Form.Item>
-              <Form.Item name="role" initialValue="member">
-                <Select
-                  style={{ width: 120 }}
-                  options={[
-                    { label: '成员', value: 'member' },
-                    { label: '负责人', value: 'lead' },
-                  ]}
-                />
-              </Form.Item>
-              <Button type="primary" onClick={() => void handleAddMember()}>
-                添加
-              </Button>
-            </Form>
-          </Space.Compact>
-          <Space wrap>
-            <Button
-              icon={<UserAddOutlined />}
-              onClick={() => {
-                regForm.resetFields();
-                setRegisterOpen(true);
-              }}
-            >
-              手动添加用户
-            </Button>
-          </Space>
-          <Table
-            rowKey="id"
-            size="small"
-            columns={memberColumns}
-            dataSource={members}
-            pagination={false}
-          />
-        </Space>
-      </Drawer>
+        onOpenRegister={() => {
+          regForm.resetFields();
+          setRegisterOpen(true);
+        }}
+      />
 
       {/* 手动添加用户（register 入口，A2） */}
       <Modal
