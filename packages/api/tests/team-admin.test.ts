@@ -5,7 +5,7 @@
  *  - PUT members 带 subAdmin：非 lead 委派 → 403；lead 委派 → 200 且 subAdmin=true；
  *  - PUT members 带 functionalRole：写入成功；空串清空；
  *  - PATCH users/:id status：非全局管理员 → 403；全局管理员 → 200 且 status 变更 + 脱敏；非法 status → 400；
- *  - 回归：加成员 / 改 role（不带 subAdmin）不受团队级权限阻断（非成员也可加，鸡生蛋规避）。
+ *  - I1：加成员需 assertCanMaintainTeam（非子管理员/非 lead → 403；subAdmin → 200）。
  */
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
 import type { FastifyInstance } from 'fastify';
@@ -121,6 +121,19 @@ describe('团队维护权限与用户状态（Task 7a）', () => {
     expect(members.find((m) => m.userId === stranger.id)?.subAdmin).toBeUndefined();
   });
 
+  it('C2：subAdmin 不能自升 lead → 403 且 role 不变', async () => {
+    // member 已是 subAdmin（role 仍为 member）；自升 lead 需 lead/全局管理员 → 403
+    const r = await app.inject({
+      method: 'PUT',
+      url: `/api/v1/teams/${teamId}/members`,
+      headers: auth(member),
+      payload: { userId: member.id, role: 'lead' },
+    });
+    expect(r.statusCode).toBe(403);
+    const members = await runtime.org.members.listByTeam(teamId);
+    expect(members.find((m) => m.userId === member.id)?.role).toBe('member');
+  });
+
   it('PUT members 带 functionalRole：写入成功；空串清空', async () => {
     const r1 = await app.inject({
       method: 'PUT',
@@ -185,14 +198,26 @@ describe('团队维护权限与用户状态（Task 7a）', () => {
     expect(r.statusCode).toBe(400);
   });
 
-  it('回归：加成员 / 改 role（不带 subAdmin）不受团队级权限阻断（非成员也可加）', async () => {
-    const r = await app.inject({
+  it('I1：非子管理员/非 lead 不能加成员 → 403；subAdmin 可加成员 → 200', async () => {
+    // stranger 不是该团队任何角色 → 加成员 403（不再仅 requireAuth）
+    const denied = await app.inject({
       method: 'PUT',
       url: `/api/v1/teams/${teamId}/members`,
       headers: auth(stranger),
       payload: { userId: newbie.id, role: 'member' },
     });
-    expect(r.statusCode).toBe(200);
-    expect((r.json() as { role: string }).role).toBe('member');
+    expect(denied.statusCode).toBe(403);
+    expect((await runtime.org.members.listByTeam(teamId)).find((m) => m.userId === newbie.id)).toBeUndefined();
+
+    // member 已在前序用例被委派为 subAdmin → assertCanMaintainTeam 放行加成员
+    const added = await app.inject({
+      method: 'PUT',
+      url: `/api/v1/teams/${teamId}/members`,
+      headers: auth(member),
+      payload: { userId: newbie.id, role: 'member' },
+    });
+    expect(added.statusCode).toBe(200);
+    expect((added.json() as { role: string }).role).toBe('member');
+    expect((await runtime.org.members.listByTeam(teamId)).find((m) => m.userId === newbie.id)?.role).toBe('member');
   });
 });

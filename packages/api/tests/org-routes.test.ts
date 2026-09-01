@@ -14,6 +14,7 @@ describe('org 审批闭环', () => {
   let u1 = '';
   let u2 = '';
   let token = '';
+  let token2 = '';
   let teamId = '';
   let reqId = '';
 
@@ -26,6 +27,7 @@ describe('org 审批闭环', () => {
     u1 = a1.id;
     u2 = a2.id;
     token = a1.token;
+    token2 = a2.token;
 
     const t = await app.inject({
       method: 'POST',
@@ -96,20 +98,20 @@ describe('org 审批闭环', () => {
     expect(r1.allApproved).toBe(false);
     expect(r1.pending).toEqual([u2]);
 
-    // 非确认人提交 → 403
-    const stranger = await app.inject({
+    // 替他人身份提交（I2）：u1 用 u2 的 approverId 代投 → 403（身份与登录不一致）
+    const forged = await app.inject({
       method: 'POST',
       url: `/api/v1/requirements/${reqId}/stages/prepare/approvals`,
       headers: authHeader(token),
-      payload: { approverId: 'nobody', decision: 'approve' },
+      payload: { approverId: u2, decision: 'approve' },
     });
-    expect(stranger.statusCode).toBe(403);
+    expect(forged.statusCode).toBe(403);
 
-    // u2 通过 → 全票 → 放行
+    // u2 通过（本人身份）→ 全票 → 放行
     const ap2 = await app.inject({
       method: 'POST',
       url: `/api/v1/requirements/${reqId}/stages/prepare/approvals`,
-      headers: authHeader(token),
+      headers: authHeader(token2),
       payload: { approverId: u2, decision: 'approve' },
     });
     const r2 = ap2.json() as { allApproved: boolean; advanced: boolean };

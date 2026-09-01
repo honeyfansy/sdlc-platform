@@ -8,12 +8,18 @@
  *  - artifacts put/resolve / 未启动项目 404 / 产物 404
  *  - AT-6 业务状态一律 200（FAILED / GATE_BLOCKED / NEEDS_REVIEW / 真实 GateChain L2 拦截）
  *  - schema 校验失败 400 / AT-5 requestId 非法 422 / 状态守卫冲突 409
+ *
+ * 写命令（start/decisions/retry/transition/artifacts）已挂 requireAuth（C1），
+ * 故所有写请求均带 `Authorization: Bearer <token>`（registerUser 返回 {id,token}）。
  */
 import { describe, expect, it } from 'vitest';
 import type { FastifyInstance } from 'fastify';
 import type { StageResult } from '@dlc/contracts';
+import type { User } from '@dlc/org';
 import { assemble, buildApp, MockToolExecutor, type ComposedRuntime } from '../src/index.js';
+import { signSessionToken } from '../src/session.js';
 import {
+  authHeader,
   decisionBody,
   failedResult,
   gateBlockedResult,
@@ -26,25 +32,46 @@ interface Harness {
   runtime: ComposedRuntime;
   app: FastifyInstance;
   tool: MockToolExecutor;
+  token: string;
 }
 
 async function harness(stageResults: Record<string, StageResult> = {}): Promise<Harness> {
   const tool = new MockToolExecutor(stageResults);
   const runtime = await assemble({ toolExecutor: tool });
   const app = await buildApp(runtime);
-  return { runtime, app, tool };
+  // 直接仓储建用户 + 签名 token 造登录态（flow 写命令已挂 requireAuth，C1）；
+  // 不走 /auth/register，避免污染 http-metrics 的业务请求计数断言。
+  const user: User = {
+    id: 'flow-operator',
+    username: 'flow-operator',
+    name: 'flow-operator',
+    authSource: 'local',
+    status: 'active',
+  };
+  await runtime.org.users.save(user);
+  const token = signSessionToken(user.id, runtime.sessionSecret);
+  return { runtime, app, tool, token };
 }
 
-function startProject(app: FastifyInstance, projectId: string) {
-  return app.inject({ method: 'POST', url: `/api/v1/projects/${projectId}/start` });
+function startProject(app: FastifyInstance, token: string, projectId: string) {
+  return app.inject({
+    method: 'POST',
+    url: `/api/v1/projects/${projectId}/start`,
+    headers: authHeader(token),
+  });
 }
 
 function getPipeline(app: FastifyInstance, projectId: string) {
   return app.inject({ method: 'GET', url: `/api/v1/projects/${projectId}/pipeline` });
 }
 
-function submitDecision(app: FastifyInstance, stageId: string, payload: unknown) {
-  return app.inject({ method: 'POST', url: `/api/v1/stages/${stageId}/decisions`, payload });
+function submitDecision(app: FastifyInstance, token: string, stageId: string, payload: unknown) {
+  return app.inject({
+    method: 'POST',
+    url: `/api/v1/stages/${stageId}/decisions`,
+    payload,
+    headers: authHeader(token),
+  });
 }
 
 describe('GET /api/v1/health', () => {
@@ -72,9 +99,9 @@ describe('GET /api/v1/metrics/http（Phase 3 弹性伸缩采集）', () => {
   });
 
   it('业务请求计入统计（按路由模板聚合）', async () => {
-    const { app } = await harness();
+    const { app, token } = await harness();
     await app.inject({ method: 'GET', url: '/api/v1/health' }); // 不计入
-    await startProject(app, 'demo-1'); // POST /api/v1/projects/:projectId/start
+    await startProject(app, token, 'demo-1'); // POST /api/v1/projects/:projectId/start
     const res = await app.inject({ method: 'GET', url: '/api/v1/metrics/http' });
     const body = res.json();
     expect(body.totalRequests).toBe(1);
@@ -83,8 +110,8 @@ describe('GET /api/v1/metrics/http（Phase 3 弹性伸缩采集）', () => {
   });
 
   it('in-flight 峰值随并发请求累计（峰值>0 即证明 hook 计数生效）', async () => {
-    const { app } = await harness();
-    await startProject(app, 'demo-1');
+    const { app, token } = await harness();
+    await startProject(app, token, 'demo-1');
     await app.inject({ method: 'GET', url: '/api/v1/projects/demo-1/pipeline' });
     const res = await app.inject({ method: 'GET', url: '/api/v1/metrics/http' });
     const body = res.json();
@@ -96,8 +123,8 @@ describe('GET /api/v1/metrics/http（Phase 3 弹性伸缩采集）', () => {
 
 describe('start → getPipeline 往返（pipeline.json 单真相）', () => {
   it('start 返回 workflowId；pipeline 反映运行时状态（prepare 挂起人工）', async () => {
-    const { app } = await harness();
-    const startRes = await startProject(app, 'demo-1');
+    const { app, token } = await harness();
+    const startRes = await startProject(app, token, 'demo-1');
     expect(startRes.statusCode).toBe(200);
     expect(startRes.json()).toEqual({ workflowId: 'dlc:demo-1', alreadyRunning: false });
 
@@ -112,12 +139,12 @@ describe('start → getPipeline 往返（pipeline.json 单真相）', () => {
   });
 
   it('GET running：start 前 false / start 后 true', async () => {
-    const { app } = await harness();
+    const { app, token } = await harness();
     const before = await app.inject({ method: 'GET', url: '/api/v1/projects/demo-1/running' });
     expect(before.statusCode).toBe(200);
     expect(before.json()).toEqual({ running: false });
 
-    await startProject(app, 'demo-1');
+    await startProject(app, token, 'demo-1');
     const after = await app.inject({ method: 'GET', url: '/api/v1/projects/demo-1/running' });
     expect(after.statusCode).toBe(200);
     expect(after.json()).toEqual({ running: true });
@@ -135,11 +162,11 @@ describe('start → getPipeline 往返（pipeline.json 单真相）', () => {
 
 describe('POST /api/v1/projects/:projectId/start', () => {
   it('二次 start → alreadyRunning=true（REJECT_DUPLICATE 防双跑），不报错', async () => {
-    const { app } = await harness();
-    const first = await startProject(app, 'demo-1');
+    const { app, token } = await harness();
+    const first = await startProject(app, token, 'demo-1');
     expect(first.json().alreadyRunning).toBe(false);
 
-    const second = await startProject(app, 'demo-1');
+    const second = await startProject(app, token, 'demo-1');
     expect(second.statusCode).toBe(200);
     expect(second.json()).toEqual({ workflowId: 'dlc:demo-1', alreadyRunning: true });
   });
@@ -147,10 +174,10 @@ describe('POST /api/v1/projects/:projectId/start', () => {
 
 describe('POST /api/v1/stages/:stageId/decisions', () => {
   it('approve → 阶段放行 done', async () => {
-    const { app } = await harness();
-    await startProject(app, 'demo-1');
+    const { app, token } = await harness();
+    await startProject(app, token, 'demo-1');
 
-    const res = await submitDecision(app, 'prepare', decisionBody('demo-1', 'prepare', 'approve'));
+    const res = await submitDecision(app, token, 'prepare', decisionBody('demo-1', 'prepare', 'approve'));
     expect(res.statusCode).toBe(200);
     expect(res.json()).toEqual({ ok: true });
 
@@ -159,11 +186,12 @@ describe('POST /api/v1/stages/:stageId/decisions', () => {
   });
 
   it('reject → 打回循环：needs-review → 重执行 → 再次挂起人工（failure.code=REJECTED）', async () => {
-    const { app } = await harness();
-    await startProject(app, 'demo-1');
+    const { app, token } = await harness();
+    await startProject(app, token, 'demo-1');
 
     const res = await submitDecision(
       app,
+      token,
       'prepare',
       decisionBody('demo-1', 'prepare', 'reject', { comment: '需求不清晰' }),
     );
@@ -177,11 +205,12 @@ describe('POST /api/v1/stages/:stageId/decisions', () => {
   });
 
   it('request-changes → 打回循环（failure.code=REQUEST_CHANGES）', async () => {
-    const { app } = await harness();
-    await startProject(app, 'demo-1');
+    const { app, token } = await harness();
+    await startProject(app, token, 'demo-1');
 
     const res = await submitDecision(
       app,
+      token,
       'prepare',
       decisionBody('demo-1', 'prepare', 'request-changes', { comment: '补充验收标准' }),
     );
@@ -195,39 +224,40 @@ describe('POST /api/v1/stages/:stageId/decisions', () => {
   });
 
   it('同 requestId 重复提交 → 幂等 200（AT-5）', async () => {
-    const { app } = await harness();
-    await startProject(app, 'demo-1');
+    const { app, token } = await harness();
+    await startProject(app, token, 'demo-1');
     const payload = decisionBody('demo-1', 'prepare', 'approve', { requestId: rid('same') });
 
-    const first = await submitDecision(app, 'prepare', payload);
+    const first = await submitDecision(app, token, 'prepare', payload);
     expect(first.statusCode).toBe(200);
 
-    const second = await submitDecision(app, 'prepare', payload);
+    const second = await submitDecision(app, token, 'prepare', payload);
     expect(second.statusCode).toBe(200);
     expect(second.json()).toEqual({ ok: true });
   });
 
   it('对非 needs-review 阶段提交决策 → 409（StateGuardError，域冲突非业务状态）', async () => {
-    const { app } = await harness();
-    await startProject(app, 'demo-1');
+    const { app, token } = await harness();
+    await startProject(app, token, 'demo-1');
     // develop 仍 pending，决策仅对 needs-review 有效
-    const res = await submitDecision(app, 'develop', decisionBody('demo-1', 'develop', 'approve'));
+    const res = await submitDecision(app, token, 'develop', decisionBody('demo-1', 'develop', 'approve'));
     expect(res.statusCode).toBe(409);
     expect(res.json().error.name).toBe('StateGuardError');
   });
 
   it('请求体缺 requestId → 400（Fastify schema 校验，唯一 4xx 来源之一）', async () => {
-    const { app } = await harness();
+    const { app, token } = await harness();
     const body = decisionBody('demo-1', 'prepare', 'approve') as { requestId?: string };
     delete body.requestId;
-    const res = await submitDecision(app, 'prepare', body);
+    const res = await submitDecision(app, token, 'prepare', body);
     expect(res.statusCode).toBe(400);
   });
 
   it('requestId 格式非法 → 422（AT-5 assertRequestId 运行时防线，FR-01）', async () => {
-    const { app } = await harness();
+    const { app, token } = await harness();
     const res = await submitDecision(
       app,
+      token,
       'prepare',
       decisionBody('demo-1', 'prepare', 'approve', { requestId: 'not-a-hex' }),
     );
@@ -238,8 +268,8 @@ describe('POST /api/v1/stages/:stageId/decisions', () => {
 
 describe('POST /api/v1/stages/:stageId/retry', () => {
   it('failed 阶段显式重跑：attempts+1，修复后重执行并挂起人工', async () => {
-    const { app, tool } = await harness({ prepare: failedResult('prepare') });
-    await startProject(app, 'demo-1');
+    const { app, tool, token } = await harness({ prepare: failedResult('prepare') });
+    await startProject(app, token, 'demo-1');
 
     // 首次执行失败 → failed
     let pipeline = (await getPipeline(app, 'demo-1')).json();
@@ -250,6 +280,7 @@ describe('POST /api/v1/stages/:stageId/retry', () => {
     const res = await app.inject({
       method: 'POST',
       url: '/api/v1/stages/prepare/retry',
+      headers: authHeader(token),
       payload: { requestId: rid('r'), projectId: 'demo-1', stageId: 'prepare', reason: '已修复' },
     });
     expect(res.statusCode).toBe(200);
@@ -262,11 +293,12 @@ describe('POST /api/v1/stages/:stageId/retry', () => {
   });
 
   it('retry 请求体缺 requestId → 400（schema）', async () => {
-    const { app } = await harness({ prepare: failedResult('prepare') });
-    await startProject(app, 'demo-1');
+    const { app, token } = await harness({ prepare: failedResult('prepare') });
+    await startProject(app, token, 'demo-1');
     const res = await app.inject({
       method: 'POST',
       url: '/api/v1/stages/prepare/retry',
+      headers: authHeader(token),
       payload: { projectId: 'demo-1', stageId: 'prepare' },
     });
     expect(res.statusCode).toBe(400);
@@ -275,34 +307,34 @@ describe('POST /api/v1/stages/:stageId/retry', () => {
 
 describe('AT-6：业务状态一律 HTTP 200', () => {
   it('FAILED → pipeline 200，stage.status=failed', async () => {
-    const { app } = await harness({ prepare: failedResult('prepare') });
-    await startProject(app, 'demo-1');
+    const { app, token } = await harness({ prepare: failedResult('prepare') });
+    await startProject(app, token, 'demo-1');
     const res = await getPipeline(app, 'demo-1');
     expect(res.statusCode).toBe(200);
     expect(res.json().stages['prepare']?.status).toBe('failed');
   });
 
   it('GATE_BLOCKED（工具返回）→ pipeline 200，stage.status=blocked', async () => {
-    const { app } = await harness({ prepare: gateBlockedResult('prepare') });
-    await startProject(app, 'demo-1');
+    const { app, token } = await harness({ prepare: gateBlockedResult('prepare') });
+    await startProject(app, token, 'demo-1');
     const res = await getPipeline(app, 'demo-1');
     expect(res.statusCode).toBe(200);
     expect(res.json().stages['prepare']?.status).toBe('blocked');
   });
 
   it('NEEDS_REVIEW → pipeline 200，stage.status=needs-review', async () => {
-    const { app } = await harness();
-    await startProject(app, 'demo-1');
+    const { app, token } = await harness();
+    await startProject(app, token, 'demo-1');
     const res = await getPipeline(app, 'demo-1');
     expect(res.statusCode).toBe(200);
     expect(res.json().stages['prepare']?.status).toBe('needs-review');
   });
 
   it('真实 GateChain L2 拦截（develop 空 code 触发 required-artifact-types:code）→ develop=blocked 仍 200', async () => {
-    const { app } = await harness();
-    await startProject(app, 'demo-1');
+    const { app, token } = await harness();
+    await startProject(app, token, 'demo-1');
     for (const stageId of ['prepare', 'requirement', 'architecture']) {
-      await submitDecision(app, stageId, decisionBody('demo-1', stageId, 'approve', { requestId: rid(`approve-${stageId}`) }));
+      await submitDecision(app, token, stageId, decisionBody('demo-1', stageId, 'approve', { requestId: rid(`approve-${stageId}`) }));
     }
 
     const res = await getPipeline(app, 'demo-1');
@@ -316,12 +348,13 @@ describe('AT-6：业务状态一律 HTTP 200', () => {
 
 describe('产物契约库（M-ORC-04 经 HTTP）', () => {
   it('POST artifacts → put；GET artifacts/:artifactId → resolve（checksum 往返）', async () => {
-    const { app } = await harness();
+    const { app, token } = await harness();
     const content = JSON.stringify({ id: 1, title: '需求文档' });
 
     const putRes = await app.inject({
       method: 'POST',
       url: '/api/v1/artifacts',
+      headers: authHeader(token),
       payload: { ref: makeArtifactRef('req-primary'), content },
     });
     expect(putRes.statusCode).toBe(200);
