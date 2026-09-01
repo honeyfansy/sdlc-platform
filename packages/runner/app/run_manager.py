@@ -6,7 +6,13 @@ from concurrent.futures import ThreadPoolExecutor
 from dataclasses import dataclass, field
 from typing import Any
 
-from .process import ProcessLimits, ProcessResult, ProcessTimeout, run_command
+from .process import (
+    ProcessCancelled,
+    ProcessLimits,
+    ProcessResult,
+    ProcessTimeout,
+    run_command,
+)
 from .drivers import LLMConfig, get_driver
 
 
@@ -15,6 +21,7 @@ class RunState:
     run_id: str
     status: str = "queued"
     result: dict[str, Any] = field(default_factory=dict)
+    cancel_event: threading.Event = field(default_factory=threading.Event)
 
 
 class RunManager:
@@ -42,6 +49,10 @@ class RunManager:
     def _execute(self, run_id, body) -> None:
         with self._lock:
             st = self._runs[run_id]
+            if st.cancel_event.is_set():
+                # queued 阶段已被取消：不 spawn，直接置 cancelled
+                st.status = "cancelled"
+                return
             st.status = "running"
             self._refresh_peak()
         try:
@@ -51,10 +62,19 @@ class RunManager:
             cmd = driver.build_command(run_id, body["prompt"], body["working_dir"], llm)
             env = {**os.environ, **driver.build_env(llm)}
             limits = ProcessLimits(**body.get("limits", {}))
-            result = run_command(cmd, body["working_dir"], env, limits)
+            result = run_command(
+                cmd, body["working_dir"], env, limits, cancel_event=st.cancel_event
+            )
             with self._lock:
-                st.result = {"exit_code": result.exit_code, "error_summary": result.stderr}
-                st.status = "finished" if result.exit_code == 0 else "failed"
+                if st.cancel_event.is_set():
+                    # run_command 正常返回但期间被取消：置 cancelled 而非 finished/failed
+                    st.status = "cancelled"
+                else:
+                    st.result = {"exit_code": result.exit_code, "error_summary": result.stderr}
+                    st.status = "finished" if result.exit_code == 0 else "failed"
+        except ProcessCancelled:
+            with self._lock:
+                st.status = "cancelled"
         except ProcessTimeout:
             with self._lock:
                 st.status = "timeout"
@@ -72,9 +92,11 @@ class RunManager:
             st = self._runs.get(run_id)
             if st is None:
                 return None
+            st.cancel_event.set()
             if st.status in ("queued", "running"):
                 st.status = "cancelled"
-            return st
+            # 返回快照，避免调用方读到被 _execute 后续改写的状态
+            return RunState(run_id=run_id, status=st.status)
 
     def snapshot(self) -> dict:
         with self._lock:
