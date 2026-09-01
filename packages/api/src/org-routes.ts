@@ -338,10 +338,10 @@ export function registerOrgRoutes(app: FastifyInstance, deps: OrgRoutesDeps): vo
     };
     const userId = requireString(body.userId, 'userId');
     const existingMembers = await org.members.listByTeam(team.id);
-    // 鸡生蛋例外：团队尚无任何成员时，允许建立首个成员（含首个 lead）——此时无 lead/subAdmin 可授权。
-    const isFirstMember = existingMembers.length === 0;
+    // 鸡生蛋例外（bootstrap）：团队尚无 lead 时，允许建立/提升首个 lead——此时无 lead/subAdmin 可授权。
+    const isBootstrap = !existingMembers.some((m) => m.role === 'lead');
 
-    if (!isFirstMember) {
+    if (!isBootstrap) {
       // C2：提升/移交 lead（body.role==='lead'）或委派/回收 subAdmin 均需 lead/全局管理员
       // （assertCanDelegateSubAdmin），禁止 subAdmin 自升 lead。
       if (typeof body.subAdmin === 'boolean' || body.role === 'lead') {
