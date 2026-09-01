@@ -17,141 +17,38 @@ REST 流程（PoC 已实测）：
 配置（构造参数优先，其次环境变量）：
 - ``agent_server_base``   ← ``DLC_OPENHANDS_BASE``        （默认 http://localhost:8080）
 - ``session_api_key``     ← ``DLC_OPENHANDS_API_KEY``     （默认 dlc-dev-key）
-- ``llm_model``           ← ``DLC_LLM_MODEL``             （默认 deepseek-v4-pro#oai，不带 openai/ 前缀）
-- ``llm_base_url``        ← ``DLC_OPENHANDS_LLM_BASE_URL``（默认 http://host.docker.internal:8787/v1，容器内访问宿主网关）
-- ``llm_api_key``         ← ``DLC_LLM_API_KEY``
-- ``llm_retries``         ← ``DLC_LLM_RETRIES``           （默认 2：429/5xx/连接错误指数退避重试次数）
-- ``retry_base_delay_s``  ← ``DLC_LLM_RETRY_BASE_DELAY_S``（默认 1.0：退避 base，延迟 = base × 2^attempt）
-- ``workspace_base``      ← ``DLC_OPENHANDS_WORKSPACE``   （宿主 workspace 根，挂载到 Agent Server 容器 /workspace）
-- ``read_only``           ← ``DLC_WORKSPACE_READONLY=1``  （G-16 沙箱只读开关）
-- ``sandbox_root``        ← ``DLC_SANDBOX_ROOT``          （G-16 可写根，默认 /tmp/dlc-sandbox）
+- 通用 llm/工作区配置（``llm_*`` / ``workspace_base`` / ``read_only`` / ``sandbox_root``）
+  由基类 :class:`~app.http_agent_executor.HttpAgentExecutor` 承接。
 
-沙箱只读（G-16，WBS 5.6）：AI 默认只读工作区，写文件仅限沙箱
-（``DLC_WORKSPACE_READONLY`` / ``sandbox_root``），防 AI 越权写生产文件。
-``read_only=True`` 时执行体：
-- 对话 prompt 注入「工作区只读，产物写入请走沙箱目录」约束；
-- **#13 OS 级只读**：把 workspace 树递归 chmod 为只读（等价 ``chmod -R a-w``，
-  MVP 用文件权限近似——生产应由 Agent Server 把 workspace 以**容器只读挂载**承载，
-  文件权限对 root/其他 uid 进程可被绕过），AI 即使绕过 prompt 也无法在 OS 层写工作区；
-- 把可写根限定到 sandbox_root（默认 /tmp/dlc-sandbox），工作区本体只读；
-  **沙箱目录（sandbox_root）不受只读 chmod 影响，保持可写**；
-- 产物只从沙箱目录收集，且每产物路径强制校验必须在 sandbox_root 内
-  （越权即 OpenHandsError → 契约 FAILED）。
-非 readOnly 时保持原行为（产物从 workspace 收集），不动 OpenHands 真实调用链。
-
-git 集成（缺口⑧，见 ``app/git_workspace.py``）：**clone → checkout branch → commit**
-- repo/branch 来自架构 schema（ArchitectureSchema 的 repo/branch）：MVP 优先解析
-  StageContext.documents 里的架构/设计文档（content 为 JSON 时 model_validate_json），
-  回退环境变量 ``DLC_GIT_REPO`` / ``DLC_GIT_BRANCH``；完整架构 schema 结构化接线留阶段 2b；
-- AI 写代码前 ``_ensure_workspace`` 里 ``git clone`` 到 workspace，分支非默认时
-  ``git checkout -b {branch}``；
-- AI 写完产物后 execute 收尾 ``git add -A && git commit -m "feat({stageId}): AI 产物"``，
-  **commit 失败只记日志不抛**（旁路，不阻断产物收集）；
-- 沙箱只读（readOnly）兼容：readOnly 模式**不 clone 不 commit**（工作区只读，
-  产物走沙箱目录），clone/commit 均在非 readOnly 分支执行。
-
-D1 SSH 凭据管理（按团队 + 指纹 + 本地资源隔离）：clone 前经
-``git_workspace.resolve_ssh_auth`` 按团队（``{DLC_SSH_KEY_DIR}/{teamId}/id_rsa``）
-解析 SSH key + 指纹（``DLC_SSH_KNOWN_HOSTS`` 或 ssh-keyscan 生成的 per-task 指纹
-文件），clone 注入 ``GIT_SSH_COMMAND``——**按团队 SSH key + 指纹 + 本地资源隔离，
-防单用户 qps 与任务互改**（见 ``app/git_workspace.py``）。
-
-D2 commit 作者绑定负责人：commit 时经 ``git_workspace.resolve_commit_author`` 推导
-**架构/设计阶段负责人**（context.author 若 schema 有，回退环境 ``DLC_COMMIT_AUTHOR_NAME``，
-email = ``{name}@pkfare.com``），随 ``commit_workspace(author=...)`` 写入本次提交；
-**钉钉打通后负责人流转进 schema author 字段**；缺省回退现有兜底（DLC AI Agent）。
-
-CI 构建融入（缺口⑯，见 ``app/ci_build.py``）：dev/test（及 cicd，即 _CODE_STAGES）
-阶段在 AI 产物生成后按架构 schema（ArchitectureSchema.buildCommand）执行构建：
-- buildCommand 来源（MVP 分层）：优先解析 StageContext.documents 里的架构/设计文档
-  （与 git_workspace 的 repo/branch 共用同一文档解析），回退环境变量
-  ``DLC_BUILD_COMMAND``；
-- 构建在**产物所在目录**执行（非 readOnly 为 workspace，readOnly 为沙箱目录），
-  失败（非零退出码）→ 契约 FAILED（failure.code='CI_BUILD_FAILED'，reason 含 stderr
-  摘要）；无 buildCommand → 跳过构建（不阻断）；
-- **CD 暂不做**（缺口⑯ 只融入 CI 构建，不涉及部署）。
-
-文档阶段 = 整理归档（缺口⑮）：**doc 阶段不是产出文档**，而是把前置阶段需归档的
-产物文档（准备/需求/架构设计/用例/验收报告）整理成归档清单（``archive/`` 目录 +
-``ARCHIVE.md`` 清单），作为 doc 阶段产物收集，随后随 doc 阶段 git commit
-（message ``docs(archive): 阶段文档归档``，复用 ``app/git_workspace.commit_workspace``）
-提交到仓库；**代码不归档**（代码已在 dev 阶段直接提交 git）。
-**知识库归档留 api 层桥接**：knowledge-base 是 TS 包，Python 不能直接调用，需经
-sidecar API 层转发（TODO 见 execute 的 commit 段注释），MVP 只落地本地归档目录 +
-git commit。
-
-AT-4：不自建锁、不持有跨请求共享状态；AT-6：业务状态 SUCCESS/FAILED 由路由映射 200。
+本类仅保留 OpenHands 特有部分：Agent Server 常量、``_headers``、
+``_create_conversation``/``_run``/``_wait``，以及 ``_run_agent``
+（create/run/wait 并返回终态）。workspace 准备 / prompt 组装 / 产物收集 / CI 构建 /
+git commit 等通用流程在基类。
 """
 
 from __future__ import annotations
 
-import hashlib
 import logging
 import os
-import stat
 import time
-from datetime import datetime, timezone
 from pathlib import Path
 
 import httpx
 
-from ._contracts import (
-    ArtifactRef,
-    Failure,
-    MetaHeader,
-    Metrics,
-    StageConfig,
-    StageContext,
-    StageResult,
-    Status1,
-    Type,
+from .http_agent_executor import (
+    HttpAgentExecutor,
+    OpenHandsError,
+    _ARCHIVE_COMMIT_MSG,
+    _STAGE_TASKS,
 )
-from .executor import StageExecutor
-from .ci_build import BuildError, resolve_build_command, run_build
-from .git_workspace import (
-    GitError,
-    clone_workspace,
-    commit_workspace,
-    resolve_commit_author,
-    resolve_repo_branch,
-    resolve_ssh_auth,
-)
+from .ci_build import run_build  # noqa: F401  # 测试 monkeypatch 目标（app.openhands_executor.run_build）
 
 logger = logging.getLogger(__name__)
 
 _DEFAULT_AGENT_SERVER = "http://localhost:8080"
 _DEFAULT_SESSION_KEY = "dlc-dev-key"
-# 模型名直接透传给 8787 网关（LiteLLM proxy），网关按「deepseek-v4-pro#oai」注册 deployment；
-# 不带 openai/ 前缀（带前缀会 400 Invalid model name），不带 #oai 后缀会 429 No deployments。
-_DEFAULT_LLM_MODEL = "deepseek-v4-pro#oai"  # pro：tool calling 正常；flash 会幻觉不调工具（PoC 实证）
-_DEFAULT_LLM_BASE_URL = "http://host.docker.internal:8787/v1"
-_DEFAULT_WORKSPACE = "openhands-workspace"
-_DEFAULT_SANDBOX_ROOT = "/tmp/dlc-sandbox"  # G-16 沙箱可写根（默认）
-_SANDBOX_ROOT_ENV = "DLC_SANDBOX_ROOT"
-_READONLY_ENV = "DLC_WORKSPACE_READONLY"
-_TRUTHY = {"1", "true", "yes", "on"}
 _POLL_INTERVAL_S = 3
 _MAX_WAIT_S = 600
-
-# stageId → 一句中文阶段任务（给 agent 的指令）。
-_STAGE_TASKS = {
-    "prepare": "准备/范围界定：起草项目 Backlog、假设清单与风险登记。",
-    "req": "需求分析：将业务简报转化为结构化需求文档，并给出可验证的验收标准。",
-    "arch": "架构设计：给出总体架构方案与关键 ADR（架构决策记录）。",
-    "test-prep": "测试策略：制定测试策略、测试范围与入口/出口标准。",
-    "test-case": "测试用例：为需求与设计编写测试用例集（含预期结果）。",
-    "dev": "代码实现：按需求与架构实现代码（附关键实现说明）。",
-    "test": "测试执行：执行测试并产出测试结果报告（通过/失败/覆盖率）。",
-    "cicd": "CI/CD：编写或诊断 CI/CD 流水线配置。",
-    # 缺口⑮：文档阶段 = 整理归档（非编写新文档）——把前置阶段需归档的产物文档
-    # （准备/需求/架构设计/用例/验收报告）整理成归档清单；代码不归档（dev 已提交 git）。
-    "doc": "文档归档：把前置阶段需归档的产物文档（准备、需求、架构/设计、用例、验收报告）整理成归档清单（archive/ 目录 + ARCHIVE.md 清单）；代码不归档（代码已在 dev 阶段提交 git）。",
-}
-_FALLBACK_TASK = "阶段产物生成：按 SDLC 阶段语义在 workspace 中完成实际工作。"
-_CODE_STAGES = ("dev", "test", "cicd")
-
-# 缺口⑮：doc 阶段归档提交的 commit message（归档文件随 doc 阶段提交）。
-_ARCHIVE_COMMIT_MSG = "docs(archive): 阶段文档归档"
 
 # agent 工具（真实读写文件 + bash）。注意用 Agent Server 的**注册名**（小写 file_editor/terminal），
 # 不是类名（FileEditorTool/TerminalTool 会报 "ToolDefinition is not registered"）。
@@ -161,72 +58,12 @@ _DEFAULT_TOOLS = [
 ]
 
 
-# ----------------------------------------------------------------------
-# #13 沙箱 OS 级只读（readOnly 模式的权限兜底，MVP）
-# ----------------------------------------------------------------------
+class OpenHandsExecutor(HttpAgentExecutor):
+    """经 Agent Server REST API 驱动 OpenHands agent 完成一个阶段。
 
-
-def _strip_write_bits(path: Path) -> None:
-    """去掉单个路径的写位（等价 chmod a-w；文件与目录通用）。
-
-    跳过符号链接（不改变链接目标权限）。失败只记日志不抛——文件权限是尽力而为的
-    近似，真正的隔离应由生产环境的容器只读挂载承载。
+    通用流程（workspace / prompt / 产物收集 / CI / git commit）在基类
+    :class:`HttpAgentExecutor`；本类实现 ``_run_agent``（create/run/wait）。
     """
-    try:
-        st = path.lstat()
-    except OSError:
-        return
-    if stat.S_ISLNK(st.st_mode):
-        return
-    try:
-        os.chmod(path, stat.S_IMODE(st.st_mode) & ~0o222)
-    except OSError as exc:
-        logger.warning("chmod 只读失败 %s: %s", path, exc)
-
-
-def _make_tree_readonly(root: Path) -> None:
-    """把 root 下的文件与目录递归置为只读（等价 ``chmod -R a-w``）。
-
-    #13 沙箱 OS 级只读（MVP）：readOnly 模式把 workspace 树权限设为只读——AI 即使
-    绕过 prompt 约束，在 OS 层也无法写工作区（文件覆盖写、目录内新建/删除均被拒）。
-    **生产应由容器只读挂载（bind mount ro）承载**：文件权限对 root/其他 uid 进程
-    可被绕过，此处仅是 MVP 的本地近似。只作用于传入的 workspace 树，
-    **不 touch 沙箱目录（sandbox_root）——沙箱必须保持可写**（产物/构建落点）。
-    """
-    for dirpath, dirnames, filenames in os.walk(root):
-        for name in dirnames + filenames:
-            _strip_write_bits(Path(dirpath) / name)
-    _strip_write_bits(root)
-
-
-def _add_owner_write(path: Path) -> None:
-    """恢复 owner 写位（u+w，不改 group/other 位）。失败静默（尽力而为）。"""
-    try:
-        os.chmod(path, stat.S_IMODE(path.lstat().st_mode) | 0o200)
-    except OSError:
-        pass
-
-
-def _ensure_tree_writable(root: Path) -> None:
-    """恢复 root 树 owner 写位（u+w）：非 readOnly 运行前调用。
-
-    防上一次 readOnly 运行遗留的只读权限（#13 chmod -R a-w）阻断后续 clone/写产物；
-    目录不存在则跳过。
-    """
-    if not root.exists():
-        return
-    for dirpath, dirnames, filenames in os.walk(root):
-        for name in dirnames + filenames:
-            _add_owner_write(Path(dirpath) / name)
-    _add_owner_write(root)
-
-
-class OpenHandsError(Exception):
-    """Agent Server 返回非 2xx / 响应不可解析（折叠为契约 FAILED，不穿透路由）。"""
-
-
-class OpenHandsExecutor(StageExecutor):
-    """经 Agent Server REST API 驱动 OpenHands agent 完成一个阶段。"""
 
     def __init__(
         self,
@@ -242,6 +79,17 @@ class OpenHandsExecutor(StageExecutor):
         read_only: bool | None = None,
         client: httpx.Client | None = None,
     ) -> None:
+        super().__init__(
+            llm_model=llm_model,
+            llm_base_url=llm_base_url,
+            llm_api_key=llm_api_key,
+            llm_retries=llm_retries,
+            retry_base_delay_s=retry_base_delay_s,
+            workspace_base=workspace_base,
+            sandbox_root=sandbox_root,
+            read_only=read_only,
+            client=client,
+        )
         self.base_url = (
             agent_server_base
             or os.environ.get("DLC_OPENHANDS_BASE")
@@ -252,209 +100,17 @@ class OpenHandsExecutor(StageExecutor):
             or os.environ.get("DLC_OPENHANDS_API_KEY")
             or _DEFAULT_SESSION_KEY
         )
-        self.llm_model = llm_model or os.environ.get("DLC_LLM_MODEL") or _DEFAULT_LLM_MODEL
-        self.llm_base_url = (
-            llm_base_url
-            or os.environ.get("DLC_OPENHANDS_LLM_BASE_URL")
-            or _DEFAULT_LLM_BASE_URL
-        )
-        # token 只从构造参数/env 读取；None 时 execute 直接 FAILED（不发起调用）。
-        self.llm_api_key = (
-            llm_api_key if llm_api_key is not None else os.environ.get("DLC_LLM_API_KEY")
-        )
-        # Phase 4 退避重试（AI 调用层，deployment-architecture.md §6.3）：Agent Server
-        # 429/5xx/连接错误 → 指数退避重试（默认 2 次，base 1s → 1s/2s），替代直接 FAILED；
-        # 重试次数计入契约 Metrics.retries（llm_retry_count 观测）。
-        self.llm_retries = self._resolve_llm_retries(llm_retries)
-        self.retry_base_delay_s = (
-            retry_base_delay_s
-            if retry_base_delay_s is not None
-            else self._env_float("DLC_LLM_RETRY_BASE_DELAY_S", 1.0)
-        )
-        self._max_attempts = self.llm_retries + 1
-        self._retries_used = 0  # 每次 execute 重置（实例级；get_executor 每请求新建）
-        self.workspace_base = Path(
-            workspace_base
-            or os.environ.get("DLC_OPENHANDS_WORKSPACE")
-            or _DEFAULT_WORKSPACE
-        )
-        # G-16 沙箱只读：readOnly 开启时工作区本体只读，可写根限定到 sandbox_root。
-        self.read_only = self._resolve_read_only(read_only)
-        self.sandbox_root = Path(
-            sandbox_root or os.environ.get(_SANDBOX_ROOT_ENV) or _DEFAULT_SANDBOX_ROOT
-        )
-        self._client = client  # 测试注入点
-
-    @staticmethod
-    def _resolve_read_only(read_only: bool | None) -> bool:
-        """构造参数优先，其次 ``DLC_WORKSPACE_READONLY=1``（1/true/yes/on 视为真）。"""
-        if read_only is not None:
-            return read_only
-        return os.environ.get(_READONLY_ENV, "").strip().lower() in _TRUTHY
-
-    @staticmethod
-    def _resolve_llm_retries(llm_retries: int | None) -> int:
-        """重试次数：构造参数优先，其次 ``DLC_LLM_RETRIES``（默认 2）；非法值回退默认。"""
-        if llm_retries is None:
-            try:
-                llm_retries = int(os.environ.get("DLC_LLM_RETRIES", "2"))
-            except ValueError:
-                llm_retries = 2
-        return max(llm_retries, 0)
-
-    @staticmethod
-    def _env_float(name: str, default: float) -> float:
-        """读环境变量为 float（退避 base 等）；非法/缺失回退默认。"""
-        raw = os.environ.get(name, "").strip()
-        if not raw:
-            return default
-        try:
-            return float(raw)
-        except ValueError:
-            return default
 
     # ------------------------------------------------------------------
-    # StageExecutor.execute（同步）
+    # 抽象实现：create conversation + run + wait → 终态
     # ------------------------------------------------------------------
 
-    def execute(
-        self,
-        context: StageContext,
-        config: StageConfig,
-        conversation_id: str,
-    ) -> StageResult:
-        started = time.monotonic()
-        self._retries_used = 0  # Phase 4：每次执行重置退避重试计数（Metrics.retries）
-        if not self.llm_api_key:
-            return self._failure("DLC_LLM_API_KEY 未配置，无法调用 LLM", started)
-
-        # 缺口⑧：repo/branch 来源（架构 schema，MVP env+documents 解析，见 git_workspace）。
-        repo, branch = resolve_repo_branch(context)
-        # D1：按团队 + 指纹 + 本地资源隔离解析 SSH key/known_hosts（未配置 → (None, None)）。
-        ssh_key, ssh_known_hosts = resolve_ssh_auth(context)
-        try:
-            workspace_dir = self._ensure_workspace(
-                context.projectId,
-                conversation_id,
-                repo=repo,
-                branch=branch,
-                ssh_key=ssh_key,
-                ssh_known_hosts=ssh_known_hosts,
-            )
-            # G-16 沙箱只读：readOnly 时把可写根限定到 sandbox_root，工作区本体只读。
-            sandbox_dir = (
-                self._ensure_sandbox(context.projectId, conversation_id)
-                if self.read_only
-                else None
-            )
-            prompt = self._build_prompt(context, sandbox_dir=sandbox_dir)
-            cid = self._create_conversation(conversation_id, prompt, workspace_dir)
-            self._run(cid)
-            status = self._wait(cid)
-        except (OpenHandsError, httpx.HTTPError) as exc:
-            # 覆盖 git clone 失败（GitError → OpenHandsError）与 Agent Server 调用失败，
-            # 一律折叠为契约 FAILED（不穿透路由）。
-            return self._failure(f"OpenHands 调用失败：{type(exc).__name__}: {str(exc)[:300]}", started)
-
-        if status not in ("finished", "completed"):
-            return self._failure(f"OpenHands agent 未完成（execution_status={status}）", started)
-
-        # readOnly：只从沙箱收产物（workspace 只读，产物不得落在工作区）；
-        # 非 readOnly：保持原行为，从 workspace 收。
-        collect_root = sandbox_dir if sandbox_dir is not None else workspace_dir
-        artifacts = self._collect_artifacts(
-            context,
-            collect_root,
-            conversation_id,
-            sandbox_root=self.sandbox_root if sandbox_dir is not None else None,
-        )
-        # 缺口⑯：CI 构建融入 dev/test 阶段（_CODE_STAGES = dev/test/cicd）——
-        # AI 产物生成后按架构 schema buildCommand 执行构建，在**产物所在目录**执行
-        # （非 readOnly 为 workspace，readOnly 为沙箱目录，产物与代码同处）。
-        # 构建失败（非零退出码）→ 契约 FAILED（code='CI_BUILD_FAILED'，reason 含 stderr
-        # 摘要，与 git clone 失败的折叠语义一致）；无 buildCommand → 跳过构建（不阻断）。
-        # CD 暂不做（见 app/ci_build.py）。
-        if context.stageId.value in _CODE_STAGES:
-            build_dir = sandbox_dir if sandbox_dir is not None else workspace_dir
-            build_command = resolve_build_command(context)
-            if build_command:
-                try:
-                    run_build(build_command, build_dir)
-                except BuildError as exc:
-                    return self._failure(
-                        f"CI 构建失败：{exc}", started, code="CI_BUILD_FAILED"
-                    )
-        # 缺口⑧：AI 写完产物后 git commit（git add -A && git commit -m "feat({stageId}): AI 产物"）。
-        # 缺口⑮：doc 阶段是「整理归档」——归档文件（archive/ + ARCHIVE.md）作为 doc 阶段
-        # 产物已收集，此处随 doc 阶段 git commit 提交（message 用 docs(archive): 阶段文档归档，
-        # 复用 commit_workspace 的 add -A / commit 逻辑，仅 message 不同）。
-        # 仅非 readOnly 且配置了 repo 时提交；失败只记日志不抛（旁路，不阻断产物收集）。
-        # TODO（知识库归档 api 桥接）：knowledge-base 是 TS 包，Python 不能直接调用；
-        # 知识库仓库（文档知识库）提交需经 sidecar API 层转发（api 层桥接），
-        # MVP 只落地本地归档目录 + git commit，知识库提交留待 api 层。
-        if repo and not self.read_only:
-            commit_message = (
-                _ARCHIVE_COMMIT_MSG if context.stageId.value == "doc" else None
-            )
-            # D2：commit 作者 = 架构/设计阶段负责人（username@pkfare.com）——从
-            # context.author（若 schema 有）或环境 DLC_COMMIT_AUTHOR_NAME 推导；
-            # 缺省 None 时 commit_workspace 回退现有兜底（DLC AI Agent <dlc-agent@local>）。
-            commit_workspace(
-                workspace_dir,
-                context.stageId.value,
-                message=commit_message,
-                author=resolve_commit_author(context),
-            )
-        duration_ms = int((time.monotonic() - started) * 1000)
-        return StageResult(
-            status=Status1.SUCCESS,
-            artifacts=artifacts,
-            metrics=Metrics(tokens=0, durationMs=duration_ms, retries=self._retries_used),
-        )
-
-    # ------------------------------------------------------------------
-    # REST 调用
-    # ------------------------------------------------------------------
-
-    def _client_for(self) -> httpx.Client:
-        if self._client is not None:
-            return self._client
-        return httpx.Client(timeout=120.0)
-
-    def _request(self, method: str, url: str, **kwargs) -> httpx.Response:
-        """带指数退避的 HTTP 请求（Phase 4 AI 调用层退避重试，替代直接 FAILED）。
-
-        对 Agent Server 的 **429 / 5xx** 与连接错误（``httpx.HTTPError``）重试
-        ``llm_retries`` 次（默认 2），退避延迟 = ``retry_base_delay_s × 2^attempt``
-        （1s/2s…）；**非 429 的 4xx 不重试**（业务错误重试无意义，如 400/401/404）。
-        实际重试次数计入 ``self._retries_used``（契约 Metrics.retries / llm_retry_count）。
-        退避耗尽仍失败 → 抛原错误，由 execute 折叠为契约 FAILED（retryable=true）。
-        """
-        client = self._client_for()
-        try:
-            for attempt in range(self._max_attempts):
-                try:
-                    resp = client.request(method, url, **kwargs)
-                except httpx.HTTPError as exc:
-                    if attempt < self._max_attempts - 1:
-                        self._retries_used += 1
-                        self._sleep_backoff(attempt)
-                        continue
-                    raise
-                if resp.status_code == 429 or resp.status_code >= 500:
-                    if attempt < self._max_attempts - 1:
-                        self._retries_used += 1
-                        self._sleep_backoff(attempt)
-                        continue
-                return resp
-        finally:
-            if self._client is None:
-                client.close()
-        raise AssertionError("unreachable: _request 循环未返回也未抛出")
-
-    def _sleep_backoff(self, attempt: int) -> None:
-        """指数退避：延迟 = base × 2^attempt（attempt=0 → base，1 → 2×base，…）。"""
-        time.sleep(self.retry_base_delay_s * (2**attempt))
+    def _run_agent(
+        self, conversation_id: str, prompt: str, workspace_dir: Path
+    ) -> str:
+        cid = self._create_conversation(conversation_id, prompt, workspace_dir)
+        self._run(cid)
+        return self._wait(cid)
 
     def _headers(self) -> dict[str, str]:
         return {
@@ -519,191 +175,3 @@ class OpenHandsExecutor(StageExecutor):
                 return status
             time.sleep(_POLL_INTERVAL_S)
         raise OpenHandsError(f"等待 agent 完成超时（>{_MAX_WAIT_S}s）")
-
-    # ------------------------------------------------------------------
-    # prompt / workspace / 产物
-    # ------------------------------------------------------------------
-
-    def _build_prompt(self, context: StageContext, sandbox_dir: Path | None = None) -> str:
-        stage_value = context.stageId.value
-        task = _STAGE_TASKS.get(stage_value, _FALLBACK_TASK)
-        upstream = (
-            "、".join(f"{a.stage}@{a.version}" for a in context.stageInputs)
-            or "（无上游产物）"
-        )
-        goal = context.goalRef or "（未指定）"
-        # M-DOC-01：读上游阶段人上传的文档正文（文档驱动 SDLC），供 AI 基于真实需求/架构文档工作。
-        upstream_docs = ""
-        docs = getattr(context, "documents", None)
-        if docs:
-            upstream_docs = "\n\n".join(
-                f"——《{d.stageId}》{d.title}——\n{d.content}" for d in docs
-            )
-        docs_block = (
-            f"\n\n【上游文档正文】\n{upstream_docs}" if upstream_docs else ""
-        )
-        prompt = (
-            f"你是 SDLC 平台的「{stage_value}」阶段 AI agent。\n\n"
-            f"【阶段任务】\n{task}\n\n"
-            f"【项目】\n{context.projectId}\n\n"
-            f"【目标引用】\n{goal}\n\n"
-            f"【上游产物】\n{upstream}\n"
-            f"{docs_block}\n\n"
-            "【执行要求】\n"
-            "在当前 workspace 目录中真实完成该阶段的实际工作：创建/编辑产物文件，"
-            "用 TerminalTool 执行必要的命令验证，完成后不要删除产物。"
-        )
-        # 缺口⑮：doc 阶段（整理归档，非编写新文档）注入「归档要求」：
-        # 把前置阶段需归档的产物文档（准备/需求/架构设计/用例/验收报告）整理成
-        # 归档清单（archive/ + ARCHIVE.md），不改动/删除上游文档；代码不归档。
-        if stage_value == "doc":
-            prompt += self._archive_requirement_block()
-        # G-16 沙箱只读：注入「工作区只读，产物写入请走沙箱目录」约束。
-        if sandbox_dir is not None:
-            prompt += (
-                "\n\n【沙箱只读约束（G-16）】\n"
-                "当前工作区为只读，禁止修改/删除工作区中的既有文件"
-                "（防 AI 越权写生产文件）。\n"
-                f"所有产物写入必须落在沙箱目录 {sandbox_dir}（宿主可写根），"
-                "不要在工作区中创建或改写文件。"
-            )
-        return prompt
-
-    def _archive_requirement_block(self) -> str:
-        """缺口⑮：doc 阶段注入「归档要求」（整理归档，非编写新文档）。
-
-        归档对象 = 前置阶段需归档的产物文档（准备/需求/架构设计/用例/验收报告）；
-        产出 = ``archive/`` 目录 + ``ARCHIVE.md`` 归档清单；不改动/删除上游文档原件；
-        代码不归档（代码已在 dev 阶段提交 git）；知识库提交留 api 层桥接。
-        """
-        return (
-            "\n\n【归档要求（缺口⑮）】\n"
-            "本阶段是「整理归档」而非编写新文档：把前置阶段需归档的产物文档"
-            "（准备、需求、架构/设计、用例、验收报告）统一整理成归档清单：\n"
-            "- 在 workspace 中创建归档目录 ``archive/``；\n"
-            "- 生成归档清单 ``archive/ARCHIVE.md``：逐条列出归档文档"
-            "（来源阶段/文件名/归档说明）；\n"
-            "- 归档只做整理与引用，**不得改动或删除上游文档原件**；\n"
-            "- **代码不归档**（代码已在 dev 阶段提交 git）；\n"
-            "- 知识库（knowledge-base）归档提交留 api 层桥接（TS 包，Python 不直接调），"
-            "本阶段只落地本地归档目录 + git commit。"
-        )
-
-    def _ensure_workspace(
-        self,
-        project_id: str,
-        conversation_id: str,
-        repo: str | None = None,
-        branch: str | None = None,
-        ssh_key: Path | None = None,
-        ssh_known_hosts: str | None = None,
-    ) -> Path:
-        """宿主侧 workspace 目录（挂载到 Agent Server 容器 /workspace/{conversation_id}）。
-
-        缺口⑧：配置了 repo 且**非 readOnly** 时，AI 写代码前先 ``git clone`` 到该目录，
-        分支非默认分支时 ``git checkout -b {branch}``；clone 失败抛 OpenHandsError
-        （配置了仓库却 clone 不了 → 契约 FAILED，比静默跑空更诚实）。
-        D1：``ssh_key``/``ssh_known_hosts`` 非空时 clone 注入 GIT_SSH_COMMAND
-        （按团队 key + 指纹 + 本地资源隔离，见 git_workspace.resolve_ssh_auth）。
-        readOnly 模式不 clone（工作区只读，产物走沙箱目录），保持原 mkdir 行为；
-        **#13 OS 级只读**：readOnly 时把 workspace 树递归 chmod 为只读（等价
-        ``chmod -R a-w``，生产应由容器只读挂载承载，MVP 用文件权限近似）；
-        非 readOnly 先恢复 owner 写位（防上一次 readOnly 运行遗留的只读权限阻断
-        clone/写产物）。**沙箱目录（sandbox_root）不受影响，保持可写**。
-        """
-        d = self.workspace_base / conversation_id
-        if repo and not self.read_only:
-            _ensure_tree_writable(d)
-            try:
-                clone_workspace(repo, branch, d, ssh_key=ssh_key, ssh_known_hosts=ssh_known_hosts)
-            except GitError as exc:
-                raise OpenHandsError(f"git clone 失败：{exc}") from exc
-        else:
-            d.mkdir(parents=True, exist_ok=True)
-        if self.read_only:
-            _make_tree_readonly(d)
-        else:
-            # 恢复 owner 写位（只加 u+w，幂等）：readOnly 遗留的只读权限不能阻断
-            # 后续非只读运行的 clone/写产物；克隆出的新目录本就可写，此处为 no-op。
-            _ensure_tree_writable(d)
-        return d
-
-    def _ensure_sandbox(self, project_id: str, conversation_id: str) -> Path:
-        """G-16 沙箱可写根（默认 /tmp/dlc-sandbox）：readOnly 模式下产物只允许写到这里。
-
-        执行前校验：沙箱目录必须位于 sandbox_root 内（越权即 OpenHandsError）。
-        """
-        d = self.sandbox_root / conversation_id
-        d.mkdir(parents=True, exist_ok=True)
-        self._assert_within_root(self.sandbox_root, d, "sandbox 目录")
-        return d
-
-    @staticmethod
-    def _assert_within_root(root: Path, path: Path, label: str) -> None:
-        """沙箱只读的路径强制：path 必须位于 root 内（执行前/收产物时双重校验）。"""
-        if not path.resolve().is_relative_to(root.resolve()):
-            raise OpenHandsError(f"{label} {path} 不在可写根 {root} 内（沙箱只读越权）")
-
-    def _collect_artifacts(
-        self,
-        context: StageContext,
-        collect_root: Path,
-        conversation_id: str,
-        sandbox_root: Path | None = None,
-    ) -> list[ArtifactRef]:
-        """收产物（workspace 或沙箱）里的文件（排除 .git 等元数据），组装 ArtifactRef。
-
-        readOnly 时 ``sandbox_root`` 非空：每个产物路径强制校验必须在 sandbox_root 内
-        （防 AI 越权把产物写到工作区外），越权即 OpenHandsError。
-        """
-        stage_value = context.stageId.value
-        artifacts: list[ArtifactRef] = []
-        for path in sorted(collect_root.rglob("*")):
-            if not path.is_file():
-                continue
-            if sandbox_root is not None:
-                self._assert_within_root(sandbox_root, path, "产物路径")
-            rel = path.relative_to(collect_root)
-            if rel.parts and rel.parts[0] == ".git":
-                continue
-            # 过滤编译缓存/隐藏文件/字节码（agent 跑测试产生的垃圾，非产物）
-            if any(part == "__pycache__" or part.startswith(".") for part in rel.parts):
-                continue
-            if path.suffix in (".pyc", ".pyo"):
-                continue
-            content = path.read_bytes()
-            digest = hashlib.sha256(content).hexdigest()
-            is_code = stage_value in _CODE_STAGES
-            artifacts.append(
-                ArtifactRef(
-                    artifactId=f"openhands-{stage_value}-{digest[:12]}",
-                    type=Type.CODE if is_code else Type.DOC,
-                    stage=stage_value,
-                    version="v1",
-                    uri=str(rel),
-                    checksum=digest,
-                    producedBy="sidecar:openhands-executor",
-                    metaHeader=MetaHeader(
-                        type="code" if is_code else "doc",
-                        stage=stage_value,
-                        generated_at=datetime.now(timezone.utc),
-                        contractVersion="0.1.0",
-                        based_on={
-                            "projectId": context.projectId,
-                            "goalRef": context.goalRef or "",
-                            "conversationId": conversation_id,
-                        },
-                    ),
-                )
-            )
-        return artifacts
-
-    def _failure(self, reason: str, started: float, code: str = "OPENHANDS_FAILED") -> StageResult:
-        duration_ms = int((time.monotonic() - started) * 1000)
-        logger.warning("OpenHandsExecutor FAILED（%s）: %s", code, reason)
-        return StageResult(
-            status=Status1.FAILED,
-            artifacts=[],
-            failure=Failure(code=code, reason=reason, retryable=True),
-            metrics=Metrics(tokens=0, durationMs=duration_ms, retries=self._retries_used),
-        )
