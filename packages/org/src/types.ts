@@ -31,6 +31,8 @@ export interface User {
   avatar?: string;
   authSource: AuthSource;
   status: UserStatus;
+  /** 平台超管；缺省 false */
+  isGlobalAdmin?: boolean;
   createdAt?: string;
   updatedAt?: string;
 }
@@ -57,6 +59,8 @@ export interface TeamMember {
   teamId: string;
   userId: string;
   role: TeamRole;
+  /** 子管理员；lead 隐式，此列仅用于 lead 委派的普通成员 */
+  subAdmin?: boolean;
   /** 职能角色（#10 RACI 审批推导用：product / architect / tech-lead / test-lead；可空 = 未标注） */
   functionalRole?: string;
   createdAt?: string;
@@ -229,4 +233,22 @@ export interface StageDocument {
   uploadedAt: string;
   /** 版本号（v1、v2…；服务端按阶段自动递增） */
   version?: string;
+}
+
+/** 换人目标：换负责人 or 换审批人 */
+export type ReassignmentTarget = 'owner' | 'approver';
+
+/** 换人审计（append-only；每次换人一条；不额外走审批） */
+export interface ReassignmentAudit {
+  id: string;
+  requirementId: string;
+  stageId: string;
+  target: ReassignmentTarget;
+  /** 操作人（发起换人者） */
+  operatorId: string;
+  /** 旧人 → 新人 */
+  fromUserId: string;
+  toUserId: string;
+  reason: string;
+  createdAt: string;
 }

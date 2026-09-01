@@ -25,6 +25,7 @@ CREATE TABLE IF NOT EXISTS sys_user (
   avatar            text,
   auth_source       text        NOT NULL,
   status            text        NOT NULL,
+  is_global_admin   boolean     NOT NULL DEFAULT false,
   created_at        timestamptz,
   updated_at        timestamptz,
   PRIMARY KEY (id),
@@ -56,6 +57,7 @@ CREATE TABLE IF NOT EXISTS team_member (
   team_id          text        NOT NULL,
   user_id          text        NOT NULL,
   role             text        NOT NULL,
+  sub_admin        boolean     NOT NULL DEFAULT false,
   functional_role  text,
   created_at       timestamptz,
   PRIMARY KEY (id),
@@ -177,3 +179,26 @@ ALTER TABLE requirement ALTER COLUMN team_id DROP NOT NULL;
 
 -- max_impact 高影响需求标注（WBS 4.4）：补列幂等迁移（旧库缺此列，CREATE TABLE IF NOT EXISTS 不补列）
 ALTER TABLE requirement ADD COLUMN IF NOT EXISTS max_impact boolean;
+
+-- 平台超管（is_global_admin）：既有部署幂等升级加列；admin 账号兜底置为超管
+ALTER TABLE sys_user ADD COLUMN IF NOT EXISTS is_global_admin boolean NOT NULL DEFAULT false;
+UPDATE sys_user SET is_global_admin = true WHERE username = 'admin' AND is_global_admin = false;
+
+-- 团队子管理员（sub_admin）：lead 隐式，此列仅用于 lead 委派的普通成员；既有部署幂等升级加列
+ALTER TABLE team_member ADD COLUMN IF NOT EXISTS sub_admin boolean NOT NULL DEFAULT false;
+
+-- 换人审计（stage_reassignment_audit）：append-only，每次换人一条，不额外走审批
+CREATE TABLE IF NOT EXISTS stage_reassignment_audit (
+  id             text        NOT NULL,
+  requirement_id text        NOT NULL,
+  stage_id       text        NOT NULL,
+  target         text        NOT NULL,
+  operator_id    text        NOT NULL,
+  from_user_id   text        NOT NULL,
+  to_user_id     text        NOT NULL,
+  reason         text        NOT NULL,
+  created_at     timestamptz NOT NULL,
+  PRIMARY KEY (id)
+);
+CREATE INDEX IF NOT EXISTS idx_reassignment_audit_req ON stage_reassignment_audit (requirement_id);
+CREATE INDEX IF NOT EXISTS idx_reassignment_audit_req_stage ON stage_reassignment_audit (requirement_id, stage_id);

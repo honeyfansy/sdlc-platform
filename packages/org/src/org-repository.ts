@@ -24,6 +24,8 @@ export type {
   ApprovalTicket,
   ApprovalTicketDecision,
   ApprovalTicketVote,
+  ReassignmentAudit,
+  ReassignmentTarget,
   Requirement,
   RequirementTemplate,
   RequirementTemplateStage,

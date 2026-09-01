@@ -9,6 +9,7 @@ export const PACKAGE_VERSION = '0.1.0';
 
 export * from './types.js';
 export * from './org-repository.js';
+export * from './permissions.js';
 export * from './default-template.js';
 export * from './team-template.js';
 export * from './raci-approvers.js';
