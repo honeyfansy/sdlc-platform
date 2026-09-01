@@ -8,6 +8,7 @@ import type {
   ApprovalLog,
   ApprovalTicket,
   ApprovalTicketDecision,
+  ReassignmentAudit,
   Requirement,
   RequirementTemplate,
   StageAssignment,
@@ -205,6 +206,16 @@ export interface StageDocumentRepository {
 }
 
 // ===========================================================================
+// 换人审计（append-only；每次换人一条，不额外走审批）
+// ===========================================================================
+
+export interface ReassignmentAuditRepository {
+  save(record: ReassignmentAudit): Promise<void>;
+  listByRequirement(requirementId: string): Promise<ReassignmentAudit[]>;
+  listByStage(requirementId: string, stageId: string): Promise<ReassignmentAudit[]>;
+}
+
+// ===========================================================================
 // 聚合（组合根一次注入）
 // ===========================================================================
 
@@ -218,4 +229,5 @@ export interface OrgRepository {
   templates: TemplateRepository;
   approvalTickets: ApprovalTicketRepository;
   stageDocuments: StageDocumentRepository;
+  reassignmentAudits: ReassignmentAuditRepository;
 }

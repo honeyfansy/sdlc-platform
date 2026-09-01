@@ -11,6 +11,8 @@ import type {
   ApprovalTicketListFilter,
   ApprovalTicketRepository,
   ApprovalTicketVote,
+  ReassignmentAudit,
+  ReassignmentAuditRepository,
   Requirement,
   RequirementListFilter,
   RequirementRepository,
@@ -333,6 +335,24 @@ class InMemoryStageDocumentRepository implements StageDocumentRepository {
   }
 }
 
+class InMemoryReassignmentAuditRepository implements ReassignmentAuditRepository {
+  private readonly store = new Map<string, ReassignmentAudit>();
+
+  async save(record: ReassignmentAudit): Promise<void> {
+    this.store.set(record.id, { ...record });
+  }
+
+  async listByRequirement(requirementId: string): Promise<ReassignmentAudit[]> {
+    return [...this.store.values()].filter((r) => r.requirementId === requirementId);
+  }
+
+  async listByStage(requirementId: string, stageId: string): Promise<ReassignmentAudit[]> {
+    return [...this.store.values()].filter(
+      (r) => r.requirementId === requirementId && r.stageId === stageId,
+    );
+  }
+}
+
 /** 组装一个全内存 OrgRepository（默认 / 测试用）。 */
 export function createInMemoryOrgRepository(): OrgRepository {
   return {
@@ -345,5 +365,6 @@ export function createInMemoryOrgRepository(): OrgRepository {
     templates: new InMemoryTemplateRepository(),
     approvalTickets: new InMemoryApprovalTicketRepository(),
     stageDocuments: new InMemoryStageDocumentRepository(),
+    reassignmentAudits: new InMemoryReassignmentAuditRepository(),
   };
 }

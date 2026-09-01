@@ -15,6 +15,7 @@ import type {
   ApprovalTicketListFilter,
   ApprovalTicketRepository,
   OrgRepository,
+  ReassignmentAuditRepository,
   RequirementListFilter,
   RequirementRepository,
   StageAssignmentRepository,
@@ -30,6 +31,8 @@ import type {
   ApprovalLog,
   ApprovalRule,
   ApprovalTicketVote,
+  ReassignmentAudit,
+  ReassignmentTarget,
   Requirement,
   RequirementTemplate,
   RequirementTemplateStage,
@@ -90,12 +93,13 @@ interface UserRow {
   avatar: string | null;
   auth_source: User['authSource'];
   status: User['status'];
+  is_global_admin: boolean;
   created_at: Date | null;
   updated_at: Date | null;
 }
 
 const USER_COLUMNS =
-  'id, username, password_hash, dingtalk_union_id, dingtalk_user_id, name, avatar, auth_source, status, created_at, updated_at';
+  'id, username, password_hash, dingtalk_union_id, dingtalk_user_id, name, avatar, auth_source, status, is_global_admin, created_at, updated_at';
 
 function rowToUser(row: UserRow): User {
   return {
@@ -108,6 +112,7 @@ function rowToUser(row: UserRow): User {
     ...(row.avatar != null ? { avatar: row.avatar } : {}),
     authSource: row.auth_source,
     status: row.status,
+    ...(row.is_global_admin ? { isGlobalAdmin: row.is_global_admin } : {}),
     ...(iso(row.created_at) !== undefined ? { createdAt: iso(row.created_at) } : {}),
     ...(iso(row.updated_at) !== undefined ? { updatedAt: iso(row.updated_at) } : {}),
   };
@@ -119,8 +124,8 @@ class PostgresUserRepository implements UserRepository {
   async save(user: User): Promise<void> {
     await this.pool.query(
       `INSERT INTO sys_user
-         (id, username, password_hash, dingtalk_union_id, dingtalk_user_id, name, avatar, auth_source, status, created_at, updated_at)
-       VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11)
+         (id, username, password_hash, dingtalk_union_id, dingtalk_user_id, name, avatar, auth_source, status, is_global_admin, created_at, updated_at)
+       VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12)
        ON CONFLICT (id) DO UPDATE SET
          username          = EXCLUDED.username,
          password_hash     = EXCLUDED.password_hash,
@@ -130,6 +135,7 @@ class PostgresUserRepository implements UserRepository {
          avatar            = EXCLUDED.avatar,
          auth_source       = EXCLUDED.auth_source,
          status            = EXCLUDED.status,
+         is_global_admin   = EXCLUDED.is_global_admin,
          updated_at        = EXCLUDED.updated_at`,
       [
         user.id,
@@ -141,6 +147,7 @@ class PostgresUserRepository implements UserRepository {
         user.avatar ?? null,
         user.authSource,
         user.status,
+        user.isGlobalAdmin ?? false,
         user.createdAt ?? null,
         user.updatedAt ?? null,
       ],
@@ -292,6 +299,7 @@ interface TeamMemberRow {
   team_id: string;
   user_id: string;
   role: TeamMember['role'];
+  sub_admin: boolean;
   functional_role: string | null;
   created_at: Date | null;
 }
@@ -302,6 +310,7 @@ function rowToMember(row: TeamMemberRow): TeamMember {
     teamId: row.team_id,
     userId: row.user_id,
     role: row.role,
+    ...(row.sub_admin ? { subAdmin: row.sub_admin } : {}),
     ...(row.functional_role != null ? { functionalRole: row.functional_role } : {}),
     ...(iso(row.created_at) !== undefined ? { createdAt: iso(row.created_at) } : {}),
   };
@@ -312,13 +321,14 @@ class PostgresTeamMemberRepository implements TeamMemberRepository {
 
   async save(member: TeamMember): Promise<void> {
     await this.pool.query(
-      `INSERT INTO team_member (id, team_id, user_id, role, functional_role, created_at)
-       VALUES ($1, $2, $3, $4, $5, $6)
+      `INSERT INTO team_member (id, team_id, user_id, role, sub_admin, functional_role, created_at)
+       VALUES ($1, $2, $3, $4, $5, $6, $7)
        ON CONFLICT (team_id, user_id) DO UPDATE SET
          role             = EXCLUDED.role,
+         sub_admin        = EXCLUDED.sub_admin,
          functional_role  = EXCLUDED.functional_role,
          created_at       = EXCLUDED.created_at`,
-      [member.id, member.teamId, member.userId, member.role, member.functionalRole ?? null, member.createdAt ?? null],
+      [member.id, member.teamId, member.userId, member.role, member.subAdmin ?? false, member.functionalRole ?? null, member.createdAt ?? null],
     );
   }
 
@@ -331,7 +341,7 @@ class PostgresTeamMemberRepository implements TeamMemberRepository {
 
   async listByTeam(teamId: string): Promise<TeamMember[]> {
     const { rows } = await this.pool.query<TeamMemberRow>(
-      `SELECT id, team_id, user_id, role, functional_role, created_at FROM team_member WHERE team_id = $1`,
+      `SELECT id, team_id, user_id, role, sub_admin, functional_role, created_at FROM team_member WHERE team_id = $1`,
       [teamId],
     );
     return rows.map(rowToMember);
@@ -339,7 +349,7 @@ class PostgresTeamMemberRepository implements TeamMemberRepository {
 
   async listByUser(userId: string): Promise<TeamMember[]> {
     const { rows } = await this.pool.query<TeamMemberRow>(
-      `SELECT id, team_id, user_id, role, functional_role, created_at FROM team_member WHERE user_id = $1`,
+      `SELECT id, team_id, user_id, role, sub_admin, functional_role, created_at FROM team_member WHERE user_id = $1`,
       [userId],
     );
     return rows.map(rowToMember);
@@ -963,6 +973,65 @@ class PostgresStageDocumentRepository implements StageDocumentRepository {
 }
 
 // ===========================================================================
+// 换人审计（stage_reassignment_audit：append-only）
+// ===========================================================================
+
+interface ReassignmentAuditRow {
+  id: string;
+  requirement_id: string;
+  stage_id: string;
+  target: ReassignmentTarget;
+  operator_id: string;
+  from_user_id: string;
+  to_user_id: string;
+  reason: string;
+  created_at: Date;
+}
+
+function rowToAudit(row: ReassignmentAuditRow): ReassignmentAudit {
+  return {
+    id: row.id,
+    requirementId: row.requirement_id,
+    stageId: row.stage_id,
+    target: row.target,
+    operatorId: row.operator_id,
+    fromUserId: row.from_user_id,
+    toUserId: row.to_user_id,
+    reason: row.reason,
+    createdAt: row.created_at.toISOString(),
+  };
+}
+
+class PostgresReassignmentAuditRepository implements ReassignmentAuditRepository {
+  constructor(private readonly pool: pg.Pool) {}
+
+  async save(record: ReassignmentAudit): Promise<void> {
+    await this.pool.query(
+      `INSERT INTO stage_reassignment_audit
+         (id, requirement_id, stage_id, target, operator_id, from_user_id, to_user_id, reason, created_at)
+       VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9)`,
+      [record.id, record.requirementId, record.stageId, record.target, record.operatorId, record.fromUserId, record.toUserId, record.reason, record.createdAt],
+    );
+  }
+
+  async listByRequirement(requirementId: string): Promise<ReassignmentAudit[]> {
+    const r = await this.pool.query<ReassignmentAuditRow>(
+      `SELECT * FROM stage_reassignment_audit WHERE requirement_id = $1 ORDER BY created_at`,
+      [requirementId],
+    );
+    return r.rows.map(rowToAudit);
+  }
+
+  async listByStage(requirementId: string, stageId: string): Promise<ReassignmentAudit[]> {
+    const r = await this.pool.query<ReassignmentAuditRow>(
+      `SELECT * FROM stage_reassignment_audit WHERE requirement_id = $1 AND stage_id = $2 ORDER BY created_at`,
+      [requirementId, stageId],
+    );
+    return r.rows.map(rowToAudit);
+  }
+}
+
+// ===========================================================================
 // 聚合工厂
 // ===========================================================================
 
@@ -976,6 +1045,7 @@ export class PostgresOrgRepository implements OrgRepository {
   readonly templates: TemplateRepository;
   readonly approvalTickets: ApprovalTicketRepository;
   readonly stageDocuments: StageDocumentRepository;
+  readonly reassignmentAudits: ReassignmentAuditRepository;
 
   private readonly pool: pg.Pool;
   private readonly ownsPool: boolean;
@@ -1002,6 +1072,7 @@ export class PostgresOrgRepository implements OrgRepository {
     this.templates = new PostgresTemplateRepository(this.pool);
     this.approvalTickets = new PostgresApprovalTicketRepository(this.pool);
     this.stageDocuments = new PostgresStageDocumentRepository(this.pool);
+    this.reassignmentAudits = new PostgresReassignmentAuditRepository(this.pool);
   }
 
   /** 幂等建表入口（组合根启动时调用）。 */
