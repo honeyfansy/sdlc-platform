@@ -1,9 +1,8 @@
 /**
  * F-1000a 阶段库：10 预置阶段，各自带默认产物类型/门禁默认/人工把关默认/提示词默认。
- * E2：cr/dev 节点带可配置打回/回退上限（reworkLimits）+ createReworkLimitsResolver 工厂。
+ * E2：code-review/develop 节点带可配置打回/回退上限（reworkLimits）+ createReworkLimitsResolver 工厂。
  */
 import { describe, it, expect } from 'vitest';
-import type { StageNode } from '@dlc/contracts';
 import {
   STAGE_LIBRARY,
   STAGE_LIBRARY_IDS,
@@ -13,7 +12,7 @@ import {
 import { validateFlowTemplate } from '../src/validator.js';
 
 describe('F-1000a 阶段库（10 预置阶段）', () => {
-  it('恰好 10 个预置阶段（cr 为阶段库先行；contracts libraryRef 联合解冻后对齐）', () => {
+  it('恰好 10 个预置阶段（code-review 为阶段库先行；contracts libraryRef 联合解冻后对齐）', () => {
     expect(STAGE_LIBRARY_IDS).toHaveLength(10);
     expect(Object.keys(STAGE_LIBRARY).sort()).toEqual([...STAGE_LIBRARY_IDS].sort());
     for (const id of STAGE_LIBRARY_IDS) {
@@ -29,19 +28,19 @@ describe('F-1000a 阶段库（10 预置阶段）', () => {
     }
   });
 
-  it('必做/可选语义：test-case 必做、test-prep/cr 与 cicd 可选，其余核心阶段必做', () => {
+  it('必做/可选语义：test-case 必做、test-strategy/code-review 与 cicd 可选，其余核心阶段必做', () => {
     expect(STAGE_LIBRARY['test-case'].mandatory).toBe(true);
-    expect(STAGE_LIBRARY['test-prep'].mandatory).toBe(false);
-    expect(STAGE_LIBRARY['test-prep'].defaultOptional).toBe(true);
+    expect(STAGE_LIBRARY['test-strategy'].mandatory).toBe(false);
+    expect(STAGE_LIBRARY['test-strategy'].defaultOptional).toBe(true);
     expect(STAGE_LIBRARY.cicd.mandatory).toBe(false);
-    expect(STAGE_LIBRARY.cr.mandatory).toBe(false); // 小循环 cr 可选（默认模板里启用）
-    for (const id of ['prepare', 'req', 'arch', 'dev', 'test', 'doc'] as const) {
+    expect(STAGE_LIBRARY['code-review'].mandatory).toBe(false); // 小循环 code-review 可选（默认模板里启用）
+    for (const id of ['prepare', 'requirement', 'architecture', 'develop', 'test', 'document'] as const) {
       expect(STAGE_LIBRARY[id].mandatory, `阶段 ${id} 应为必做`).toBe(true);
     }
   });
 
-  it('小循环（缺口⑦）cr 阶段：代码评审（第二双眼睛），产出 code-review-result，打回语义默认不阻断', () => {
-    const cr = STAGE_LIBRARY.cr;
+  it('小循环（缺口⑦）code-review 阶段：代码评审（第二双眼睛），产出 code-review-result，打回语义默认不阻断', () => {
+    const cr = STAGE_LIBRARY['code-review'];
     expect(cr.name).toBe('代码评审（小循环）');
     expect(cr.nature).toBe('ai-driven');
     expect(cr.artifactTypes).toEqual(['code-review-result']);
@@ -55,12 +54,12 @@ describe('F-1000a 阶段库（10 预置阶段）', () => {
     expect(STAGE_LIBRARY.test.artifactTypes).toEqual(['test-result-report']);
   });
 
-  it('门禁默认符合 §5.3 表：test-case 带覆盖率门禁、dev 带 L3 shadow、test-case 人工把关阻断', () => {
+  it('门禁默认符合 §5.3 表：test-case 带覆盖率门禁、develop 带 L3 shadow、test-case 人工把关阻断', () => {
     expect(STAGE_LIBRARY['test-case'].defaultGates.l2?.rules).toContain('ac-mapping-coverage');
-    expect(STAGE_LIBRARY.dev.defaultGates.l3?.mode).toBe('shadow');
+    expect(STAGE_LIBRARY.develop.defaultGates.l3?.mode).toBe('shadow');
     expect(STAGE_LIBRARY['test-case'].defaultHumanGate?.blocking).toBe(true);
     expect(STAGE_LIBRARY['test-case'].defaultHumanGate?.nodes).toContain('test-case-review');
-    expect(STAGE_LIBRARY.dev.defaultHumanGate?.enabled).toBe(false); // dev-verify 默认关
+    expect(STAGE_LIBRARY.develop.defaultHumanGate?.enabled).toBe(false); // dev-verify 默认关
     expect(STAGE_LIBRARY.prepare.defaultHumanGate?.enabled).toBe(true);
   });
 
@@ -75,9 +74,9 @@ describe('F-1000a 阶段库（10 预置阶段）', () => {
 });
 
 describe('E2 打回/回退上限按模板可配置', () => {
-  it('阶段库 reworkLimits：dev 带 maxRollbacks（回退开发次数）、cr 带 maxCrRejects（CR 单独打回），其余阶段缺省', () => {
-    expect(STAGE_LIBRARY.dev.reworkLimits).toEqual({ maxRollbacks: 3 });
-    expect(STAGE_LIBRARY.cr.reworkLimits).toEqual({ maxCrRejects: 3 });
+  it('阶段库 reworkLimits：develop 带 maxRollbacks（回退开发次数）、code-review 带 maxCrRejects（CR 单独打回），其余阶段缺省', () => {
+    expect(STAGE_LIBRARY.develop.reworkLimits).toEqual({ maxRollbacks: 3 });
+    expect(STAGE_LIBRARY['code-review'].reworkLimits).toEqual({ maxCrRejects: 3 });
     // 其余阶段未配置 → undefined（引擎走全局默认，向后兼容）
     expect(STAGE_LIBRARY.test.reworkLimits).toBeUndefined();
     expect(STAGE_LIBRARY.prepare.reworkLimits).toBeUndefined();
@@ -87,22 +86,22 @@ describe('E2 打回/回退上限按模板可配置', () => {
     const resolver = createReworkLimitsResolver(
       {
         nodes: [
-          { stageId: 'dev', libraryRef: 'dev', dependsOn: [] },
-          { stageId: 'cr', libraryRef: 'cr' as StageNode['libraryRef'], dependsOn: [] },
+          { stageId: 'develop', libraryRef: 'develop', dependsOn: [] },
+          { stageId: 'code-review', libraryRef: 'code-review', dependsOn: [] },
           { stageId: 'test', libraryRef: 'test', dependsOn: [] },
         ],
       },
-      { cr: { maxCrRejects: 1 } }, // 模板/项目级覆盖
+      { 'code-review': { maxCrRejects: 1 } }, // 模板/项目级覆盖
     );
-    expect(resolver('dev')).toEqual({ maxRollbacks: 3 }); // 阶段库默认
-    expect(resolver('cr')).toEqual({ maxCrRejects: 1 }); // overrides 覆盖阶段库默认
+    expect(resolver('develop')).toEqual({ maxRollbacks: 3 }); // 阶段库默认
+    expect(resolver('code-review')).toEqual({ maxCrRejects: 1 }); // overrides 覆盖阶段库默认
     expect(resolver('test')).toBeUndefined(); // 无配置 → 引擎走全局默认
   });
 
-  it('createReworkLimitsResolver：默认全局模板解析出 dev/cr 上限（组合根注入 orc-flow resolveReworkLimits 的典型接线）', () => {
+  it('createReworkLimitsResolver：默认全局模板解析出 develop/code-review 上限（组合根注入 orc-flow resolveReworkLimits 的典型接线）', () => {
     const tpl = getDefaultGlobalTemplate();
     const resolver = createReworkLimitsResolver(tpl);
-    expect(resolver('dev')).toEqual({ maxRollbacks: 3 });
-    expect(resolver('cr')).toBeUndefined(); // 默认全局模板无 cr 节点
+    expect(resolver('develop')).toEqual({ maxRollbacks: 3 });
+    expect(resolver('code-review')).toBeUndefined(); // 默认全局模板无 code-review 节点
   });
 });

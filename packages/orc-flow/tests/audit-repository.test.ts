@@ -12,7 +12,7 @@ function record(overrides: Partial<AuditRecord> = {}): AuditRecord {
     action: 'approve',
     actor: 'u1',
     projectId: 'a-001',
-    stageId: 'dev',
+    stageId: 'develop',
     requestId: 'req-001',
     decision: 'approve',
     reason: '产物确认通过',
@@ -32,7 +32,7 @@ describe('InMemoryAuditRepository（append-only 内存实现）', () => {
     expect(got[0]).toEqual(r);
     expect(got[0]?.action).toBe('approve');
     expect(got[0]?.actor).toBe('u1');
-    expect(got[0]?.stageId).toBe('dev');
+    expect(got[0]?.stageId).toBe('develop');
     expect(got[0]?.requestId).toBe('req-001');
     expect(got[0]?.decision).toBe('approve');
     expect(got[0]?.reason).toBe('产物确认通过');
@@ -72,16 +72,16 @@ describe('InMemoryAuditRepository（append-only 内存实现）', () => {
 
   it('projectId / stageId 过滤：多项目互不串扰，stageId 过滤精确命中', async () => {
     const repo = new InMemoryAuditRepository();
-    await repo.append(record({ projectId: 'a-001', stageId: 'dev' }));
-    await repo.append(record({ projectId: 'a-001', stageId: 'req' }));
-    await repo.append(record({ projectId: 'b-002', stageId: 'dev' }));
+    await repo.append(record({ projectId: 'a-001', stageId: 'develop' }));
+    await repo.append(record({ projectId: 'a-001', stageId: 'requirement' }));
+    await repo.append(record({ projectId: 'b-002', stageId: 'develop' }));
 
     expect((await repo.list()).length).toBe(3); // 无过滤 = 全部
     expect((await repo.list({ projectId: 'a-001' })).length).toBe(2);
     expect((await repo.list({ projectId: 'b-002' })).length).toBe(1);
-    const devOnly = await repo.list({ projectId: 'a-001', stageId: 'dev' });
+    const devOnly = await repo.list({ projectId: 'a-001', stageId: 'develop' });
     expect(devOnly).toHaveLength(1);
-    expect(devOnly[0]?.stageId).toBe('dev');
+    expect(devOnly[0]?.stageId).toBe('develop');
   });
 
   it('记录隔离：append 后修改调用方 record 不影响已存记录（审计事实不可变）', async () => {

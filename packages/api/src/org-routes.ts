@@ -78,16 +78,17 @@ interface FlowTemplateBody {
   changelog?: string;
 }
 
-/** 契约冻结的 StageNode.libraryRef 取值（9 预置阶段，F-1000a 团队只组装不新建）。 */
+/** 契约 StageNode.libraryRef 取值（10 预置阶段，F-1000a 团队只组装不新建）。 */
 const FLOW_LIBRARY_REFS = new Set([
   'prepare',
-  'req',
-  'arch',
-  'test-prep',
+  'requirement',
+  'architecture',
+  'test-strategy',
   'test-case',
-  'dev',
+  'develop',
+  'code-review',
   'test',
-  'doc',
+  'document',
   'cicd',
 ]);
 

@@ -111,7 +111,7 @@ export function makeArtifact(
       stage: 'test-case',
       generated_at: '2026-08-29T10:00:00Z',
       contractVersion: '1.0.0',
-      based_on: { req: 'REQ-001', arch: 'ADR-003' },
+      based_on: { requirement: 'REQ-001', architecture: 'ADR-003' },
       ...metaOverrides,
     },
     ...overrides,

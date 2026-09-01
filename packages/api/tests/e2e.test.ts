@@ -2,8 +2,8 @@
  * I1 端到端集成测试：主链路走通（M2 里程碑核心验证）。
  *
  * 验证：assemble 组合根 → FlowEngineImpl.start（DAG 调度 + 默认模板八阶段）→
- * 人机/必做阶段（prepare/req/arch/test-prep/test-case）挂 needs-review →
- * submitDecision(approve) 驱动循环推进 → 机器阶段（dev/test/doc）自动完成 →
+ * 人机/必做阶段（prepare/requirement/architecture/test-strategy/test-case）挂 needs-review →
+ * submitDecision(approve) 驱动循环推进 → 机器阶段（develop/test/document）自动完成 →
  * pipeline.json 反映全部 done。
  *
  * 说明：test-case 默认带 ac-mapping-coverage（B1 覆盖率门禁），MVP MockToolExecutor
@@ -44,13 +44,13 @@ function success(stage: string, type: ArtifactRef['type']): StageResult {
 function makeTool(): MockToolExecutor {
   return new MockToolExecutor({
     prepare: success('prepare', 'req-doc'),
-    req: success('req', 'req-doc'),
-    arch: success('arch', 'arch-doc'),
-    'test-prep': success('test-prep', 'test-strategy'),
+    requirement: success('requirement', 'req-doc'),
+    architecture: success('architecture', 'arch-doc'),
+    'test-strategy': success('test-strategy', 'test-strategy'),
     'test-case': success('test-case', 'test-case'),
-    dev: success('dev', 'code'),
+    develop: success('develop', 'code'),
     test: success('test', 'doc'),
-    doc: success('doc', 'doc'),
+    document: success('document', 'doc'),
   });
 }
 
@@ -94,7 +94,7 @@ describe('I1 端到端：主链路', () => {
     }
 
     // 机器阶段产物可见；覆盖率门禁 report-only 不阻断（gateReport 非 block）
-    expect(pipeline.stages['dev']?.artifacts[0]?.type).toBe('code');
+    expect(pipeline.stages['develop']?.artifacts[0]?.type).toBe('code');
     expect(pipeline.stages['test-case']?.gateReport?.decision).not.toBe('block');
   });
 

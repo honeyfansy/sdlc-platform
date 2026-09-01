@@ -96,12 +96,12 @@ describe('GateChainImpl.run — 责任链短路', () => {
     const { chain } = makeChain();
     const input = makeChainInput({
       stageConfig: makeStageConfig([{ l2: { rules: ['drift-check'] } }]),
-      // 产物登记 based_on.req=REQ-001，上游最新 req 已到 v3
-      artifacts: [makeArtifact({}, { based_on: { req: 'REQ-001' } })],
+      // 产物登记 based_on.requirement=REQ-001，上游最新 requirement 已到 v3
+      artifacts: [makeArtifact({}, { based_on: { requirement: 'REQ-001' } })],
       stageContext: {
         projectId: 'proj-p1',
         stageId: 'test-case',
-        stageInputs: [makeArtifact({ artifactId: 'req', type: 'req-doc', stage: 'req', version: 'v3' })],
+        stageInputs: [makeArtifact({ artifactId: 'requirement', type: 'req-doc', stage: 'requirement', version: 'v3' })],
         traceId: 'trace-1',
       },
     });
@@ -114,15 +114,15 @@ describe('GateChainImpl.run — 责任链短路', () => {
 });
 
 describe('GateChainImpl.run — L3 shadow/block', () => {
-  // stageInputs 含 req/arch 两个输入，产物 based_on 为空 → MockEvaluator 必然 flag（score 45 < 60）
+  // stageInputs 含 requirement/architecture 两个输入，产物 based_on 为空 → MockEvaluator 必然 flag（score 45 < 60）
   function flaggedInput() {
     return makeChainInput({
       stageContext: {
         projectId: 'proj-p1',
         stageId: 'test-case',
         stageInputs: [
-          makeArtifact({ artifactId: 'req', type: 'req-doc', stage: 'req' }),
-          makeArtifact({ artifactId: 'arch', type: 'arch-doc', stage: 'arch' }),
+          makeArtifact({ artifactId: 'requirement', type: 'req-doc', stage: 'requirement' }),
+          makeArtifact({ artifactId: 'architecture', type: 'arch-doc', stage: 'architecture' }),
         ],
         traceId: 'trace-1',
       },
@@ -160,8 +160,8 @@ describe('GateChainImpl.run — L3 shadow/block', () => {
         projectId: 'proj-p1',
         stageId: 'test-case',
         stageInputs: [
-          makeArtifact({ artifactId: 'req', type: 'req-doc', stage: 'req' }),
-          makeArtifact({ artifactId: 'arch', type: 'arch-doc', stage: 'arch' }),
+          makeArtifact({ artifactId: 'requirement', type: 'req-doc', stage: 'requirement' }),
+          makeArtifact({ artifactId: 'architecture', type: 'arch-doc', stage: 'architecture' }),
         ],
         traceId: 'trace-1',
       },
@@ -229,15 +229,15 @@ describe('GateChainImpl.run — GateReport 聚合（唯一汇聚点）', () => {
     const input = makeChainInput({
       stageConfig: makeStageConfig([
         { l1: { schema: 'artifact-ref.schema.json' } },
-        { l2: { rules: ['checksum-present', 'based-on-key:req'] } },
+        { l2: { rules: ['checksum-present', 'based-on-key:requirement'] } },
         { l3: { evaluatorRef: 'l3-evaluator/v2', mode: 'shadow' } },
       ]),
       stageContext: {
         projectId: 'proj-p1',
         stageId: 'test-case',
         stageInputs: [
-          makeArtifact({ artifactId: 'req', type: 'req-doc', stage: 'req' }),
-          makeArtifact({ artifactId: 'arch', type: 'arch-doc', stage: 'arch' }),
+          makeArtifact({ artifactId: 'requirement', type: 'req-doc', stage: 'requirement' }),
+          makeArtifact({ artifactId: 'architecture', type: 'arch-doc', stage: 'architecture' }),
         ],
         traceId: 'trace-1',
       },
@@ -259,7 +259,7 @@ describe('GateChainImpl.run — GateReport 聚合（唯一汇聚点）', () => {
     expect(evidence.evaluatorRef).toBe('l3-evaluator/v2');
     expect(evidence.model).toBeDefined();
     expect(evidence.promptVersion).toBeDefined();
-    expect(evidence.inputs).toEqual({ req: 'REQ-001', arch: 'ADR-003' });
+    expect(evidence.inputs).toEqual({ requirement: 'REQ-001', architecture: 'ADR-003' });
     expect(evidence.rawOutput.score).toBe(100);
     expect(evidence.rawOutput.reasoning).toContain('mock');
     expect(evidence.ruleOverrides).toEqual([]);
@@ -273,11 +273,11 @@ describe('GateChainImpl.driftCheck — based_on 漂移检测', () => {
     const result = await chain.driftCheck({
       projectId: 'proj-p1',
       stageId: 'test-case',
-      basedOn: { req: 'req@v1', arch: 'arch@v2' },
-      upstreamLatest: { req: 'req@v2', arch: 'arch@v2' },
+      basedOn: { requirement: 'requirement@v1', architecture: 'architecture@v2' },
+      upstreamLatest: { requirement: 'requirement@v2', architecture: 'architecture@v2' },
     });
     expect(result.stale).toBe(true);
-    expect(result.staleKeys).toEqual(['req']);
+    expect(result.staleKeys).toEqual(['requirement']);
   });
 
   it('based_on 与上游一致 → 不 stale', async () => {
@@ -285,8 +285,8 @@ describe('GateChainImpl.driftCheck — based_on 漂移检测', () => {
     const result = await chain.driftCheck({
       projectId: 'proj-p1',
       stageId: 'test-case',
-      basedOn: { req: 'req@v2' },
-      upstreamLatest: { req: 'req@v2' },
+      basedOn: { requirement: 'requirement' },
+      upstreamLatest: { requirement: 'requirement' },
     });
     expect(result.stale).toBe(false);
     expect(result.staleKeys).toEqual([]);

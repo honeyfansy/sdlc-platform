@@ -18,13 +18,13 @@ import {
 import type { L3EvaluationInput, L3RuleSet } from '../src/index.js';
 import { MemoryArtifactStore, MemoryObservability, makeArtifact, makeChainInput, makeStageConfig } from './memory.js';
 
-/** 默认干净输入：上游 arch 已登记、产物 based_on 非空、无密钥形态、metaHeader 一致、无需求输入 → 不应命中任何规则 */
+/** 默认干净输入：上游 architecture 已登记、产物 based_on 非空、无密钥形态、metaHeader 一致、无需求输入 → 不应命中任何规则 */
 function makeInput(overrides: Partial<L3EvaluationInput> = {}): L3EvaluationInput {
   return {
     evaluatorRef: 'rules/l3/v1',
     artifacts: [makeArtifact()],
-    basedOn: { arch: 'ADR-003' },
-    stageInputs: [makeArtifact({ artifactId: 'arch', type: 'arch-doc', stage: 'arch' })],
+    basedOn: { architecture: 'ADR-003' },
+    stageInputs: [makeArtifact({ artifactId: 'architecture', type: 'arch-doc', stage: 'architecture' })],
     projectId: 'proj-p1',
     stageId: 'test-case',
     traceId: 'trace-1',
@@ -46,12 +46,12 @@ describe('RuleBasedL3Evaluator — 命中/不命中判定（只标记不阻断�
 
   it('命中 traceability-gap（warn）→ flag / risk=high / score=40，reasoning 列出命中规则', async () => {
     const evaluator = new RuleBasedL3Evaluator(L3_RULES_V1);
-    // 上游 req 未登记进 based_on → 可追溯性缺口
+    // 上游 requirement 未登记进 based_on → 可追溯性缺口
     const r = await evaluator.evaluate(
       makeInput({
         stageInputs: [
-          makeArtifact({ artifactId: 'arch', type: 'arch-doc', stage: 'arch' }),
-          makeArtifact({ artifactId: 'req', type: 'req-doc', stage: 'req' }),
+          makeArtifact({ artifactId: 'architecture', type: 'arch-doc', stage: 'architecture' }),
+          makeArtifact({ artifactId: 'requirement', type: 'req-doc', stage: 'requirement' }),
         ],
       }),
     );
@@ -59,7 +59,7 @@ describe('RuleBasedL3Evaluator — 命中/不命中判定（只标记不阻断�
     expect(r.risk).toBe('high');
     expect(r.score).toBe(40);
     expect(r.reasoning).toContain('traceability-gap');
-    expect(r.reasoning).toContain("上游输入 'req' 未在 based_on 中登记版本");
+    expect(r.reasoning).toContain("上游输入 'requirement' 未在 based_on 中登记版本");
   });
 
   it('命中 hardcoded-secret（warn）→ flag / risk=high，密钥值脱敏不写入 reasoning', async () => {
@@ -78,8 +78,8 @@ describe('RuleBasedL3Evaluator — 命中/不命中判定（只标记不阻断�
     const evaluator = new RuleBasedL3Evaluator(L3_RULES_V1);
     const r = await evaluator.evaluate(
       makeInput({
-        basedOn: { req: 'REQ-001' },
-        stageInputs: [makeArtifact({ artifactId: 'req', type: 'req-doc', stage: 'req' })],
+        basedOn: { requirement: 'REQ-001' },
+        stageInputs: [makeArtifact({ artifactId: 'requirement', type: 'req-doc', stage: 'requirement' })],
       }),
     );
     expect(r.flagged).toBe(true);
@@ -92,7 +92,7 @@ describe('RuleBasedL3Evaluator — 命中/不命中判定（只标记不阻断�
   it('仅命中 style-variance（info）→ flag / risk=medium', async () => {
     const evaluator = new RuleBasedL3Evaluator(L3_RULES_V1);
     // 产物字段 stage=dev 与 metaHeader.stage=test-case 不一致 → 风格漂移
-    const r = await evaluator.evaluate(makeInput({ artifacts: [makeArtifact({ stage: 'dev' })] }));
+    const r = await evaluator.evaluate(makeInput({ artifacts: [makeArtifact({ stage: 'develop' })] }));
     expect(r.flagged).toBe(true);
     expect(r.risk).toBe('medium');
     expect(r.reasoning).toContain('style-variance');
@@ -102,8 +102,8 @@ describe('RuleBasedL3Evaluator — 命中/不命中判定（只标记不阻断�
     const evaluator = new RuleBasedL3Evaluator(L3_RULES_V1);
     const input = makeInput({
       stageInputs: [
-        makeArtifact({ artifactId: 'arch', type: 'arch-doc', stage: 'arch' }),
-        makeArtifact({ artifactId: 'req', type: 'req-doc', stage: 'req' }),
+        makeArtifact({ artifactId: 'architecture', type: 'arch-doc', stage: 'architecture' }),
+        makeArtifact({ artifactId: 'requirement', type: 'req-doc', stage: 'requirement' }),
       ],
     });
     expect(await evaluator.evaluate(input)).toEqual(await evaluator.evaluate(input));
@@ -178,13 +178,13 @@ describe('GateChain 注入 l3RuleSet — 接线（LLM 标志门禁：只标记�
         projectId: 'proj-p1',
         stageId: 'test-case',
         stageInputs: [
-          makeArtifact({ artifactId: 'req', type: 'req-doc', stage: 'req' }),
-          makeArtifact({ artifactId: 'arch', type: 'arch-doc', stage: 'arch' }),
+          makeArtifact({ artifactId: 'requirement', type: 'req-doc', stage: 'requirement' }),
+          makeArtifact({ artifactId: 'architecture', type: 'arch-doc', stage: 'architecture' }),
         ],
         traceId: 'trace-1',
       },
-      // 产物 only 登记 req → arch 可追溯性缺口（warn 命中）
-      artifacts: [makeArtifact({}, { based_on: { req: 'REQ-001' } })],
+      // 产物 only 登记 requirement → architecture 可追溯性缺口（warn 命中）
+      artifacts: [makeArtifact({}, { based_on: { requirement: 'REQ-001' } })],
     });
 
     const report = await chain.run(input);
@@ -209,8 +209,8 @@ describe('GateChain 注入 l3RuleSet — 接线（LLM 标志门禁：只标记�
         projectId: 'proj-p1',
         stageId: 'test-case',
         stageInputs: [
-          makeArtifact({ artifactId: 'req', type: 'req-doc', stage: 'req' }),
-          makeArtifact({ artifactId: 'arch', type: 'arch-doc', stage: 'arch' }),
+          makeArtifact({ artifactId: 'requirement', type: 'req-doc', stage: 'requirement' }),
+          makeArtifact({ artifactId: 'architecture', type: 'arch-doc', stage: 'architecture' }),
         ],
         traceId: 'trace-1',
       },

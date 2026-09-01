@@ -108,7 +108,7 @@ describe('start → getPipeline 往返（pipeline.json 单真相）', () => {
     expect(pipeline.templateRef).toEqual({ id: 'dlc/default-flow', version: 'v1.0.0' });
     // 阶段库默认 humanGate.enabled=true → SUCCESS 后挂起人工确认（HITL 接线生效）
     expect(pipeline.stages['prepare']?.status).toBe('needs-review');
-    expect(pipeline.stages['req']?.status).toBe('pending');
+    expect(pipeline.stages['requirement']?.status).toBe('pending');
   });
 
   it('GET running：start 前 false / start 后 true', async () => {
@@ -210,8 +210,8 @@ describe('POST /api/v1/stages/:stageId/decisions', () => {
   it('对非 needs-review 阶段提交决策 → 409（StateGuardError，域冲突非业务状态）', async () => {
     const { app } = await harness();
     await startProject(app, 'demo-1');
-    // dev 仍 pending，决策仅对 needs-review 有效
-    const res = await submitDecision(app, 'dev', decisionBody('demo-1', 'dev', 'approve'));
+    // develop 仍 pending，决策仅对 needs-review 有效
+    const res = await submitDecision(app, 'develop', decisionBody('demo-1', 'develop', 'approve'));
     expect(res.statusCode).toBe(409);
     expect(res.json().error.name).toBe('StateGuardError');
   });
@@ -298,10 +298,10 @@ describe('AT-6：业务状态一律 HTTP 200', () => {
     expect(res.json().stages['prepare']?.status).toBe('needs-review');
   });
 
-  it('真实 GateChain L2 拦截（dev 空 code 触发 required-artifact-types:code）→ dev=blocked 仍 200', async () => {
+  it('真实 GateChain L2 拦截（develop 空 code 触发 required-artifact-types:code）→ develop=blocked 仍 200', async () => {
     const { app } = await harness();
     await startProject(app, 'demo-1');
-    for (const stageId of ['prepare', 'req', 'arch']) {
+    for (const stageId of ['prepare', 'requirement', 'architecture']) {
       await submitDecision(app, stageId, decisionBody('demo-1', stageId, 'approve', { requestId: rid(`approve-${stageId}`) }));
     }
 
@@ -309,8 +309,8 @@ describe('AT-6：业务状态一律 HTTP 200', () => {
     expect(res.statusCode).toBe(200); // GATE_BLOCKED 业务体 200，不映射 4xx（AT-6 / QC-05）
     const pipeline = res.json();
     expect(pipeline.stages['prepare']?.status).toBe('done');
-    // dev 阶段默认 L2 规则 required-artifact-types:code：空 code 产物 → 确定性打回
-    expect(pipeline.stages['dev']?.status).toBe('blocked');
+    // develop 阶段默认 L2 规则 required-artifact-types:code：空 code 产物 → 确定性打回
+    expect(pipeline.stages['develop']?.status).toBe('blocked');
   });
 });
 

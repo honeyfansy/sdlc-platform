@@ -35,8 +35,8 @@ function ev(over: Partial<TraceEvent> & { spanId: string }): TraceEvent {
 describe('单轨聚合（回归守卫：既有函数行为不变）', () => {
   it('aggregateBhsSeries：按 trace 分组、时间序、平均分', () => {
     const events = [
-      ev({ spanId: 'a', type: 'stage-start', stageId: 'req' }),
-      ev({ spanId: 'b', type: 'stage-end', parentSpanId: 'a', stageId: 'req', status: 'FAILED' }),
+      ev({ spanId: 'a', type: 'stage-start', stageId: 'requirement' }),
+      ev({ spanId: 'b', type: 'stage-end', parentSpanId: 'a', stageId: 'requirement', status: 'FAILED' }),
     ];
     const series = aggregateBhsSeries(events);
     expect(series.count).toBe(1);
@@ -47,11 +47,11 @@ describe('单轨聚合（回归守卫：既有函数行为不变）', () => {
 
   it('aggregateGateCounts：gate 通过/拦截/标记 + human-gate 放行/打回', () => {
     const events = [
-      ev({ spanId: 'g1', type: 'gate', stageId: 'req', status: 'PASS' }),
-      ev({ spanId: 'g2', type: 'gate', stageId: 'req', status: 'BLOCK' }),
-      ev({ spanId: 'g3', type: 'gate', stageId: 'req', status: 'FLAG' }),
-      ev({ spanId: 'h1', type: 'human-gate', stageId: 'req', status: 'APPROVED' }),
-      ev({ spanId: 'h2', type: 'human-gate', stageId: 'req', status: 'REJECT' }),
+      ev({ spanId: 'g1', type: 'gate', stageId: 'requirement', status: 'PASS' }),
+      ev({ spanId: 'g2', type: 'gate', stageId: 'requirement', status: 'BLOCK' }),
+      ev({ spanId: 'g3', type: 'gate', stageId: 'requirement', status: 'FLAG' }),
+      ev({ spanId: 'h1', type: 'human-gate', stageId: 'requirement', status: 'APPROVED' }),
+      ev({ spanId: 'h2', type: 'human-gate', stageId: 'requirement', status: 'REJECT' }),
     ];
     expect(aggregateGateCounts(events)).toEqual({
       gatePassed: 1,
@@ -65,9 +65,9 @@ describe('单轨聚合（回归守卫：既有函数行为不变）', () => {
 
   it('aggregateFailureModes：Top-N 按 seen 降序，GATE_BLOCKED 由 type+status 派生', () => {
     const events = [
-      ev({ spanId: 'g1', type: 'gate', stageId: 'req', status: 'BLOCK' }),
-      ev({ spanId: 'g2', type: 'gate', stageId: 'req', status: 'BLOCK' }),
-      ev({ spanId: 'g3', type: 'gate', stageId: 'req', status: 'PASS' }),
+      ev({ spanId: 'g1', type: 'gate', stageId: 'requirement', status: 'BLOCK' }),
+      ev({ spanId: 'g2', type: 'gate', stageId: 'requirement', status: 'BLOCK' }),
+      ev({ spanId: 'g3', type: 'gate', stageId: 'requirement', status: 'PASS' }),
     ];
     expect(aggregateFailureModes(events)).toEqual([
       { code: 'GATE_BLOCKED', seen: 2, lastSeen: TS, reason: 'BLOCK' },
@@ -96,10 +96,10 @@ describe('单轨聚合（回归守卫：既有函数行为不变）', () => {
 describe('aggregateAiOutputQuality（轨道①：Gate 拒收率 / 返工率 / 边界泄漏）', () => {
   it('Gate 拒收率 = block 数 / 总 gate 数', () => {
     const events = [
-      ev({ spanId: 'g1', type: 'gate', stageId: 'req', status: 'BLOCK' }),
-      ev({ spanId: 'g2', type: 'gate', stageId: 'req', status: 'FAILED' }),
-      ev({ spanId: 'g3', type: 'gate', stageId: 'req', status: 'PASS' }),
-      ev({ spanId: 'g4', type: 'gate', stageId: 'req', status: 'FLAG' }),
+      ev({ spanId: 'g1', type: 'gate', stageId: 'requirement', status: 'BLOCK' }),
+      ev({ spanId: 'g2', type: 'gate', stageId: 'requirement', status: 'FAILED' }),
+      ev({ spanId: 'g3', type: 'gate', stageId: 'requirement', status: 'PASS' }),
+      ev({ spanId: 'g4', type: 'gate', stageId: 'requirement', status: 'FLAG' }),
     ];
     const q: AiOutputQuality = aggregateAiOutputQuality(events);
     expect(q.gateTotal).toBe(4);
@@ -108,7 +108,7 @@ describe('aggregateAiOutputQuality（轨道①：Gate 拒收率 / 返工率 / �
   });
 
   it('无 gate → 拒收率 0（除零守卫）', () => {
-    const q = aggregateAiOutputQuality([ev({ spanId: 'a', type: 'stage-start', stageId: 'req' })]);
+    const q = aggregateAiOutputQuality([ev({ spanId: 'a', type: 'stage-start', stageId: 'requirement' })]);
     expect(q.gateTotal).toBe(0);
     expect(q.gateBlocked).toBe(0);
     expect(q.gateRejectionRate).toBe(0);
@@ -116,11 +116,11 @@ describe('aggregateAiOutputQuality（轨道①：Gate 拒收率 / 返工率 / �
 
   it('返工：同 stageId 多次 stage-start → 每次重入计 1；返工率 = 重入 / 总进入', () => {
     const events = [
-      ev({ spanId: 's1', type: 'stage-start', stageId: 'dev' }),
-      ev({ spanId: 's1e', type: 'stage-end', parentSpanId: 's1', stageId: 'dev', status: 'FAILED' }),
-      ev({ spanId: 's2', type: 'stage-start', stageId: 'dev' }), // 重入 1
-      ev({ spanId: 's3', type: 'stage-start', stageId: 'dev' }), // 重入 2
-      ev({ spanId: 's4', type: 'stage-start', stageId: 'req' }), // 首次，不计
+      ev({ spanId: 's1', type: 'stage-start', stageId: 'develop' }),
+      ev({ spanId: 's1e', type: 'stage-end', parentSpanId: 's1', stageId: 'develop', status: 'FAILED' }),
+      ev({ spanId: 's2', type: 'stage-start', stageId: 'develop' }), // 重入 1
+      ev({ spanId: 's3', type: 'stage-start', stageId: 'develop' }), // 重入 2
+      ev({ spanId: 's4', type: 'stage-start', stageId: 'requirement' }), // 首次，不计
     ];
     const q = aggregateAiOutputQuality(events);
     expect(q.reworkCount).toBe(2);
@@ -246,7 +246,7 @@ describe('aggregateTeamComparison（轨道③：团队对比，MVP 前缀近似�
   });
 
   it('group 字段精确匹配（MVP 近似：TraceEvent 无该字段，schemaless 读入）', () => {
-    const event = { ...ev({ spanId: 'a', type: 'stage-start', stageId: 'req' }), group: 'teamC' } as TraceEvent;
+    const event = { ...ev({ spanId: 'a', type: 'stage-start', stageId: 'requirement' }), group: 'teamC' } as TraceEvent;
     const result = aggregateTeamComparison([event], [{ name: 'TeamC', group: 'teamC' }]);
     expect(result.teams[0]?.eventCount).toBe(1);
     expect(result.unassignedEvents).toBe(0);
@@ -254,8 +254,8 @@ describe('aggregateTeamComparison（轨道③：团队对比，MVP 前缀近似�
 
   it('traceId 前缀分组', () => {
     const events = [
-      ev({ traceId: 'projX-001', spanId: 'a', type: 'stage-start', stageId: 'req' }),
-      ev({ traceId: 'other-002', spanId: 'b', type: 'stage-start', stageId: 'req' }),
+      ev({ traceId: 'projX-001', spanId: 'a', type: 'stage-start', stageId: 'requirement' }),
+      ev({ traceId: 'other-002', spanId: 'b', type: 'stage-start', stageId: 'requirement' }),
     ];
     const result = aggregateTeamComparison(events, [{ name: 'P', traceIdPrefix: 'projX-' }]);
     expect(result.teams[0]?.eventCount).toBe(1);
@@ -303,8 +303,8 @@ describe('buildThreeTrackMetrics（三轨组装 + 对照组说明）', () => {
 
   it('默认当前指标集 = bhs / gateRejectionRate / reworkRate / boundaryLeakage；配 baseline 出前后对比', () => {
     const events = [
-      ev({ spanId: 'g1', type: 'gate', stageId: 'req', status: 'BLOCK' }),
-      ev({ spanId: 's1', type: 'stage-start', stageId: 'req' }),
+      ev({ spanId: 'g1', type: 'gate', stageId: 'requirement', status: 'BLOCK' }),
+      ev({ spanId: 's1', type: 'stage-start', stageId: 'requirement' }),
     ];
     const metrics = buildThreeTrackMetrics(events, {
       baseline: { gateRejectionRate: 40, bhs: 90 },

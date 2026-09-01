@@ -32,7 +32,7 @@ function stage(overrides: Partial<StageState> = {}): StageState {
 }
 
 function node(stageId: string, dependsOn: StageNode['dependsOn'] = [], extra: Partial<StageNode> = {}): StageNode {
-  return { stageId, libraryRef: 'dev', dependsOn, optional: false, mode: 'ai', ...extra };
+  return { stageId, libraryRef: 'develop', dependsOn, optional: false, mode: 'ai', ...extra };
 }
 
 function result(status: StageResult['status']): StageResult {
@@ -205,23 +205,23 @@ describe('shouldHumanGate（人工 Gate 三档判定，对齐 @dlc/contracts sho
   const auto: HumanGateConfig = { enabled: true, tier: 'auto' };
 
   it('NEEDS_REVIEW 任何档都拦（工具主动上报优先）', () => {
-    expect(shouldHumanGate('NEEDS_REVIEW', auto, 'dev', 't')).toBe(true);
-    expect(shouldHumanGate('NEEDS_REVIEW', { enabled: false }, 'dev', 't')).toBe(true);
+    expect(shouldHumanGate('NEEDS_REVIEW', auto, 'develop', 't')).toBe(true);
+    expect(shouldHumanGate('NEEDS_REVIEW', { enabled: false }, 'develop', 't')).toBe(true);
   });
 
   it('enabled=false 且非 NEEDS_REVIEW → 不拦', () => {
-    expect(shouldHumanGate('SUCCESS', { enabled: false }, 'dev', 't')).toBe(false);
-    expect(shouldHumanGate('SUCCESS', undefined, 'dev', 't')).toBe(false);
+    expect(shouldHumanGate('SUCCESS', { enabled: false }, 'develop', 't')).toBe(false);
+    expect(shouldHumanGate('SUCCESS', undefined, 'develop', 't')).toBe(false);
   });
 
   it('boundary 档（默认）enabled 即强制人工', () => {
-    expect(shouldHumanGate('SUCCESS', boundary, 'dev', 't')).toBe(true);
-    expect(shouldHumanGate('SUCCESS', { enabled: true }, 'dev', 't')).toBe(true); // 未标 tier 默认 boundary
+    expect(shouldHumanGate('SUCCESS', boundary, 'develop', 't')).toBe(true);
+    expect(shouldHumanGate('SUCCESS', { enabled: true }, 'develop', 't')).toBe(true); // 未标 tier 默认 boundary
   });
 
   it('conditional 档仅高危出口（blocking 或 test-case-review）才拦', () => {
-    expect(shouldHumanGate('SUCCESS', conditional, 'dev', 't')).toBe(false);
-    expect(shouldHumanGate('SUCCESS', { ...conditional, blocking: true }, 'dev', 't')).toBe(true);
+    expect(shouldHumanGate('SUCCESS', conditional, 'develop', 't')).toBe(false);
+    expect(shouldHumanGate('SUCCESS', { ...conditional, blocking: true }, 'develop', 't')).toBe(true);
     expect(shouldHumanGate('SUCCESS', conditional, 'test-case-review', 't')).toBe(true);
   });
 
@@ -229,14 +229,14 @@ describe('shouldHumanGate（人工 Gate 三档判定，对齐 @dlc/contracts sho
     // 暴力找命中种子（10% 命中率，1000 候选必有）
     let hitSeed = '';
     for (let i = 0; i < 1000; i += 1) {
-      if (shouldHumanGate('SUCCESS', auto, 'dev', `seed-${i}`)) {
+      if (shouldHumanGate('SUCCESS', auto, 'develop', `seed-${i}`)) {
         hitSeed = `seed-${i}`;
         break;
       }
     }
     expect(hitSeed).not.toBe('');
-    expect(shouldHumanGate('SUCCESS', auto, 'dev', hitSeed)).toBe(true);
-    expect(shouldHumanGate('SUCCESS', auto, 'dev', hitSeed)).toBe(true); // 确定性：同种子恒定
+    expect(shouldHumanGate('SUCCESS', auto, 'develop', hitSeed)).toBe(true);
+    expect(shouldHumanGate('SUCCESS', auto, 'develop', hitSeed)).toBe(true); // 确定性：同种子恒定
   });
 });
 
@@ -320,20 +320,20 @@ describe('isAllTerminal / bumpVersion', () => {
 // ===========================================================================
 
 describe('isCrStage（E1 CR 阶段判定，对齐 orc-flow）', () => {
-  it('stageId 含 "cr" 子串 → true', () => {
-    expect(isCrStage(node('cr'))).toBe(true);
-    expect(isCrStage(node('code-cr'))).toBe(true);
-    expect(isCrStage(node('cr-verify'))).toBe(true);
+  it('stageId 含 "code-review" 子串 → true', () => {
+    expect(isCrStage(node('code-review'))).toBe(true);
+    expect(isCrStage(node('x-code-review'))).toBe(true);
+    expect(isCrStage(node('code-review-verify'))).toBe(true);
   });
 
-  it('libraryRef=cr → true（契约联合冻结暂不含 cr，按字符串比较）', () => {
-    expect(isCrStage(node('review', [], { libraryRef: 'cr' as StageNode['libraryRef'] }))).toBe(true);
+  it('libraryRef=code-review → true（已纳入契约联合）', () => {
+    expect(isCrStage(node('review', [], { libraryRef: 'code-review' }))).toBe(true);
   });
 
-  it('非 CR 阶段（stageId 不含 "cr" 且 libraryRef 非 cr）/ undefined → false', () => {
+  it('非 CR 阶段（stageId 不含 "code-review" 且 libraryRef 非 code-review）/ undefined → false', () => {
     expect(isCrStage(node('build'))).toBe(false);
-    expect(isCrStage(node('dev'))).toBe(false);
-    expect(isCrStage(node('code-review'))).toBe(false); // 子串规则：'code-review' 不含 'cr'
+    expect(isCrStage(node('develop'))).toBe(false);
+    expect(isCrStage(node('review'))).toBe(false);
     expect(isCrStage(undefined)).toBe(false);
   });
 });

@@ -35,7 +35,7 @@ describe('团队多层级 + 模板继承', () => {
         code: 'lite',
         name: '精简流程',
         version: 'v1.0.0',
-        stages: [{ stageId: 'prepare' }, { stageId: 'dev', reviewRequired: true }],
+        stages: [{ stageId: 'prepare' }, { stageId: 'develop', reviewRequired: true }],
       },
     });
 

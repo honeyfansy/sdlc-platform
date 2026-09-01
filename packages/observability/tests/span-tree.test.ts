@@ -14,11 +14,11 @@ function ev(over: Partial<TraceEvent> & { spanId: string }): TraceEvent {
 /** 标准事件流：stage-start → gate → human-gate → tool-call → stage-end */
 function sampleEvents(): TraceEvent[] {
   return [
-    ev({ spanId: 'stage-1', type: 'stage-start', stageId: 'req' }),
-    ev({ spanId: 'gate-1', type: 'gate', parentSpanId: 'stage-1', stageId: 'req', status: 'PASS' }),
-    ev({ spanId: 'hg-1', type: 'human-gate', parentSpanId: 'stage-1', stageId: 'req', status: 'APPROVED' }),
-    ev({ spanId: 'tc-1', type: 'tool-call', parentSpanId: 'hg-1', stageId: 'req' }),
-    ev({ spanId: 'stage-1-end', type: 'stage-end', parentSpanId: 'stage-1', stageId: 'req', status: 'SUCCESS' }),
+    ev({ spanId: 'stage-1', type: 'stage-start', stageId: 'requirement' }),
+    ev({ spanId: 'gate-1', type: 'gate', parentSpanId: 'stage-1', stageId: 'requirement', status: 'PASS' }),
+    ev({ spanId: 'hg-1', type: 'human-gate', parentSpanId: 'stage-1', stageId: 'requirement', status: 'APPROVED' }),
+    ev({ spanId: 'tc-1', type: 'tool-call', parentSpanId: 'hg-1', stageId: 'requirement' }),
+    ev({ spanId: 'stage-1-end', type: 'stage-end', parentSpanId: 'stage-1', stageId: 'requirement', status: 'SUCCESS' }),
   ];
 }
 
@@ -60,8 +60,8 @@ describe('SpanTreeBuilder', () => {
   it('多个根级 stage 都挂到合成 trace 根（按到达序）', () => {
     const tree = new SpanTreeBuilder().build(
       [
-        ev({ spanId: 'a', type: 'stage-start', stageId: 'req' }),
-        ev({ spanId: 'b', type: 'stage-start', stageId: 'arch' }),
+        ev({ spanId: 'a', type: 'stage-start', stageId: 'requirement' }),
+        ev({ spanId: 'b', type: 'stage-start', stageId: 'architecture' }),
       ],
       'tr-1',
     );
@@ -70,14 +70,14 @@ describe('SpanTreeBuilder', () => {
 
   it('重复 spanId → SpanTreeError', () => {
     const b = new SpanTreeBuilder();
-    b.add(ev({ spanId: 'dup', type: 'stage-start', stageId: 'req' }));
-    expect(() => b.add(ev({ spanId: 'dup', type: 'stage-end', stageId: 'req' }))).toThrow(SpanTreeError);
+    b.add(ev({ spanId: 'dup', type: 'stage-start', stageId: 'requirement' }));
+    expect(() => b.add(ev({ spanId: 'dup', type: 'stage-end', stageId: 'requirement' }))).toThrow(SpanTreeError);
   });
 
   it('坏 parent（引用不存在的 span）→ SpanTreeError', () => {
     const b = new SpanTreeBuilder();
     expect(() =>
-      b.add(ev({ spanId: 'x', type: 'tool-call', parentSpanId: 'ghost', stageId: 'req' })),
+      b.add(ev({ spanId: 'x', type: 'tool-call', parentSpanId: 'ghost', stageId: 'requirement' })),
     ).toThrow(/parent span 'ghost' not found/);
   });
 
@@ -90,14 +90,14 @@ describe('SpanTreeBuilder', () => {
 
   it('严格层级：gate 不能挂 gate 下；tool-call 不能挂 tool-call 下', () => {
     const b = new SpanTreeBuilder();
-    b.add(ev({ spanId: 'stage-1', type: 'stage-start', stageId: 'req' }));
+    b.add(ev({ spanId: 'stage-1', type: 'stage-start', stageId: 'requirement' }));
     b.add(ev({ spanId: 'gate-1', type: 'gate', parentSpanId: 'stage-1' }));
     expect(() =>
       b.add(ev({ spanId: 'gate-2', type: 'gate', parentSpanId: 'gate-1' })),
     ).toThrow(/invalid hierarchy/);
 
     const b2 = new SpanTreeBuilder();
-    b2.add(ev({ spanId: 'stage-1', type: 'stage-start', stageId: 'req' }));
+    b2.add(ev({ spanId: 'stage-1', type: 'stage-start', stageId: 'requirement' }));
     b2.add(ev({ spanId: 'tc-1', type: 'tool-call', parentSpanId: 'stage-1' }));
     expect(() =>
       b2.add(ev({ spanId: 'tc-2', type: 'tool-call', parentSpanId: 'tc-1' })),
@@ -106,7 +106,7 @@ describe('SpanTreeBuilder', () => {
 
   it('strictHierarchy:false 时仅校验 parent 存在 + spanId 唯一，层级违规放行', () => {
     const b = new SpanTreeBuilder({ strictHierarchy: false });
-    b.add(ev({ spanId: 'stage-1', type: 'stage-start', stageId: 'req' }));
+    b.add(ev({ spanId: 'stage-1', type: 'stage-start', stageId: 'requirement' }));
     b.add(ev({ spanId: 'gate-1', type: 'gate', parentSpanId: 'stage-1' }));
     expect(() => b.add(ev({ spanId: 'gate-2', type: 'gate', parentSpanId: 'gate-1' }))).not.toThrow();
     expect(b.treeFor('tr-1').get('gate-2')!.depth).toBe(3);

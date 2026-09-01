@@ -24,7 +24,7 @@ import {
 
 type MockFetch = (input: RequestInfo | URL, init?: RequestInit) => Promise<Response>;
 
-const CTX: StageContext = { projectId: 'p', stageId: 'req', stageInputs: [], traceId: 't' };
+const CTX: StageContext = { projectId: 'p', stageId: 'requirement', stageInputs: [], traceId: 't' };
 const CFG: StageConfig = { templateRef: { id: 't', version: 'v1' }, gates: [] };
 
 const OK_RESULT: StageResult = {
@@ -38,14 +38,14 @@ function makeArtifactRef(artifactId = 'req-primary'): ArtifactRef {
   return {
     artifactId,
     type: 'req-doc',
-    stage: 'req',
+    stage: 'requirement',
     version: 'v1',
-    uri: `artifacts/demo-1/req/${artifactId}@v1.json`,
+    uri: `artifacts/demo-1/requirement/${artifactId}@v1.json`,
     checksum: 'ignored',
     producedBy: 'mock',
     metaHeader: {
       type: 'req-doc',
-      stage: 'req',
+      stage: 'requirement',
       generated_at: '2026-01-01T00:00:00.000Z',
       contractVersion: '1.0.0',
       based_on: {},

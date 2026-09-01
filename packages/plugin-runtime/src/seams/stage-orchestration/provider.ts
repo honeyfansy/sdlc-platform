@@ -14,14 +14,14 @@
  * hooks / agent / promptRef），本 seam 作为运行时装配层消费它们。
  *
  * ── 预置三阶段（合并配置，对应 4 个设计点）─────────────────────────────────
- *   dev         agent='execution:mock' promptRef='prompt/dev'
+ *   develop      agent='execution:mock' promptRef='prompt/dev'
  *               postHooks=['l2:required-artifact-types']        （产物非空门禁）
  *   code-review agent='execution:mock' promptRef='prompt/code-review'
- *               basedOn='dev' prevHooks=['l2:required-artifact-types']
+ *               basedOn='develop' prevHooks=['l2:required-artifact-types']
  *               postHooks=['lint:no-console']                   （确定性 lint 门禁）
  *   test        agent='execution:mock' promptRef='prompt/test'
  *               basedOn='code-review' prevHooks=['lint:no-console']
- *               rejectToStepKey='dev'                           （关键演示：测试失败回退开发）
+ *               rejectToStepKey='develop'                           （关键演示：测试失败回退开发）
  *               postHooks=['coverage:floor-80']                 （L2 覆盖率门禁）
  *
  * 产物血缘 based_on 链：dev（代码）→ code-review（审查记录）→ test（测试报告），
@@ -40,7 +40,7 @@ import {
 /** 预置 3 个阶段的合并配置（agent + promptRef + 回退 + hooks + 产物血缘 basedOn）。 */
 const presetStages: StageOrchestrationConfig[] = [
   {
-    stageId: 'dev',
+    stageId: 'develop',
     agent: 'execution:mock',
     promptRef: 'prompt/dev',
     // 根阶段：产物血缘链头，无上游（basedOn 缺省）。
@@ -51,7 +51,7 @@ const presetStages: StageOrchestrationConfig[] = [
     stageId: 'code-review',
     agent: 'execution:mock',
     promptRef: 'prompt/code-review',
-    basedOn: 'dev', // 产物血缘：审查基于 dev 的代码产物
+    basedOn: 'develop', // 产物血缘：审查基于 develop 的代码产物
     prevHooks: ['l2:required-artifact-types'], // prev 前置检查：审查前确认上游产物非空
     postHooks: ['lint:no-console'], // post 后置门禁：确定性 lint（系统级，非 agent prompt）
   },
@@ -60,7 +60,7 @@ const presetStages: StageOrchestrationConfig[] = [
     agent: 'execution:mock',
     promptRef: 'prompt/test',
     basedOn: 'code-review', // 产物血缘：测试基于审查后的代码
-    rejectToStepKey: 'dev', // 关键演示：测试失败回退到 dev（而非 code-review）
+    rejectToStepKey: 'develop', // 关键演示：测试失败回退到 develop（而非 code-review）
     prevHooks: ['lint:no-console'], // prev 前置检查：测试前被测代码无 console
     postHooks: ['coverage:floor-80'], // post 后置门禁：L2 覆盖率下限 80%（确定性）
   },

@@ -5,7 +5,7 @@
  * （Provider 注册完成）才启动。apply 里演示：
  *   1) list() —— 打印 SK-01~SK-07 全部 7 个 SK 实体（注册表真实化，来自注册表
  *      而非 prompt）；
- *   2) 关键演示 resolveByStage('dev') / resolveByStage('req') —— StageHandler 按
+ *   2) 关键演示 resolveByStage('develop') / resolveByStage('requirement') —— StageHandler 按
  *      skill 路由（stage → skill → handler 分派）：返回该 stage 对应的 skill
  *      （stage 专属 + 跨阶段层 SK-06/SK-07 随行）；
  *   3) 保留 resolve(dimensions) 组合演示 —— 一个需求挂多个能力包（与按 stage
@@ -35,7 +35,7 @@ export const skillRegistryConsumer: Plugin.Object = {
     }
 
     // 2) 关键演示：StageHandler 按 skill 路由 —— stage → skill → handler 分派
-    for (const stageId of ['dev', 'req']) {
+    for (const stageId of ['develop', 'requirement']) {
       const routed = registry.resolveByStage(stageId)
       const primary = routed.filter((s) => s.stage !== '*').map((s) => s.id).join(', ') || '-'
       const cross = routed.filter((s) => s.stage === '*').map((s) => s.id).join(', ') || '-'

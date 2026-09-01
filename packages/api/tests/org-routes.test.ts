@@ -57,7 +57,7 @@ describe('org 审批闭环', () => {
         ownerId: u1,
         stageAssignments: [
           { stageId: 'prepare', ownerIds: [u1], approverIds: [u1, u2] },
-          { stageId: 'req', ownerIds: [u2], approverIds: [u1] },
+          { stageId: 'requirement', ownerIds: [u2], approverIds: [u1] },
         ],
       },
     });
@@ -68,7 +68,7 @@ describe('org 审批闭环', () => {
     await app.close();
   });
 
-  it('启动 → prepare needs-review；双审批人全票通过才流转到 req', async () => {
+  it('启动 → prepare needs-review；双审批人全票通过才流转到 requirement', async () => {
     const start = await app.inject({ method: 'POST', url: `/api/v1/requirements/${reqId}/start` });
     expect(start.statusCode).toBe(200);
 
@@ -108,11 +108,11 @@ describe('org 审批闭环', () => {
     expect(r2.allApproved).toBe(true);
     expect(r2.advanced).toBe(true);
 
-    // pipeline：prepare done，req 已推进（needs-review，因 req humanGate 开启）
+    // pipeline：prepare done，requirement 已推进（needs-review，因 requirement humanGate 开启）
     const pipe = await app.inject({ method: 'GET', url: `/api/v1/projects/${reqId}/pipeline` });
     const stages = (pipe.json() as { stages: Record<string, { status: string }> }).stages;
     expect(stages.prepare.status).toBe('done');
-    expect(stages.req.status).toBe('needs-review');
+    expect(stages.requirement.status).toBe('needs-review');
   });
 
   it('流程模板定制：创建模板 + 建需求选模板带出 flow id（code 映射 dlc/{code}）@version', async () => {
@@ -123,7 +123,7 @@ describe('org 审批闭环', () => {
         code: 'lite',
         name: '精简流程',
         version: 'v1.0.0',
-        stages: [{ stageId: 'prepare' }, { stageId: 'dev', reviewRequired: true }],
+        stages: [{ stageId: 'prepare' }, { stageId: 'develop', reviewRequired: true }],
       },
     });
     expect(tpl.statusCode).toBe(200);
@@ -167,14 +167,14 @@ describe('org 审批闭环', () => {
     const upd = await app.inject({
       method: 'PUT',
       url: `/api/v1/templates/${tpl.id}`,
-      payload: { name: 'CRUD 模板 v2', stages: [{ stageId: 'prepare' }, { stageId: 'dev', reviewRequired: true }] },
+      payload: { name: 'CRUD 模板 v2', stages: [{ stageId: 'prepare' }, { stageId: 'develop', reviewRequired: true }] },
     });
     expect(upd.statusCode).toBe(200);
     const updated = upd.json() as { name: string; code: string; stages: { stageId: string; reviewRequired: boolean }[] };
     expect(updated.name).toBe('CRUD 模板 v2');
     expect(updated.code).toBe('crud');
     expect(updated.stages).toHaveLength(2);
-    expect(updated.stages.find((s) => s.stageId === 'dev')?.reviewRequired).toBe(true);
+    expect(updated.stages.find((s) => s.stageId === 'develop')?.reviewRequired).toBe(true);
 
     // PUT 不存在 → 404
     const missing = await app.inject({ method: 'PUT', url: '/api/v1/templates/ghost', payload: { name: 'x' } });
@@ -205,7 +205,7 @@ describe('org 审批闭环', () => {
   });
 
   it('缺口①：建需求选非默认模板 → start 后 pipeline 阶段集合 = 模板阶段集合（非默认 9 阶段）', async () => {
-    // 1) 向流程模板仓库注册非默认 FlowTemplate（8 阶段：7 必做 + test-prep，无 cicd；
+    // 1) 向流程模板仓库注册非默认 FlowTemplate（8 阶段：7 必做 + test-strategy，无 cicd；
     //    F-1005 要求必做阶段齐备，故非默认模板 = 默认模板去掉可选 cicd 的结构）
     const customFlow: FlowTemplate = {
       id: 'dlc/slim',
@@ -216,23 +216,23 @@ describe('org 审批闭环', () => {
       nodes: [
         { stageId: 'prepare', libraryRef: 'prepare', dependsOn: [], optional: false, mode: 'manual' },
         {
-          stageId: 'req',
-          libraryRef: 'req',
+          stageId: 'requirement',
+          libraryRef: 'requirement',
           dependsOn: [{ nodeId: 'prepare', waitFor: 'all' }],
           optional: false,
           mode: 'manual',
         },
         {
-          stageId: 'arch',
-          libraryRef: 'arch',
-          dependsOn: [{ nodeId: 'req', waitFor: 'all' }],
+          stageId: 'architecture',
+          libraryRef: 'architecture',
+          dependsOn: [{ nodeId: 'requirement', waitFor: 'all' }],
           optional: false,
           mode: 'manual',
         },
         {
-          stageId: 'test-prep',
-          libraryRef: 'test-prep',
-          dependsOn: [{ nodeId: 'req', waitFor: 'any' }],
+          stageId: 'test-strategy',
+          libraryRef: 'test-strategy',
+          dependsOn: [{ nodeId: 'requirement', waitFor: 'any' }],
           optional: true,
           mode: 'ai',
         },
@@ -240,17 +240,17 @@ describe('org 审批闭环', () => {
           stageId: 'test-case',
           libraryRef: 'test-case',
           dependsOn: [
-            { nodeId: 'req', waitFor: 'all' },
-            { nodeId: 'arch', waitFor: 'all' },
-            { nodeId: 'test-prep', waitFor: 'any', optional: true },
+            { nodeId: 'requirement', waitFor: 'all' },
+            { nodeId: 'architecture', waitFor: 'all' },
+            { nodeId: 'test-strategy', waitFor: 'any', optional: true },
           ],
           optional: false,
           mode: 'ai',
         },
         {
-          stageId: 'dev',
-          libraryRef: 'dev',
-          dependsOn: [{ nodeId: 'arch', waitFor: 'all' }],
+          stageId: 'develop',
+          libraryRef: 'develop',
+          dependsOn: [{ nodeId: 'architecture', waitFor: 'all' }],
           optional: false,
           mode: 'ai',
         },
@@ -258,15 +258,15 @@ describe('org 审批闭环', () => {
           stageId: 'test',
           libraryRef: 'test',
           dependsOn: [
-            { nodeId: 'dev', waitFor: 'all' },
+            { nodeId: 'develop', waitFor: 'all' },
             { nodeId: 'test-case', waitFor: 'all' },
           ],
           optional: false,
           mode: 'ai',
         },
         {
-          stageId: 'doc',
-          libraryRef: 'doc',
+          stageId: 'document',
+          libraryRef: 'document',
           dependsOn: [{ nodeId: 'test', waitFor: 'all' }],
           optional: false,
           mode: 'ai',
@@ -319,6 +319,6 @@ describe('org 审批闭环', () => {
     expect(pipeline.templateRef).toEqual({ id: 'dlc/slim', version: 'v1.0.0' });
     expect(Object.keys(pipeline.stages).sort()).toEqual(customFlow.nodes.map((n) => n.stageId).sort());
     expect(Object.keys(pipeline.stages)).not.toContain('cicd');
-    expect(Object.keys(pipeline.stages)).toContain('test-prep');
+    expect(Object.keys(pipeline.stages)).toContain('test-strategy');
   });
 });

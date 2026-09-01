@@ -31,7 +31,7 @@ import {
 } from '../src/index.js';
 import { failedResult, gateBlockedResult } from './helpers.js';
 
-const CTX: StageContext = { projectId: 'p', stageId: 'req', stageInputs: [], traceId: 't' };
+const CTX: StageContext = { projectId: 'p', stageId: 'requirement', stageInputs: [], traceId: 't' };
 const CFG: StageConfig = { templateRef: { id: 't', version: 'v1' }, gates: [] };
 
 /** Phase 1 去内存化接线测试用的真实 Postgres（dlc_test，与各包 postgres-*.test.ts 一致）。 */
@@ -92,11 +92,11 @@ describe('MockToolExecutor', () => {
   });
 
   it('stageResults 覆盖按 stageId 生效（FAILED/GATE_BLOCKED/NEEDS_REVIEW）', async () => {
-    const tool = new MockToolExecutor({ dev: failedResult('dev'), test: gateBlockedResult('test') });
+    const tool = new MockToolExecutor({ develop: failedResult('develop'), test: gateBlockedResult('test') });
     expect((await tool.executeStage(CTX, CFG)).status).toBe('SUCCESS');
-    expect((await tool.executeStage({ ...CTX, stageId: 'dev' }, CFG)).status).toBe('FAILED');
+    expect((await tool.executeStage({ ...CTX, stageId: 'develop' }, CFG)).status).toBe('FAILED');
     expect((await tool.executeStage({ ...CTX, stageId: 'test' }, CFG)).status).toBe('GATE_BLOCKED');
-    expect((await tool.executeStage({ ...CTX, stageId: 'doc' }, CFG)).status).toBe('SUCCESS');
+    expect((await tool.executeStage({ ...CTX, stageId: 'document' }, CFG)).status).toBe('SUCCESS');
   });
 });
 
@@ -162,14 +162,14 @@ describe('B3 hook 注入（InMemoryHookRuntime）', () => {
 
   it('pre:upstream-artifacts：空上游产物 → 阻断（HOOK_PRE_BLOCKED 语义）', async () => {
     const runtime = await assemble();
-    const res = await runtime.hookRuntime.runHooks('pre', 'dev', { artifacts: [] });
+    const res = await runtime.hookRuntime.runHooks('pre', 'develop', { artifacts: [] });
     expect(res.ok).toBe(false);
     expect(res.violations.some((v) => v.includes('pre:upstream-artifacts'))).toBe(true);
   });
 
   it('post 门禁：缺 metaHeader + 覆盖率不足 → 阻断（多违规汇总）', async () => {
     const runtime = await assemble();
-    const res = await runtime.hookRuntime.runHooks('post', 'dev', {
+    const res = await runtime.hookRuntime.runHooks('post', 'develop', {
       artifacts: ['coverage: 62%'],
     });
     expect(res.ok).toBe(false);
@@ -182,7 +182,7 @@ describe('B3 hook 注入（InMemoryHookRuntime）', () => {
     const clean = [
       [
         'type: code',
-        'stage: dev',
+        'stage: develop',
         'generated_at: 2026-01-01T00:00:00.000Z',
         'contractVersion: 1.0.0',
         'repo: git@github.com:acme/flight.git',
@@ -191,7 +191,7 @@ describe('B3 hook 注入（InMemoryHookRuntime）', () => {
         'coverage: 92%',
       ].join('\n'),
     ];
-    const res = await runtime.hookRuntime.runHooks('post', 'dev', { artifacts: clean });
+    const res = await runtime.hookRuntime.runHooks('post', 'develop', { artifacts: clean });
     expect(res.ok).toBe(true);
     expect(res.violations).toEqual([]);
   });
@@ -199,10 +199,10 @@ describe('B3 hook 注入（InMemoryHookRuntime）', () => {
   it('runHooks 只执行对应 phase 的 hook（pre 不跑 post 门禁）', async () => {
     const runtime = await assemble();
     // pre phase：只有 pre:upstream-artifacts 注册；干净产物 → 放行
-    const pre = await runtime.hookRuntime.runHooks('pre', 'dev', { artifacts: ['upstream@v1'] });
+    const pre = await runtime.hookRuntime.runHooks('pre', 'develop', { artifacts: ['upstream@v1'] });
     expect(pre.ok).toBe(true);
     // 但同一产物走 post → coverage/gate 门禁仍会拦（覆盖率为 0 数据缺失场景不在此验证）
-    const post = await runtime.hookRuntime.runHooks('post', 'dev', { artifacts: ['upstream@v1'] });
+    const post = await runtime.hookRuntime.runHooks('post', 'develop', { artifacts: ['upstream@v1'] });
     expect(post.ok).toBe(false);
   });
 });

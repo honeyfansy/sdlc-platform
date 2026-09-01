@@ -15,7 +15,7 @@
         "generated_at": "2026-08-29T10:00:00Z",
         "contractVersion": "v1",
         "based_on": {
-          "req": "REQ-001"
+          "requirement": "REQ-001"
         }
       }
     }

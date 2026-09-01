@@ -13,7 +13,7 @@ function makeDoc(
   return {
     id,
     requirementId: 'req-1',
-    stageId: 'req',
+    stageId: 'requirement',
     title: '需求说明书',
     content: '业务背景……',
     contentType: 'paste',
@@ -42,13 +42,13 @@ describe('StageDocumentRepository (InMemory)', () => {
     await repo.stageDocuments.save(makeDoc('d1'));
     await repo.stageDocuments.save(makeDoc('d2', { id: 'd2', uploadedAt: '2025-01-02T00:00:00.000Z', version: 'v2' }));
     // 同需求不同阶段 / 同阶段不同需求
-    await repo.stageDocuments.save(makeDoc('d3', { id: 'd3', stageId: 'arch' }));
+    await repo.stageDocuments.save(makeDoc('d3', { id: 'd3', stageId: 'architecture' }));
     await repo.stageDocuments.save(makeDoc('d4', { id: 'd4', requirementId: 'req-2' }));
 
-    const docs = await repo.stageDocuments.listByStage('req-1', 'req');
+    const docs = await repo.stageDocuments.listByStage('req-1', 'requirement');
     expect(docs.map((d) => d.id)).toEqual(['d2', 'd1']); // 新→旧
-    expect(await repo.stageDocuments.listByStage('req-1', 'arch')).toHaveLength(1);
-    expect(await repo.stageDocuments.listByStage('req-2', 'req')).toHaveLength(1);
+    expect(await repo.stageDocuments.listByStage('req-1', 'architecture')).toHaveLength(1);
+    expect(await repo.stageDocuments.listByStage('req-2', 'requirement')).toHaveLength(1);
   });
 
   it('latestByStage：返回该阶段最新一条（uploadedAt 最大）；无记录 → undefined', async () => {
@@ -57,11 +57,11 @@ describe('StageDocumentRepository (InMemory)', () => {
     await repo.stageDocuments.save(makeDoc('d2', { uploadedAt: '2025-01-03T00:00:00.000Z', version: 'v3' }));
     await repo.stageDocuments.save(makeDoc('d3', { uploadedAt: '2025-01-02T00:00:00.000Z', version: 'v2' }));
 
-    const latest = await repo.stageDocuments.latestByStage('req-1', 'req');
+    const latest = await repo.stageDocuments.latestByStage('req-1', 'requirement');
     expect(latest?.id).toBe('d2');
     expect(latest?.version).toBe('v3');
 
-    expect(await repo.stageDocuments.latestByStage('req-1', 'arch')).toBeUndefined();
+    expect(await repo.stageDocuments.latestByStage('req-1', 'architecture')).toBeUndefined();
   });
 
   it('追加式历史：每次上传生成新记录，不覆盖旧版本', async () => {
@@ -69,7 +69,7 @@ describe('StageDocumentRepository (InMemory)', () => {
     await repo.stageDocuments.save(makeDoc('d1', { version: 'v1' }));
     await repo.stageDocuments.save(makeDoc('d2', { version: 'v2' }));
 
-    const all = await repo.stageDocuments.listByStage('req-1', 'req');
+    const all = await repo.stageDocuments.listByStage('req-1', 'requirement');
     expect(all).toHaveLength(2);
     expect(all.map((d) => d.version)).toEqual(['v2', 'v1']);
   });

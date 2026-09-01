@@ -56,8 +56,8 @@ export const accessProfileConsumer: Plugin.Object = {
     console.log(`[access-profile-consumer] 编排层运行范围（裁剪后实际执行）→ [${runScope.join(', ')}]`)
 
     // 3) get() 单阶段查询 + set() 动态调整（演示读写 API）
-    const dev = runtime.get('dev')
-    console.log(`[access-profile-consumer] get('dev') -> mode=${dev?.mode} tier=${dev?.tier ?? '-'}`)
+    const dev = runtime.get('develop')
+    console.log(`[access-profile-consumer] get('develop') -> mode=${dev?.mode} tier=${dev?.tier ?? '-'}`)
     runtime.set({ stageId: 'cicd', mode: 'ai-assisted', tier: 'D2' })
     console.log(`[access-profile-consumer] set('cicd', ai-assisted) 后 get('cicd') -> mode=${runtime.get('cicd')?.mode}`)
     runtime.set({ stageId: 'cicd', mode: 'skip', tier: 'D0' }) // 还原预置

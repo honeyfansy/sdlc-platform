@@ -55,7 +55,7 @@ function makePipeline(projectId: string, overrides: { status?: 'needs-review' | 
         l3BlockStreak: 0,
         updatedAt: '2026-01-01T00:00:01.000Z',
       },
-      dev: {
+      develop: {
         status,
         mode: 'ai',
         artifacts: [],
@@ -99,8 +99,8 @@ describe('PostgresPipelineStateStore（真实 Postgres 集成）', () => {
       decidedBy: 'l1',
       l1: { passed: true, errors: [] },
     });
-    expect(got!.stages.dev?.failure?.attempts).toBe(1);
-    expect(got!.stages.dev?.l3BlockStreak).toBe(2);
+    expect(got!.stages.develop?.failure?.attempts).toBe(1);
+    expect(got!.stages.develop?.l3BlockStreak).toBe(2);
     expect(got!.stages.prepare?.artifacts[0]?.producedBy).toBe('agent-A');
   });
 
@@ -110,7 +110,7 @@ describe('PostgresPipelineStateStore（真实 Postgres 集成）', () => {
     await store.save('pgstore-upsert', makePipeline('pgstore-upsert', { status: 'done', version: 'v2.0.0' }));
 
     const got = await store.load('pgstore-upsert');
-    expect(got!.stages.dev?.status).toBe('done');
+    expect(got!.stages.develop?.status).toBe('done');
     expect(got!.templateRef.version).toBe('v2.0.0');
 
     const { rows } = await pool.query<{ c: number }>(
@@ -183,7 +183,7 @@ describe('PostgresPipelineStateStore（真实 Postgres 集成）', () => {
     try {
       const store = new PostgresPipelineStateStore();
       await store.save('pgstore-env', makePipeline('pgstore-env'));
-      expect((await store.load('pgstore-env'))!.stages.dev?.status).toBe('done');
+      expect((await store.load('pgstore-env'))!.stages.develop?.status).toBe('done');
       await store.close();
     } finally {
       if (prev === undefined) {

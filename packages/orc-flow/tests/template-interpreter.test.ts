@@ -52,30 +52,30 @@ describe('buildExecutionPlan（Kahn 拓扑排序 + 环检测）', () => {
       }
     }
     expect(plan.entryStageIds).toEqual(['prepare']);
-    // G-23：cicd 扩展点挂在 doc 之后 → 默认模板终点（出边为 0）由 doc 变为 cicd
+    // G-23：cicd 扩展点挂在 document 之后 → 默认模板终点（出边为 0）由 document 变为 cicd
     expect(plan.terminalStageIds).toEqual(['cicd']);
     expect(plan.orderedStageIds).toHaveLength(DEFAULT_TEMPLATE.nodes.length);
   });
 
-  it('小循环（缺口⑦）：默认模板 dev→cr→test 拓扑 + cr/test 均 rejectToStepKey=dev', () => {
+  it('小循环（缺口⑦）：默认模板 develop→code-review→test 拓扑 + code-review/test 均 rejectToStepKey=develop', () => {
     const plan = buildExecutionPlan(DEFAULT_TEMPLATE);
     const index = new Map(plan.orderedStageIds.map((id, i) => [id, i]));
-    const cr = plan.nodes.get('cr');
+    const cr = plan.nodes.get('code-review');
     const test = plan.nodes.get('test');
 
-    // cr 存在且挂在 dev 之后（依赖 dev），test 依赖 cr（而非直接依赖 dev）
+    // code-review 存在且挂在 develop 之后（依赖 develop），test 依赖 code-review（而非直接依赖 develop）
     expect(cr).toBeDefined();
-    expect(cr?.dependsOn).toEqual([{ nodeId: 'dev', waitFor: 'all' }]);
+    expect(cr?.dependsOn).toEqual([{ nodeId: 'develop', waitFor: 'all' }]);
     expect(cr?.optional).toBe(false);
     expect(cr?.mode).toBe('ai');
-    expect(test?.dependsOn.map((d) => d.nodeId)).toEqual(['cr', 'test-case']);
-    // 拓扑序：dev 先于 cr 先于 test
-    expect(index.get('dev')).toBeLessThan(index.get('cr') ?? -1);
-    expect(index.get('cr')).toBeLessThan(index.get('test') ?? -1);
+    expect(test?.dependsOn.map((d) => d.nodeId)).toEqual(['code-review', 'test-case']);
+    // 拓扑序：develop 先于 code-review 先于 test
+    expect(index.get('develop')).toBeLessThan(index.get('code-review') ?? -1);
+    expect(index.get('code-review')).toBeLessThan(index.get('test') ?? -1);
 
-    // 失败打回（缺口⑦）：CR 不过 / 测试不过均打回 dev（StageNode 顶层 rejectToStepKey）
-    expect(cr?.rejectToStepKey).toBe('dev');
-    expect(test?.rejectToStepKey).toBe('dev');
+    // 失败打回（缺口⑦）：code-review 不过 / 测试不过均打回 develop（StageNode 顶层 rejectToStepKey）
+    expect(cr?.rejectToStepKey).toBe('develop');
+    expect(test?.rejectToStepKey).toBe('develop');
   });
 
   it('确定性：相同输入两次排序结果一致', () => {
@@ -88,7 +88,7 @@ describe('buildExecutionPlan（Kahn 拓扑排序 + 环检测）', () => {
     const cyclic = {
       id: 't',
       version: 'v1',
-      nodes: [node('req', [{ nodeId: 'arch' }]), node('arch', [{ nodeId: 'req' }])],
+      nodes: [node('requirement', [{ nodeId: 'architecture' }]), node('architecture', [{ nodeId: 'requirement' }])],
     };
     expect(() => buildExecutionPlan(cyclic)).toThrow(TemplateCycleError);
   });
@@ -119,14 +119,14 @@ describe('buildExecutionPlan（Kahn 拓扑排序 + 环检测）', () => {
 
 describe('isStageReady（readiness 门）', () => {
   const nodes = new Map<string, StageNode>([
-    ['dev', node('dev', [{ nodeId: 'arch' }])],
-    ['test', node('test', [{ nodeId: 'dev' }, { nodeId: 'test-case' }])],
+    ['develop', node('develop', [{ nodeId: 'architecture' }])],
+    ['test', node('test', [{ nodeId: 'develop' }, { nodeId: 'test-case' }])],
     [
       'test-case',
       node('test-case', [
-        { nodeId: 'req' },
-        { nodeId: 'arch' },
-        { nodeId: 'test-prep', waitFor: 'any', optional: true },
+        { nodeId: 'requirement' },
+        { nodeId: 'architecture' },
+        { nodeId: 'test-strategy', waitFor: 'any', optional: true },
       ]),
     ],
     ['entry', node('entry')],
@@ -144,16 +144,16 @@ describe('isStageReady（readiness 门）', () => {
 
   it('all：全部上游 done 才 ready', () => {
     expect(
-      gate('dev', { arch: state('pending') }).ready,
+      gate('develop', { architecture: state('pending') }).ready,
     ).toBe(false);
-    expect(gate('dev', { arch: state('done') }).ready).toBe(true);
+    expect(gate('develop', { architecture: state('done') }).ready).toBe(true);
   });
 
-  it('all：任一上游未完成 → 不 ready（test 需 dev 与 test-case 齐备）', () => {
-    const partial = { dev: state('done'), 'test-case': state('in-progress') };
+  it('all：任一上游未完成 → 不 ready（test 需 develop 与 test-case 齐备）', () => {
+    const partial = { develop: state('done'), 'test-case': state('in-progress') };
     expect(gate('test', partial).ready).toBe(false);
     expect(
-      gate('test', { dev: state('done'), 'test-case': state('done') }).ready,
+      gate('test', { develop: state('done'), 'test-case': state('done') }).ready,
     ).toBe(true);
   });
 
@@ -170,26 +170,26 @@ describe('isStageReady（readiness 门）', () => {
   });
 
   it('needs-review 上游不满足（待人工裁决 ≠ 已裁决）', () => {
-    expect(gate('dev', { arch: state('needs-review') }).ready).toBe(false);
+    expect(gate('develop', { architecture: state('needs-review') }).ready).toBe(false);
   });
 
   it('failed/blocked 上游不满足', () => {
-    expect(gate('dev', { arch: state('failed') }).ready).toBe(false);
-    expect(gate('dev', { arch: state('blocked') }).ready).toBe(false);
+    expect(gate('develop', { architecture: state('failed') }).ready).toBe(false);
+    expect(gate('develop', { architecture: state('blocked') }).ready).toBe(false);
   });
 
-  it('默认模板汇合点：test-case 在 test-prep skipped 时仍 ready（any+optional 已裁决）', () => {
+  it('默认模板汇合点：test-case 在 test-strategy skipped 时仍 ready（any+optional 已裁决）', () => {
     const states: Record<string, StageState> = {
-      req: state('done'),
-      arch: state('done'),
-      'test-prep': state('skipped'),
+      requirement: state('done'),
+      architecture: state('done'),
+      'test-strategy': state('skipped'),
     };
     const plan = interpreter.buildPlan(DEFAULT_TEMPLATE);
     expect(interpreter.isReady({ stageId: 'test-case', states, nodes: plan.nodes }).ready).toBe(true);
   });
 
   it('readiness 不满足时给出原因', () => {
-    const verdict = gate('dev', { arch: state('pending') });
+    const verdict = gate('develop', { architecture: state('pending') });
     expect(verdict.ready).toBe(false);
     expect(verdict.reasons.length).toBeGreaterThan(0);
   });

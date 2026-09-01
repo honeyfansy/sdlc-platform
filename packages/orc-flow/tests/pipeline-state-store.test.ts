@@ -37,7 +37,7 @@ function makePipeline(projectId: string, status: 'needs-review' | 'done' = 'done
         l3BlockStreak: 0,
         updatedAt: '2026-01-01T00:00:01.000Z',
       },
-      dev: {
+      develop: {
         status,
         mode: 'ai',
         artifacts: [],
@@ -66,8 +66,8 @@ describe('InMemoryPipelineStateStore（MVP 内存实现）', () => {
       decidedBy: 'l1',
       l1: { passed: true, errors: [] },
     });
-    expect(got?.stages.dev?.failure?.attempts).toBe(1);
-    expect(got?.stages.dev?.prevStatus).toBe('in-progress');
+    expect(got?.stages.develop?.failure?.attempts).toBe(1);
+    expect(got?.stages.develop?.prevStatus).toBe('in-progress');
   });
 
   it('同 projectId 覆盖保存：load 返回最新快照，行数语义为 1', async () => {
@@ -75,7 +75,7 @@ describe('InMemoryPipelineStateStore（MVP 内存实现）', () => {
     await store.save('p-001', makePipeline('p-001', 'needs-review'));
     await store.save('p-001', makePipeline('p-001', 'done'));
 
-    expect((await store.load('p-001'))?.stages.dev?.status).toBe('done');
+    expect((await store.load('p-001'))?.stages.develop?.status).toBe('done');
     expect((await store.list()).length).toBe(1); // 仍是同一 project
   });
 
@@ -96,10 +96,10 @@ describe('InMemoryPipelineStateStore（MVP 内存实现）', () => {
     await store.save('p-iso', pipeline);
 
     // 调用方后续变更 stages（模拟引擎继续推进）——已存快照必须保持 save 时形态。
-    pipeline.stages.dev = { ...pipeline.stages.dev!, status: 'done', updatedAt: '2026-01-01T00:00:99.000Z' };
+    pipeline.stages.develop = { ...pipeline.stages.develop!, status: 'done', updatedAt: '2026-01-01T00:00:99.000Z' };
     const got = await store.load('p-iso');
-    expect(got?.stages.dev?.status).toBe('needs-review'); // 仍为 save 时的形态
-    expect(got?.stages.dev?.prevStatus).toBe('in-progress');
+    expect(got?.stages.develop?.status).toBe('needs-review'); // 仍为 save 时的形态
+    expect(got?.stages.develop?.prevStatus).toBe('in-progress');
     expect(got).toEqual(makePipeline('p-iso', 'needs-review'));
   });
 });

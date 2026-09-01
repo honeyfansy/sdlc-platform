@@ -9,8 +9,8 @@
  * ── G-10a：StageHandler 按 skill 路由（stage → skill → handler 分派）─────────
  * 注册表预置 SK-01~SK-07 真实 skill 实体（对应 WBS/CLAUDE.md 的 7 个子 Skill），
  * 每个 skill 映射一个 SDLC 阶段（`stage` 字段）：SK-01 requirements-skill
- * （stage='req'）→ SK-02 architecture-skill（'arch'）→ SK-03 development-skill
- * （'dev'）→ SK-04 testing-skill（'test'）→ SK-05 documentation-skill（'doc'）；
+ * （stage='requirement'）→ SK-02 architecture-skill（'architecture'）→ SK-03 development-skill
+ * （'develop'）→ SK-04 testing-skill（'test'）→ SK-05 documentation-skill（'document'）；
  * SK-06 orchestration-skill / SK-07 monitoring-skill 是跨阶段层 skill（stage='*'，
  * 不绑定单一阶段，随行每个 stage 的编排与监控）。
  *
@@ -63,7 +63,7 @@ export interface Skill {
   artifactTypes: string[]
   /**
    * 映射的 SDLC 阶段 id（StageHandler 按 skill 路由的寻址键）：
-   * 'req' / 'arch' / 'dev' / 'test' / 'doc' 五阶段各一个 stage 专属 skill；
+   * 'requirement' / 'architecture' / 'develop' / 'test' / 'document' 五阶段各一个 stage 专属 skill；
    * '*' = 跨阶段层 skill（SK-06 编排 / SK-07 监控，随行每个 stage）。
    * 不映射阶段的 skill 可缺省（此时只能经 resolve(dimensions) 寻址）。
    */
@@ -103,7 +103,7 @@ export abstract class SkillRegistry extends Service {
 
   /**
    * 按 SDLC 阶段解析（StageHandler 路由入口）：返回「该 stage 对应的 skill」——
-   * 先按 stage 精确命中（如 'dev' → development-skill），再追加 stage='*' 的跨阶段
+   * 先按 stage 精确命中（如 'develop' → development-skill），再追加 stage='*' 的跨阶段
    * 层 skill（SK-06 编排 / SK-07 监控，随行每个 stage）。未知阶段只返回跨阶段层
    * skill（或空列表），不抛错，供调用方降级。
    */

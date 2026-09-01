@@ -3,11 +3,11 @@
  *
  * 内存 Map 注册表：加载即注册 `ctx.skills`，构造时预置 SK-01~SK-07 真实 skill 实体
  * （对应 WBS/CLAUDE.md 的 7 个子 Skill，每个映射一个 SDLC 阶段 stage）：
- *   - SK-01 requirements-skill   （stage='req'）  需求：用户故事→结构化需求/矛盾检测/验收标准
- *   - SK-02 architecture-skill   （stage='arch'） 架构：方案设计/ADR/数据模型/Trade-off
- *   - SK-03 development-skill    （stage='dev'）  开发：代码生成/PR预检/风格/安全/逻辑
+ *   - SK-01 requirements-skill   （stage='requirement'）  需求：用户故事→结构化需求/矛盾检测/验收标准
+ *   - SK-02 architecture-skill   （stage='architecture'） 架构：方案设计/ADR/数据模型/Trade-off
+ *   - SK-03 development-skill    （stage='develop'）  开发：代码生成/PR预检/风格/安全/逻辑
  *   - SK-04 testing-skill        （stage='test'） 测试：测试用例/测试数据/覆盖率门禁
- *   - SK-05 documentation-skill  （stage='doc'）  文档：ADR 自动填充/技术规格/用户指南
+ *   - SK-05 documentation-skill  （stage='document'）  文档：ADR 自动填充/技术规格/用户指南
  *   - SK-06 orchestration-skill  （stage='*'）    编排层：5 阶段编排/产物流转/子 Skill 调度/断点续跑
  *   - SK-07 monitoring-skill     （stage='*'）    监控层：指标采集/异常检测/优化建议
  *
@@ -38,7 +38,7 @@ const presetSkills: Skill[] = [
     dimensions: ['requirements', 'req'],
     agent: 'execution:mock',
     promptRef: 'prompt/req',
-    stage: 'req',
+    stage: 'requirement',
     lintRules: [],
     tools: ['file_editor'],
     artifactTypes: ['doc'],
@@ -49,7 +49,7 @@ const presetSkills: Skill[] = [
     dimensions: ['architecture', 'arch'],
     agent: 'execution:mock',
     promptRef: 'prompt/arch',
-    stage: 'arch',
+    stage: 'architecture',
     lintRules: [],
     tools: ['file_editor'],
     artifactTypes: ['doc'],
@@ -61,7 +61,7 @@ const presetSkills: Skill[] = [
     language: 'typescript',
     agent: 'execution:mock',
     promptRef: 'prompt/dev',
-    stage: 'dev',
+    stage: 'develop',
     lintRules: ['no-console', 'no-todo'],
     testFramework: 'vitest',
     tools: ['file_editor', 'terminal'],
@@ -87,7 +87,7 @@ const presetSkills: Skill[] = [
     dimensions: ['documentation', 'doc', 'docs'],
     agent: 'execution:mock',
     promptRef: 'prompt/doc',
-    stage: 'doc',
+    stage: 'document',
     lintRules: [],
     tools: ['file_editor'],
     artifactTypes: ['doc'],
@@ -160,7 +160,7 @@ export class DefaultSkillRegistry extends SkillRegistry {
   }
 
   /**
-   * 按 SDLC 阶段解析（StageHandler 路由入口）：先按 stage 精确命中（'dev' →
+   * 按 SDLC 阶段解析（StageHandler 路由入口）：先按 stage 精确命中（'develop' →
    * development-skill），再追加 stage='*' 的跨阶段层 skill（SK-06 编排 / SK-07
    * 监控，随行每个 stage）。stage 比较大小写不敏感；未知阶段只返回跨阶段层 skill
    * （不抛错，供调用方降级）。未映射 stage 的 skill 不参与本解析。

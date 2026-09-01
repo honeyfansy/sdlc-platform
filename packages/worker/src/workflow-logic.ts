@@ -454,13 +454,13 @@ export interface StageReworkLimits {
 export type ReworkLimitsByStage = Readonly<Record<string, StageReworkLimits>>;
 
 /**
- * E1：CR 阶段判定 —— stageId 含 'cr' 或节点类型 libraryRef='cr'（阶段库先行；契约 libraryRef
- * 联合冻结暂不含 'cr'，按字符串比较，语义对齐 orc-flow isCrStage）。
+ * E1：CR 阶段判定 —— stageId 含 'code-review' 或节点类型 libraryRef='code-review'
+ * （'code-review' 已正式纳入契约 StageNode.libraryRef 联合，语义对齐 orc-flow isCrStage）。
  * 用于 CR 打回单独计数（maxCrRejects，独立于回退开发次数 maxRollbacks）。
  */
 export function isCrStage(node: StageNode | undefined): boolean {
   if (node === undefined) return false;
-  return node.libraryRef === ('cr' as StageNode['libraryRef']) || node.stageId.includes('cr');
+  return node.libraryRef === 'code-review' || node.stageId.includes('code-review');
 }
 
 /**

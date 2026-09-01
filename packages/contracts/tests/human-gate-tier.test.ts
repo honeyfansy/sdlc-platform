@@ -55,12 +55,12 @@ test('shouldRequestHumanGate：boundary 档 enabled 即强制人工', () => {
 test('shouldRequestHumanGate：conditional 档仅高危出口（blocking 或 test-case-review）才拦', () => {
   // 普通节点非高危 → 不拦
   assert.equal(
-    shouldRequestHumanGate({ resultStatus: 'SUCCESS', humanGate: conditional, stageId: 'dev' }),
+    shouldRequestHumanGate({ resultStatus: 'SUCCESS', humanGate: conditional, stageId: 'develop' }),
     false,
   );
   // 显式 blocking → 拦
   assert.equal(
-    shouldRequestHumanGate({ resultStatus: 'SUCCESS', humanGate: { ...conditional, blocking: true }, stageId: 'dev' }),
+    shouldRequestHumanGate({ resultStatus: 'SUCCESS', humanGate: { ...conditional, blocking: true }, stageId: 'develop' }),
     true,
   );
   // test-case-review 阻断节点 → 拦

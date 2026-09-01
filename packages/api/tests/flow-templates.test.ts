@@ -8,28 +8,28 @@ import type { FastifyInstance } from 'fastify';
 import type { FlowTemplate, StageNode } from '@dlc/contracts';
 import { assemble, buildApp, MockToolExecutor, type ComposedRuntime } from '../src/index.js';
 
-/** 平台合法拓扑（8 节点：7 必做 + test-prep 可选；与 orc-config canonicalTemplate 一致） */
+/** 平台合法拓扑（8 节点：7 必做 + test-strategy 可选；与 orc-config canonicalTemplate 一致） */
 function validNodes(): StageNode[] {
   return [
     { stageId: 'prepare', libraryRef: 'prepare', dependsOn: [], optional: false, mode: 'manual' },
     {
-      stageId: 'req',
-      libraryRef: 'req',
+      stageId: 'requirement',
+      libraryRef: 'requirement',
       dependsOn: [{ nodeId: 'prepare', waitFor: 'all' }],
       optional: false,
       mode: 'manual',
     },
     {
-      stageId: 'arch',
-      libraryRef: 'arch',
-      dependsOn: [{ nodeId: 'req', waitFor: 'all' }],
+      stageId: 'architecture',
+      libraryRef: 'architecture',
+      dependsOn: [{ nodeId: 'requirement', waitFor: 'all' }],
       optional: false,
       mode: 'manual',
     },
     {
-      stageId: 'test-prep',
-      libraryRef: 'test-prep',
-      dependsOn: [{ nodeId: 'req', waitFor: 'all' }],
+      stageId: 'test-strategy',
+      libraryRef: 'test-strategy',
+      dependsOn: [{ nodeId: 'requirement', waitFor: 'all' }],
       optional: true,
       mode: 'ai',
     },
@@ -37,17 +37,17 @@ function validNodes(): StageNode[] {
       stageId: 'test-case',
       libraryRef: 'test-case',
       dependsOn: [
-        { nodeId: 'req', waitFor: 'all' },
-        { nodeId: 'arch', waitFor: 'all' },
-        { nodeId: 'test-prep', waitFor: 'all', optional: true },
+        { nodeId: 'requirement', waitFor: 'all' },
+        { nodeId: 'architecture', waitFor: 'all' },
+        { nodeId: 'test-strategy', waitFor: 'all', optional: true },
       ],
       optional: false,
       mode: 'ai',
     },
     {
-      stageId: 'dev',
-      libraryRef: 'dev',
-      dependsOn: [{ nodeId: 'arch', waitFor: 'all' }],
+      stageId: 'develop',
+      libraryRef: 'develop',
+      dependsOn: [{ nodeId: 'architecture', waitFor: 'all' }],
       optional: false,
       mode: 'ai',
     },
@@ -55,15 +55,15 @@ function validNodes(): StageNode[] {
       stageId: 'test',
       libraryRef: 'test',
       dependsOn: [
-        { nodeId: 'dev', waitFor: 'all' },
+        { nodeId: 'develop', waitFor: 'all' },
         { nodeId: 'test-case', waitFor: 'all' },
       ],
       optional: false,
       mode: 'ai',
     },
     {
-      stageId: 'doc',
-      libraryRef: 'doc',
+      stageId: 'document',
+      libraryRef: 'document',
       dependsOn: [{ nodeId: 'test', waitFor: 'all' }],
       optional: false,
       mode: 'ai',
@@ -246,8 +246,8 @@ describe('flow 流程模板 CRUD + 发布流转', () => {
         version: 'v1.0.0',
         name: '有环模板',
         nodes: [
-          { stageId: 'a', libraryRef: 'req', dependsOn: [{ nodeId: 'b', waitFor: 'all' }] },
-          { stageId: 'b', libraryRef: 'arch', dependsOn: [{ nodeId: 'a', waitFor: 'all' }] },
+          { stageId: 'a', libraryRef: 'requirement', dependsOn: [{ nodeId: 'b', waitFor: 'all' }] },
+          { stageId: 'b', libraryRef: 'architecture', dependsOn: [{ nodeId: 'a', waitFor: 'all' }] },
         ],
       },
     });

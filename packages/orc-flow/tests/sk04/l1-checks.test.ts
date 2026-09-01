@@ -1,5 +1,5 @@
 /**
- * L1 检查规则单测（SK-04 §7.3 职责 4）：R1 schema 校验 / R2 前置档 dev 前登记 / R3 前置档覆盖率 /
+ * L1 检查规则单测（SK-04 §7.3 职责 4）：R1 schema 校验 / R2 前置档 develop 前登记 / R3 前置档覆盖率 /
  * R4 T1 禁止单元档 / R5 单元断言符号存在性。
  */
 import { describe, expect, it } from 'vitest';
@@ -16,7 +16,7 @@ import { classifyTier } from '../../src/sk04/tier-classifier.js';
 import type { CommitmentEntry } from '../../src/sk04/types.js';
 import { FIXED_NOW, scenario } from './helpers.js';
 
-const DEV_DONE = '2026-08-28T12:00:00.000Z'; // dev 完成时点
+const DEV_DONE = '2026-08-28T12:00:00.000Z'; // develop 完成时点
 
 function entry(overrides: Partial<CommitmentEntry> = {}): CommitmentEntry {
   return {
@@ -26,7 +26,7 @@ function entry(overrides: Partial<CommitmentEntry> = {}): CommitmentEntry {
     contract_ref: 'REQ-001',
     mapped_req_ids: ['REQ-001'],
     status: 'ready',
-    generated_at: '2026-08-28T00:00:00.000Z', // dev 完成前登记
+    generated_at: '2026-08-28T00:00:00.000Z', // develop 完成前登记
     reviewed_at: FIXED_NOW,
     ...overrides,
   };
@@ -61,14 +61,14 @@ describe('R1：承诺登记表 schema 校验', () => {
   });
 });
 
-describe('R2：前置档在 dev 完成前已登记', () => {
-  it('前置档 ready 且登记早于 dev 完成 → pass', () => {
+describe('R2：前置档在 develop 完成前已登记', () => {
+  it('前置档 ready 且登记早于 develop 完成 → pass', () => {
     const result = checkR2(mixedRegistry(), DEV_DONE);
     expect(result.pass).toBe(true);
   });
 
-  it('前置档登记晚于 dev 完成 → fail（时间戳对比，§3.1）', () => {
-    const late = entry({ generated_at: '2026-08-28T13:00:00.000Z' }); // dev 完成后才登记
+  it('前置档登记晚于 develop 完成 → fail（时间戳对比，§3.1）', () => {
+    const late = entry({ generated_at: '2026-08-28T13:00:00.000Z' }); // develop 完成后才登记
     const result = checkR2([late], DEV_DONE);
     expect(result.pass).toBe(false);
     expect(result.violations.some((v) => v.includes('登记晚于 dev 完成'))).toBe(true);
@@ -130,8 +130,8 @@ describe('R4：T1 阶段禁止产出单元档用例（§4.4 规则 2）', () => 
   });
 });
 
-describe('R5：T2 单元用例断言符号存在于 dev 产物（§4.4 规则 1）', () => {
-  it('单元用例全部符号命中 dev 符号表 → pass', () => {
+describe('R5：T2 单元用例断言符号存在于 develop 产物（§4.4 规则 1）', () => {
+  it('单元用例全部符号命中 develop 符号表 → pass', () => {
     const result = checkR5(
       [{ caseId: 'sk04:v2:S-UNIT', tier: 'unit', symbolRefs: ['computeTotal', 'applyDiscount'] }],
       ['computeTotal', 'applyDiscount', 'validateOrder'],

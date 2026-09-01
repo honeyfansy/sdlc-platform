@@ -26,16 +26,16 @@ describe('resolveStageConfig（I-19）', () => {
       projectId: 'pkg-001',
       templateRef: { id: 'team/x', version: 'v1.0.0' },
       projectOverrides: {
-        nodes: [projNode(canonicalTemplate('team/x', 'v1.0.0', 'active'), 'req', { config: cfg({ promptRef: 'prompt/proj-req' }) })],
+        nodes: [projNode(canonicalTemplate('team/x', 'v1.0.0', 'active'), 'requirement', { config: cfg({ promptRef: 'prompt/proj-req' }) })],
       },
     });
 
-    const reqConfig = await service.resolveStageConfig({ snapshot, stageId: 'req' });
+    const reqConfig = await service.resolveStageConfig({ snapshot, stageId: 'requirement' });
     expect(reqConfig.templateRef).toEqual({ id: 'team/x', version: 'v1.0.0' });
     expect(reqConfig.promptRef).toBe('prompt/proj-req');
     expect(reqConfig.gates).toHaveLength(0); // 产物 schema/L2 未定义（I1 收敛为默认 metaHeader 检查 + 人工 Gate）
 
-    const devConfig = await service.resolveStageConfig({ snapshot, stageId: 'dev' });
+    const devConfig = await service.resolveStageConfig({ snapshot, stageId: 'develop' });
     expect(devConfig.gates[0]!.l3).toEqual({ evaluatorRef: 'evaluator/dev-l3', mode: 'shadow' });
   });
 
@@ -79,7 +79,7 @@ describe('全链路：publish → mergeAndLock → resolveStageConfig', () => {
     expect(snapshot.templateRef).toEqual({ id: 'team/qa/web-dlc', version: 'v1.0.0' });
 
     // 3. 下发：resolveStageConfig
-    const docConfig = await service.resolveStageConfig({ snapshot, stageId: 'doc' });
+    const docConfig = await service.resolveStageConfig({ snapshot, stageId: 'document' });
     expect(docConfig.templateRef.version).toBe('v1.0.0');
     expect(docConfig.humanGate).toEqual({ enabled: false, nodes: ['doc-archive'] });
   });

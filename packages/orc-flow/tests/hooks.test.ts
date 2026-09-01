@@ -19,8 +19,8 @@ const TPL: FlowTemplate = {
   nodes: [
     { stageId: 'prepare', libraryRef: 'prepare', dependsOn: [], optional: false, mode: 'ai' },
     {
-      stageId: 'dev',
-      libraryRef: 'dev',
+      stageId: 'develop',
+      libraryRef: 'develop',
       dependsOn: [{ nodeId: 'prepare', waitFor: 'all' }],
       optional: false,
       mode: 'ai',
@@ -33,30 +33,30 @@ describe('M-HOOK-01 runStage 接 prevHooks/postHooks', () => {
   it('pre hook 不 ok → GATE_BLOCKED（HOOK_PRE_BLOCKED），工具未执行', async () => {
     const h = createHarness({ resolveTemplate: async () => TPL });
     h.config.templates.set('dlc/hooks@v1.0.0', TPL);
-    h.hooks.results.set('pre:dev', { ok: false, violations: ['pre:upstream-artifacts: 上游产物缺失'] });
+    h.hooks.results.set('pre:develop', { ok: false, violations: ['pre:upstream-artifacts: 上游产物缺失'] });
 
     await h.engine.start({ projectId: PROJECT });
 
     const pipeline = h.engine.getPipeline(PROJECT);
     expect(pipeline.stages['prepare']?.status).toBe('done'); // prepare 无 hooks，正常完成
-    expect(pipeline.stages['dev']?.status).toBe('blocked');
-    expect(pipeline.stages['dev']?.failure?.code).toBe('HOOK_PRE_BLOCKED');
-    // pre hook 阻断在 executeStage 之前 → 工具未执行 dev
-    expect(h.tool.calls.some((c) => c.ctx.stageId === 'dev')).toBe(false);
+    expect(pipeline.stages['develop']?.status).toBe('blocked');
+    expect(pipeline.stages['develop']?.failure?.code).toBe('HOOK_PRE_BLOCKED');
+    // pre hook 阻断在 executeStage 之前 → 工具未执行 develop
+    expect(h.tool.calls.some((c) => c.ctx.stageId === 'develop')).toBe(false);
   });
 
   it('post hook 不 ok → GATE_BLOCKED（HOOK_POST_BLOCKED），工具已执行', async () => {
     const h = createHarness({ resolveTemplate: async () => TPL });
     h.config.templates.set('dlc/hooks@v1.0.0', TPL);
-    h.hooks.results.set('post:dev', { ok: false, violations: ['lint:no-console: 命中 console.log'] });
+    h.hooks.results.set('post:develop', { ok: false, violations: ['lint:no-console: 命中 console.log'] });
 
     await h.engine.start({ projectId: PROJECT });
 
     const pipeline = h.engine.getPipeline(PROJECT);
-    expect(pipeline.stages['dev']?.status).toBe('blocked');
-    expect(pipeline.stages['dev']?.failure?.code).toBe('HOOK_POST_BLOCKED');
-    // post hook 在 executeStage 之后 → 工具已执行 dev
-    expect(h.tool.calls.some((c) => c.ctx.stageId === 'dev')).toBe(true);
+    expect(pipeline.stages['develop']?.status).toBe('blocked');
+    expect(pipeline.stages['develop']?.failure?.code).toBe('HOOK_POST_BLOCKED');
+    // post hook 在 executeStage 之后 → 工具已执行 develop
+    expect(h.tool.calls.some((c) => c.ctx.stageId === 'develop')).toBe(true);
   });
 
   it('hook 全放行 → 正常 done', async () => {
@@ -67,13 +67,13 @@ describe('M-HOOK-01 runStage 接 prevHooks/postHooks', () => {
 
     const pipeline = h.engine.getPipeline(PROJECT);
     expect(pipeline.stages['prepare']?.status).toBe('done');
-    expect(pipeline.stages['dev']?.status).toBe('done');
+    expect(pipeline.stages['develop']?.status).toBe('done');
   });
 
   it('config 无 prevHooks/postHooks → 不调 runHooks，正常 done（向后兼容）', async () => {
     const bareTpl: FlowTemplate = {
       ...TPL,
-      nodes: TPL.nodes.map((n) => (n.stageId === 'dev' ? { ...n, config: undefined } : n)),
+      nodes: TPL.nodes.map((n) => (n.stageId === 'develop' ? { ...n, config: undefined } : n)),
     };
     const h = createHarness({ resolveTemplate: async () => bareTpl });
     h.config.templates.set('dlc/hooks@v1.0.0', bareTpl);
@@ -81,21 +81,21 @@ describe('M-HOOK-01 runStage 接 prevHooks/postHooks', () => {
     await h.engine.start({ projectId: PROJECT });
 
     const pipeline = h.engine.getPipeline(PROJECT);
-    expect(pipeline.stages['dev']?.status).toBe('done');
-    expect(h.hooks.calls.some((c) => c.stageId === 'dev')).toBe(false);
+    expect(pipeline.stages['develop']?.status).toBe('done');
+    expect(h.hooks.calls.some((c) => c.stageId === 'develop')).toBe(false);
   });
 
   it('工具返回 NEEDS_REVIEW → 跳过 post hooks（不对待审产物做门禁）', async () => {
     const h = createHarness({ resolveTemplate: async () => TPL });
     h.config.templates.set('dlc/hooks@v1.0.0', TPL);
-    // dev 返回 NEEDS_REVIEW；即使 post hook 会阻断，也因非 SUCCESS 跳过 post hooks
-    h.tool.results.set('dev', { ...successResultForTest('dev'), status: 'NEEDS_REVIEW' });
-    h.hooks.results.set('post:dev', { ok: false, violations: ['lint:no-console: 命中'] });
+    // develop 返回 NEEDS_REVIEW；即使 post hook 会阻断，也因非 SUCCESS 跳过 post hooks
+    h.tool.results.set('develop', { ...successResultForTest('develop'), status: 'NEEDS_REVIEW' });
+    h.hooks.results.set('post:develop', { ok: false, violations: ['lint:no-console: 命中'] });
 
     await h.engine.start({ projectId: PROJECT });
 
     const pipeline = h.engine.getPipeline(PROJECT);
-    expect(pipeline.stages['dev']?.status).toBe('needs-review'); // 人工把关挂起，而非被 post hook 阻断
+    expect(pipeline.stages['develop']?.status).toBe('needs-review'); // 人工把关挂起，而非被 post hook 阻断
   });
 });
 
@@ -114,8 +114,8 @@ describe('B2 transitionStage 前置校验（prev hooks 查上游文档）', () =
     nodes: [
       { stageId: 'prepare', libraryRef: 'prepare', dependsOn: [], optional: false, mode: 'manual' },
       {
-        stageId: 'req',
-        libraryRef: 'req',
+        stageId: 'requirement',
+        libraryRef: 'requirement',
         dependsOn: [{ nodeId: 'prepare', waitFor: 'all' }],
         optional: false,
         mode: 'manual',
@@ -128,7 +128,7 @@ describe('B2 transitionStage 前置校验（prev hooks 查上游文档）', () =
     const h = createHarness({ resolveTemplate: async () => TPL, gateManualStages: true });
     h.config.templates.set('dlc/hooks-b2@v1.0.0', TPL);
     // 上游 prepare 无文档 → prev hook 自检不通过
-    h.hooks.results.set('pre:req', { ok: false, violations: ['pre:upstream-docs: 上游文档缺失'] });
+    h.hooks.results.set('pre:requirement', { ok: false, violations: ['pre:upstream-docs: 上游文档缺失'] });
 
     await h.engine.start({ projectId: PROJECT });
     await h.engine.transitionStage({
@@ -139,15 +139,15 @@ describe('B2 transitionStage 前置校验（prev hooks 查上游文档）', () =
     await h.engine.transitionStage({
       requestId: 'c'.repeat(32),
       projectId: PROJECT,
-      stageId: 'req',
+      stageId: 'requirement',
     });
 
     const p = h.engine.getPipeline(PROJECT);
     expect(p.stages['prepare']?.status).toBe('done');
-    expect(p.stages['req']?.status).toBe('blocked'); // 前置校验不过 → 不流转
-    expect(p.stages['req']?.failure?.code).toBe('HOOK_PRE_BLOCKED');
+    expect(p.stages['requirement']?.status).toBe('blocked'); // 前置校验不过 → 不流转
+    expect(p.stages['requirement']?.failure?.code).toBe('HOOK_PRE_BLOCKED');
     // 校验历史：前置校验 block 留痕（decidedBy=hook）
-    const block = await h.validationHistory.listByStage(PROJECT, 'req');
+    const block = await h.validationHistory.listByStage(PROJECT, 'requirement');
     expect(block[0]?.outcome).toBe('block');
     expect(block[0]?.decidedBy).toBe('hook');
     expect(block[0]?.violations).toEqual(['pre:upstream-docs: 上游文档缺失']);
@@ -170,23 +170,23 @@ describe('B2 transitionStage 前置校验（prev hooks 查上游文档）', () =
     await h.engine.transitionStage({
       requestId: 'e'.repeat(32),
       projectId: PROJECT,
-      stageId: 'req',
+      stageId: 'requirement',
     });
 
     const p = h.engine.getPipeline(PROJECT);
-    expect(p.stages['req']?.status).toBe('done');
+    expect(p.stages['requirement']?.status).toBe('done');
     // prev hook 的入参 artifacts = 上游文档正文（查上游文档语义）
-    const preCall = h.hooks.calls.find((c) => c.phase === 'pre' && c.stageId === 'req');
+    const preCall = h.hooks.calls.find((c) => c.phase === 'pre' && c.stageId === 'requirement');
     expect(preCall?.input.artifacts).toEqual(['上游 charter 文档正文']);
     // 前置 + 后置校验均放行 → 单条 pass 留痕
-    const pass = await h.validationHistory.listByStage(PROJECT, 'req');
+    const pass = await h.validationHistory.listByStage(PROJECT, 'requirement');
     expect(pass[0]?.outcome).toBe('pass');
   });
 
   it('prev hook 放行 + post hook 不 ok → blocked（HOOK_POST_BLOCKED），后置校验每次流转执行', async () => {
     const h = createHarness({ resolveTemplate: async () => TPL, gateManualStages: true });
     h.config.templates.set('dlc/hooks-b2@v1.0.0', TPL);
-    h.hooks.results.set('post:req', { ok: false, violations: ['post:req-doc: 缺少验收标准'] });
+    h.hooks.results.set('post:requirement', { ok: false, violations: ['post:req-doc: 缺少验收标准'] });
 
     await h.engine.start({ projectId: PROJECT });
     await h.engine.transitionStage({
@@ -197,19 +197,19 @@ describe('B2 transitionStage 前置校验（prev hooks 查上游文档）', () =
     await h.engine.transitionStage({
       requestId: 'g'.repeat(32),
       projectId: PROJECT,
-      stageId: 'req',
+      stageId: 'requirement',
     });
 
     const p = h.engine.getPipeline(PROJECT);
-    expect(p.stages['req']?.status).toBe('blocked'); // 前置校验过了，后置校验不过
-    expect(p.stages['req']?.failure?.code).toBe('HOOK_POST_BLOCKED');
+    expect(p.stages['requirement']?.status).toBe('blocked'); // 前置校验过了，后置校验不过
+    expect(p.stages['requirement']?.failure?.code).toBe('HOOK_POST_BLOCKED');
   });
 
   it('config 无 prevHooks → 不调 pre runHooks（向后兼容，仅 post 自检）', async () => {
     const bareTpl: FlowTemplate = {
       ...TPL,
       nodes: TPL.nodes.map((n) =>
-        n.stageId === 'req' ? { ...n, config: { postHooks: ['post:req-doc'] } } : n,
+        n.stageId === 'requirement' ? { ...n, config: { postHooks: ['post:req-doc'] } } : n,
       ),
     };
     const h = createHarness({ resolveTemplate: async () => bareTpl, gateManualStages: true });
@@ -224,13 +224,13 @@ describe('B2 transitionStage 前置校验（prev hooks 查上游文档）', () =
     await h.engine.transitionStage({
       requestId: 'i'.repeat(32),
       projectId: PROJECT,
-      stageId: 'req',
+      stageId: 'requirement',
     });
 
     const p = h.engine.getPipeline(PROJECT);
-    expect(p.stages['req']?.status).toBe('done');
-    expect(h.hooks.calls.some((c) => c.phase === 'pre' && c.stageId === 'req')).toBe(false);
-    expect(h.hooks.calls.some((c) => c.phase === 'post' && c.stageId === 'req')).toBe(true);
+    expect(p.stages['requirement']?.status).toBe('done');
+    expect(h.hooks.calls.some((c) => c.phase === 'pre' && c.stageId === 'requirement')).toBe(false);
+    expect(h.hooks.calls.some((c) => c.phase === 'post' && c.stageId === 'requirement')).toBe(true);
   });
 });
 

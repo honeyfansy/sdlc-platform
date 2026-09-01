@@ -31,7 +31,7 @@ const typedSample: StageResult = {
         stage: 'test-case',
         generated_at: '2026-08-29T10:00:00Z',
         contractVersion: 'v1',
-        based_on: { req: 'REQ-001' },
+        based_on: { requirement: 'REQ-001' },
       },
     },
   ],
@@ -50,16 +50,16 @@ const typedSample: StageResult = {
 const artifact: ArtifactRef = {
   artifactId: 'art-0003',
   type: 'arch-doc',
-  stage: 'arch',
+  stage: 'architecture',
   version: 'v2',
   uri: 'file:///artifacts/art-0003.md',
   checksum: '9f86d081884c7d659a2feaa0c55ad015a3bf4f1b2b0b822cd15d6c15b0f00a08',
   metaHeader: {
     type: 'arch-doc',
-    stage: 'arch',
+    stage: 'architecture',
     generated_at: '2026-08-29T10:00:00Z',
     contractVersion: 'v1',
-    based_on: { arch: 'ADR-002' },
+    based_on: { architecture: 'ADR-002' },
   },
 };
 

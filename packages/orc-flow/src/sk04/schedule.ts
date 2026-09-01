@@ -3,9 +3,9 @@
  *
  * 调度模型（§7.1）：一阶段两动作、两个时点、两份产物批次。
  *  - T1 前置调度（test-case 阶段挂载）：readiness 门 = 需求+架构+策略已裁决（复用 FlowTemplateInterpreter 的
- *    readiness 门 `isStageReady`，对应默认模板 test-case 节点依赖 req×arch×test-prep）；
+ *    readiness 门 `isStageReady`，对应默认模板 test-case 节点依赖 requirement×architecture×test-strategy）；
  *    生成 E2E + API + 集成草案；附带承诺登记表（单元档 promise=post 登记，status=pending-post）+ 前置档覆盖率。
- *  - T2 后置调度（dev 完成后，DAG dependsOn 边 dev→T2）：readiness 门 = dev 产物齐备（dev done）；
+ *  - T2 后置调度（develop 完成后，DAG dependsOn 边 develop→T2）：readiness 门 = develop 产物齐备（develop done）；
  *    生成单元 + 集成细节后补；附带映射补全检查 + 总覆盖率；合并为用例集 v2。
  *
  * 架构红线（AT-1 / 接缝）：本模块只依赖 @dlc/contracts（数据）+ @dlc/contracts-internal（ToolExecutor 接口，
@@ -85,42 +85,42 @@ export function findCaseManifest(result: StageResult): { batch: BatchId; cases: 
 // SK-04 子 DAG（readiness 门复用 FlowTemplateInterpreter.isStageReady）
 // ===========================================================================
 
-/** T1 前置调度的 readiness 节点：test-case 依赖 req×arch（all）+ 策略 test-prep（any/optional，跳过不影响）。 */
+/** T1 前置调度的 readiness 节点：test-case 依赖 requirement×architecture（all）+ 策略 test-strategy（any/optional，跳过不影响）。 */
 export const SK04_T1_NODES: StageNode[] = [
   {
     stageId: 'test-case',
     libraryRef: 'test-case',
     dependsOn: [
-      { nodeId: 'req', waitFor: 'all' },
-      { nodeId: 'arch', waitFor: 'all' },
-      { nodeId: 'test-prep', waitFor: 'any', optional: true },
+      { nodeId: 'requirement', waitFor: 'all' },
+      { nodeId: 'architecture', waitFor: 'all' },
+      { nodeId: 'test-strategy', waitFor: 'any', optional: true },
     ],
     optional: false,
     mode: 'ai',
   },
 ];
 
-/** T2 后置调度的 readiness 节点：dev done 即就绪（dependsOn 边 dev→T2，§7.1 已定案）。 */
+/** T2 后置调度的 readiness 节点：develop done 即就绪（dependsOn 边 develop→T2，§7.1 已定案）。 */
 export const SK04_T2_NODES: StageNode[] = [
   {
     stageId: 'sk04-t2',
     libraryRef: 'test-case',
-    dependsOn: [{ nodeId: 'dev', waitFor: 'all' }],
+    dependsOn: [{ nodeId: 'develop', waitFor: 'all' }],
     optional: false,
     mode: 'ai',
   },
 ];
 
-/** T1 readiness 门输入（req/arch 必填；策略缺省视为已跳过——策略跳过不影响，§3.1）。 */
+/** T1 readiness 门输入（requirement/architecture 必填；策略缺省视为已跳过——策略跳过不影响，§3.1）。 */
 export interface T1ReadinessStates {
-  req: StageState;
-  arch: StageState;
+  requirement: StageState;
+  architecture: StageState;
   strategy?: StageState;
 }
 
 /**
  * T1 readiness 门（纯函数）：复用 FlowTemplateInterpreter.isStageReady。
- * 满足 = req done ∧ arch done ∧（策略 done ∨ 策略显式 skipped[optional 边]）。
+ * 满足 = requirement done ∧ architecture done ∧（策略 done ∨ 策略显式 skipped[optional 边]）。
  */
 export function evaluateT1Readiness(states: T1ReadinessStates, now = '2026-01-01T00:00:00.000Z'): ReadinessVerdict {
   const strategy: StageState = states.strategy ?? {
@@ -131,16 +131,16 @@ export function evaluateT1Readiness(states: T1ReadinessStates, now = '2026-01-01
   };
   return isStageReady({
     stageId: 'test-case',
-    states: { req: states.req, arch: states.arch, 'test-prep': strategy },
+    states: { requirement: states.requirement, architecture: states.architecture, 'test-strategy': strategy },
     nodes: new Map(SK04_T1_NODES.map((n) => [n.stageId, n])),
   });
 }
 
-/** T2 readiness 门（纯函数）：dev done 即就绪。 */
+/** T2 readiness 门（纯函数）：develop done 即就绪。 */
 export function evaluateT2Readiness(dev: StageState): ReadinessVerdict {
   return isStageReady({
     stageId: 'sk04-t2',
-    states: { dev },
+    states: { develop: dev },
     nodes: new Map(SK04_T2_NODES.map((n) => [n.stageId, n])),
   });
 }
@@ -233,14 +233,14 @@ export interface T1Result {
   manifest?: BatchManifest;
 }
 
-/** T2 后置调度输入（dev 产物齐备后触发）。 */
+/** T2 后置调度输入（develop 产物齐备后触发）。 */
 export interface T2Input {
   projectId: string;
   basedOn: Record<string, string>;
   devState: StageState;
-  /** dev 产物引用（源码/接口签名/行为，作为工具阶段输入）。 */
+  /** develop 产物引用（源码/接口签名/行为，作为工具阶段输入）。 */
   devArtifacts: ArtifactRef[];
-  /** dev 产物暴露的真实符号（R5 检查对象，§4.4 规则 1）。 */
+  /** develop 产物暴露的真实符号（R5 检查对象，§4.4 规则 1）。 */
   devSymbols: string[];
   frozenACs: string[];
   /** 全量场景（与 T1 同批，保证登记表合并确定）。 */
@@ -292,7 +292,7 @@ export class Sk04Scheduler {
    */
   async runT1(input: T1Input): Promise<T1Result> {
     const gate = evaluateT1Readiness(
-      { req: input.reqState, arch: input.archState, strategy: input.strategyState },
+      { requirement: input.reqState, architecture: input.archState, strategy: input.strategyState },
       this.now(),
     );
     if (!gate.ready) return { ok: false, reasons: gate.reasons };
@@ -342,9 +342,9 @@ export class Sk04Scheduler {
   }
 
   /**
-   * T2 后置调度（§7.1）：dev done 后生成单元 + 集成细节，合并为用例集 v2，更新承诺登记表
+   * T2 后置调度（§7.1）：develop done 后生成单元 + 集成细节，合并为用例集 v2，更新承诺登记表
    * （unit pending-post → draft；集成细节 generated_at 刷新），计算总覆盖率。
-   * 校验：R5（单元用例断言符号 ∈ dev 产物）+ 生成计划完整性 + 批次一致。
+   * 校验：R5（单元用例断言符号 ∈ develop 产物）+ 生成计划完整性 + 批次一致。
    */
   async runT2(input: T2Input): Promise<T2Result> {
     const gate = evaluateT2Readiness(input.devState);
@@ -371,7 +371,7 @@ export class Sk04Scheduler {
       return { ok: false, reasons: [`T2 期望 batch=v2，工具返回 ${manifest.batch}`] };
     }
 
-    // 对账 + R5（§4.4 规则 1：单元用例断言必须引用 dev 产物真实符号）。
+    // 对账 + R5（§4.4 规则 1：单元用例断言必须引用 develop 产物真实符号）。
     const integrity = checkGenerationPlan(plan, manifest.cases, 'v2');
     if (!integrity.pass) return { ok: false, reasons: integrity.violations };
     const r5 = checkR5(manifest.cases, input.devSymbols);

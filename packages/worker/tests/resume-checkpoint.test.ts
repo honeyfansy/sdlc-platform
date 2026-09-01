@@ -37,7 +37,7 @@ let runPromise: Promise<void>;
 let client: Client;
 const mocks = makeMockDeps();
 
-/** 三阶段链：req（机器，自动 done）→ arch（humanGate 挂起）→ dev（依赖 arch）。 */
+/** 三阶段链：requirement（机器，自动 done）→ architecture（humanGate 挂起）→ develop（依赖 architecture）。 */
 function resumeTemplate(): FlowTemplate {
   return {
     id: 'test/resume-checkpoint',
@@ -46,19 +46,19 @@ function resumeTemplate(): FlowTemplate {
     scope: 'project',
     status: 'active',
     nodes: [
-      { stageId: 'req', libraryRef: 'req', dependsOn: [], optional: false, mode: 'ai' },
+      { stageId: 'requirement', libraryRef: 'requirement', dependsOn: [], optional: false, mode: 'ai' },
       {
-        stageId: 'arch',
-        libraryRef: 'arch',
-        dependsOn: [{ nodeId: 'req', waitFor: 'all' }],
+        stageId: 'architecture',
+        libraryRef: 'architecture',
+        dependsOn: [{ nodeId: 'requirement', waitFor: 'all' }],
         optional: false,
         mode: 'ai',
         config: { humanGate: { enabled: true } },
       },
       {
-        stageId: 'dev',
-        libraryRef: 'dev',
-        dependsOn: [{ nodeId: 'arch', waitFor: 'all' }],
+        stageId: 'develop',
+        libraryRef: 'develop',
+        dependsOn: [{ nodeId: 'architecture', waitFor: 'all' }],
         optional: false,
         mode: 'ai',
       },
@@ -111,32 +111,32 @@ describe('getResumeCheckpoint（G-18 断点续跑显式观测点）', () => {
         { taskQueue: TASK_QUEUE },
       );
 
-      // req 自动 done；arch 挂 needs-review；dev 因依赖未就绪保持 pending
-      const mid = await waitForPipeline(handle, (p) => p.stages.arch?.status === 'needs-review');
-      expect(mid.stages.req?.status).toBe('done');
-      expect(mid.stages.dev?.status).toBe('pending');
+      // requirement 自动 done；architecture 挂 needs-review；develop 因依赖未就绪保持 pending
+      const mid = await waitForPipeline(handle, (p) => p.stages.architecture?.status === 'needs-review');
+      expect(mid.stages.requirement?.status).toBe('done');
+      expect(mid.stages.develop?.status).toBe('pending');
 
       const cp = await handle.query(getResumeCheckpointQuery);
       expect(cp.workflowId).toBe(workflowId);
       expect(cp.projectId).toBe(projectId);
-      expect(cp.completedStages).toEqual(['req']);
-      expect(cp.needsReviewStages).toEqual(['arch']);
+      expect(cp.completedStages).toEqual(['requirement']);
+      expect(cp.needsReviewStages).toEqual(['architecture']);
       expect(cp.inFlightStage).toBeUndefined();
       expect(cp.terminal).toBe(false);
 
-      // 续跑：approve arch → dev 自动完成 → 全终态（断点消失）
+      // 续跑：approve architecture → develop 自动完成 → 全终态（断点消失）
       await handle.signal(submitDecisionSignal, {
         requestId: 'r-cp-1',
         projectId,
-        stageId: 'arch',
+        stageId: 'architecture',
         decision: { decision: 'approve', reviewer: 'reviewer', timestamp: new Date().toISOString() },
       });
       const final = await handle.result();
-      expect(final.stages.dev?.status).toBe('done');
+      expect(final.stages.develop?.status).toBe('done');
 
       const done = await handle.query(getResumeCheckpointQuery);
       expect(done.terminal).toBe(true);
-      expect(done.completedStages).toEqual(['req', 'arch', 'dev']);
+      expect(done.completedStages).toEqual(['requirement', 'architecture', 'develop']);
       expect(done.needsReviewStages).toEqual([]);
       expect(done.inFlightStage).toBeUndefined();
     },

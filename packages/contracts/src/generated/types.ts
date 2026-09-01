@@ -127,7 +127,16 @@ export interface FlowTemplate {
 export interface StageNode {
   stageId: string;
   libraryRef:
-    'prepare' | 'req' | 'arch' | 'test-prep' | 'test-case' | 'dev' | 'test' | 'doc' | 'cicd';
+    | 'prepare'
+    | 'requirement'
+    | 'architecture'
+    | 'test-strategy'
+    | 'test-case'
+    | 'develop'
+    | 'code-review'
+    | 'test'
+    | 'document'
+    | 'cicd';
   dependsOn: DependsOn[];
   optional?: boolean;
   mode?: 'ai' | 'manual' | 'skip';
@@ -291,7 +300,17 @@ export interface StageConfig {
  */
 export interface StageContext {
   projectId: string;
-  stageId: 'prepare' | 'req' | 'arch' | 'test-prep' | 'test-case' | 'dev' | 'test' | 'doc' | 'cicd';
+  stageId:
+    | 'prepare'
+    | 'requirement'
+    | 'architecture'
+    | 'test-strategy'
+    | 'test-case'
+    | 'develop'
+    | 'code-review'
+    | 'test'
+    | 'document'
+    | 'cicd';
   stageInputs: ArtifactRef[];
   goalRef?: string;
   /**

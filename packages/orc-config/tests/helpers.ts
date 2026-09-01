@@ -53,13 +53,13 @@ export function canonicalTemplate(
     status,
     nodes: [
       node('prepare', 'prepare'),
-      node('req', 'req', [dep('prepare')]),
-      node('arch', 'arch', [dep('req')]),
-      node('test-prep', 'test-prep', [dep('req', { waitFor: 'any' })], { optional: true, mode: 'ai' }),
-      node('test-case', 'test-case', [dep('req'), dep('arch'), dep('test-prep', { waitFor: 'any', optional: true })], { mode: 'ai' }),
-      node('dev', 'dev', [dep('arch')], { mode: 'ai' }),
-      node('test', 'test', [dep('dev'), dep('test-case')], { mode: 'ai' }),
-      node('doc', 'doc', [dep('test')], { mode: 'ai' }),
+      node('requirement', 'requirement', [dep('prepare')]),
+      node('architecture', 'architecture', [dep('requirement')]),
+      node('test-strategy', 'test-strategy', [dep('requirement', { waitFor: 'any' })], { optional: true, mode: 'ai' }),
+      node('test-case', 'test-case', [dep('requirement'), dep('architecture'), dep('test-strategy', { waitFor: 'any', optional: true })], { mode: 'ai' }),
+      node('develop', 'develop', [dep('architecture')], { mode: 'ai' }),
+      node('test', 'test', [dep('develop'), dep('test-case')], { mode: 'ai' }),
+      node('document', 'document', [dep('test')], { mode: 'ai' }),
     ],
   });
 }

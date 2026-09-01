@@ -397,7 +397,7 @@ export interface TeamGroupRule {
   aiIntegrated?: boolean;
   /** projectId 前缀（TraceEvent 无 projectId，P7 已知 TODO；集成阶段补字段后生效） */
   projectIdPrefix?: string;
-  /** stageId 前缀（如 teamA-req / teamA-dev 归属 teamA） */
+  /** stageId 前缀（如 teamA-requirement / teamA-develop 归属 teamA） */
   stageIdPrefix?: string;
   /** traceId 前缀 */
   traceIdPrefix?: string;

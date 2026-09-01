@@ -63,7 +63,7 @@ describe('F-1004 发布状态流转', () => {
   it('in-review 模板校验不过（含环）→ 不允许 active，状态保持 in-review', async () => {
     const { repository, service } = makeService();
     const t = canonicalTemplate('team/x', 'v1.0.0', 'in-review');
-    t.nodes = [node('a', 'req', [dep('b')]), node('b', 'arch', [dep('a')])]; // 环
+    t.nodes = [node('a', 'requirement', [dep('b')]), node('b', 'architecture', [dep('a')])]; // 环
     await repository.save(t);
     const err = await expectConfigError(service.publish(t), 'VALIDATION_FAILED');
     expect(err.message).toContain('依赖环');
@@ -73,7 +73,7 @@ describe('F-1004 发布状态流转', () => {
   it('draft→in-review 不触发 F-1005（校验是 active 的前置门禁）', async () => {
     const { repository, service } = makeService();
     const t = canonicalTemplate('team/x', 'v1.0.0', 'draft');
-    t.nodes = [node('a', 'req', [dep('b')]), node('b', 'arch', [dep('a')])]; // 环，但 draft 可提交评审
+    t.nodes = [node('a', 'requirement', [dep('b')]), node('b', 'architecture', [dep('a')])]; // 环，但 draft 可提交评审
     await repository.save(t);
     const r = await service.publish(t);
     expect(r.ok).toBe(true);

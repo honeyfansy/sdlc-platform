@@ -1,0 +1,28 @@
+{
+  "contractVersion": "2.0.0",
+  "schema": "pipeline-json.schema.json",
+  "capturedAt": "2026-09-01T02:09:47.483Z",
+  "signature": {
+    "type": "object",
+    "required": [
+      "projectId",
+      "stages",
+      "templateRef"
+    ],
+    "additionalProperties": false,
+    "properties": {
+      "projectId": {
+        "type": "string"
+      },
+      "templateRef": {
+        "ref": "template-ref.schema.json"
+      },
+      "stages": {
+        "type": "object",
+        "additionalProperties": {
+          "ref": "stage-state.schema.json"
+        }
+      }
+    }
+  }
+}

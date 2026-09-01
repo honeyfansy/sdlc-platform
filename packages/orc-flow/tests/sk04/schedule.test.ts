@@ -75,10 +75,10 @@ function makeScheduler(script: Map<string, ReturnType<typeof manifestResult>>): 
 }
 
 describe('SK-04 双时点调度：readiness 门（复用 FlowTemplateInterpreter.isStageReady）', () => {
-  it('T1 门：req+arch done + 策略跳过（optional any 边）→ 就绪', () => {
+  it('T1 门：requirement+architecture done + 策略跳过（optional any 边）→ 就绪', () => {
     const verdict = evaluateT1Readiness({
-      req: stageState('done'),
-      arch: stageState('done'),
+      requirement: stageState('done'),
+      architecture: stageState('done'),
       strategy: stageState('skipped'),
     });
     expect(verdict.ready).toBe(true);
@@ -86,20 +86,20 @@ describe('SK-04 双时点调度：readiness 门（复用 FlowTemplateInterpreter
 
   it('T1 门：策略 done 同样就绪（§3.1：策略已裁决）', () => {
     const verdict = evaluateT1Readiness({
-      req: stageState('done'),
-      arch: stageState('done'),
+      requirement: stageState('done'),
+      architecture: stageState('done'),
       strategy: stageState('done'),
     });
     expect(verdict.ready).toBe(true);
   });
 
-  it('T1 门：req 未完成 → 不就绪，并给出原因', () => {
-    const verdict = evaluateT1Readiness({ req: stageState('pending'), arch: stageState('done') });
+  it('T1 门：requirement 未完成 → 不就绪，并给出原因', () => {
+    const verdict = evaluateT1Readiness({ requirement: stageState('pending'), architecture: stageState('done') });
     expect(verdict.ready).toBe(false);
     expect(verdict.reasons.length).toBeGreaterThan(0);
   });
 
-  it('T2 门：dev done → 就绪；dev pending → 不就绪（dependsOn 边 dev→T2）', () => {
+  it('T2 门：develop done → 就绪；develop pending → 不就绪（dependsOn 边 develop→T2）', () => {
     expect(evaluateT2Readiness(stageState('done')).ready).toBe(true);
     const pending = evaluateT2Readiness(stageState('pending'));
     expect(pending.ready).toBe(false);
@@ -140,7 +140,7 @@ describe('SK-04 双时点调度：T1 前置档', () => {
     expect(executor.calls[0]?.ctx.stageId).toBe('test-case');
   });
 
-  it('T1 readiness 未通过（req pending）→ ok=false，不调用工具', async () => {
+  it('T1 readiness 未通过（requirement pending）→ ok=false，不调用工具', async () => {
     const { scheduler, executor } = makeScheduler(new Map());
     const result = await scheduler.runT1(t1Input({ reqState: stageState('pending') }));
     expect(result.ok).toBe(false);
@@ -238,14 +238,14 @@ describe('SK-04 双时点调度：T2 后置档', () => {
     expect(manifest?.coverage.rate).toBeCloseTo(1); // 4/4 冻结 AC 全部映射
   });
 
-  it('T2 dev 未完成 → ok=false', async () => {
+  it('T2 develop 未完成 → ok=false', async () => {
     const { scheduler } = makeScheduler(new Map());
     const v1 = (await scheduler.runT1(t1Input())).manifest as BatchManifest;
     const result = await scheduler.runT2(t2Input(v1, { devState: stageState('in-progress') }));
     expect(result.ok).toBe(false);
   });
 
-  it('T2 单元用例断言引用不存在于 dev 产物的符号 → R5 阻断（§4.4 规则 1）', async () => {
+  it('T2 单元用例断言引用不存在于 develop 产物的符号 → R5 阻断（§4.4 规则 1）', async () => {
     const { scheduler } = makeScheduler(
       new Map([
         [

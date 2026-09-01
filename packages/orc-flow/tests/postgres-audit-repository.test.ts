@@ -27,7 +27,7 @@ function record(overrides: Partial<AuditRecord> = {}): AuditRecord {
     action: 'approve',
     actor: 'u1',
     projectId: 'audit-001',
-    stageId: 'dev',
+    stageId: 'develop',
     requestId: 'req-001',
     decision: 'approve',
     reason: '产物确认通过',
@@ -105,27 +105,27 @@ describe('PostgresAuditRepository（真实 Postgres 集成，append-only）', ()
   it('list 按 timestamp 升序（ORDER BY timestamp ASC, id ASC：同毫秒按写入序稳定）', async () => {
     const repo = new PostgresAuditRepository(pool);
     // 乱序写入
-    await repo.append(record({ projectId: 'audit-ord', stageId: 'dev', timestamp: '2026-01-01T00:00:03.000Z' }));
-    await repo.append(record({ projectId: 'audit-ord', stageId: 'req', timestamp: '2026-01-01T00:00:01.000Z' }));
-    await repo.append(record({ projectId: 'audit-ord', stageId: 'arch', timestamp: '2026-01-01T00:00:02.000Z' }));
+    await repo.append(record({ projectId: 'audit-ord', stageId: 'develop', timestamp: '2026-01-01T00:00:03.000Z' }));
+    await repo.append(record({ projectId: 'audit-ord', stageId: 'requirement', timestamp: '2026-01-01T00:00:01.000Z' }));
+    await repo.append(record({ projectId: 'audit-ord', stageId: 'architecture', timestamp: '2026-01-01T00:00:02.000Z' }));
     // 同毫秒两条：靠 id ASC 稳定（写入序）
-    await repo.append(record({ projectId: 'audit-ord', stageId: 'dev', timestamp: '2026-01-01T00:00:04.000Z', requestId: 'tie-1' }));
-    await repo.append(record({ projectId: 'audit-ord', stageId: 'dev', timestamp: '2026-01-01T00:00:04.000Z', requestId: 'tie-2' }));
+    await repo.append(record({ projectId: 'audit-ord', stageId: 'develop', timestamp: '2026-01-01T00:00:04.000Z', requestId: 'tie-1' }));
+    await repo.append(record({ projectId: 'audit-ord', stageId: 'develop', timestamp: '2026-01-01T00:00:04.000Z', requestId: 'tie-2' }));
 
     const got = await repo.list({ projectId: 'audit-ord' });
-    expect(got.map((r) => r.stageId)).toEqual(['req', 'arch', 'dev', 'dev', 'dev']);
+    expect(got.map((r) => r.stageId)).toEqual(['requirement', 'architecture', 'develop', 'develop', 'develop']);
     expect(got.slice(3).map((r) => r.requestId)).toEqual(['tie-1', 'tie-2']); // 同毫秒按写入序
   });
 
   it('projectId / stageId 组合过滤精确命中', async () => {
     const repo = new PostgresAuditRepository(pool);
-    await repo.append(record({ projectId: 'audit-f1', stageId: 'dev', requestId: 'r1' }));
-    await repo.append(record({ projectId: 'audit-f1', stageId: 'req', requestId: 'r2' }));
-    await repo.append(record({ projectId: 'audit-f2', stageId: 'dev', requestId: 'r3' }));
+    await repo.append(record({ projectId: 'audit-f1', stageId: 'develop', requestId: 'r1' }));
+    await repo.append(record({ projectId: 'audit-f1', stageId: 'requirement', requestId: 'r2' }));
+    await repo.append(record({ projectId: 'audit-f2', stageId: 'develop', requestId: 'r3' }));
 
     expect((await repo.list({ projectId: 'audit-f1' })).length).toBe(2);
     expect((await repo.list({ projectId: 'audit-f2' })).length).toBe(1);
-    const devOfF1 = await repo.list({ projectId: 'audit-f1', stageId: 'dev' });
+    const devOfF1 = await repo.list({ projectId: 'audit-f1', stageId: 'develop' });
     expect(devOfF1).toHaveLength(1);
     expect(devOfF1[0]?.requestId).toBe('r1');
   });

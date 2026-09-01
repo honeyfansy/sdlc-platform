@@ -32,7 +32,7 @@ function makeInput(overrides: Partial<L3EvaluationInput> = {}): L3EvaluationInpu
   return {
     evaluatorRef: 'http-llm/v1',
     artifacts: [makeArtifact()],
-    basedOn: { req: 'REQ-001', arch: 'ADR-003' },
+    basedOn: { requirement: 'REQ-001', architecture: 'ADR-003' },
     stageInputs: [],
     projectId: 'proj-p1',
     stageId: 'test-case',
@@ -47,8 +47,8 @@ function makeFlaggedInput(): L3EvaluationInput {
     artifacts: [makeArtifact({}, { based_on: {} })],
     basedOn: {},
     stageInputs: [
-      makeArtifact({ artifactId: 'req', type: 'req-doc', stage: 'req' }),
-      makeArtifact({ artifactId: 'arch', type: 'arch-doc', stage: 'arch' }),
+      makeArtifact({ artifactId: 'requirement', type: 'req-doc', stage: 'requirement' }),
+      makeArtifact({ artifactId: 'architecture', type: 'arch-doc', stage: 'architecture' }),
     ],
   });
 }
@@ -283,8 +283,8 @@ describe('GateChainImpl × HttpLlmEvaluator 集成（任务 #5：真实 LLM 接�
           projectId: 'proj-p1',
           stageId: 'test-case',
           stageInputs: [
-            makeArtifact({ artifactId: 'req', type: 'req-doc', stage: 'req' }),
-            makeArtifact({ artifactId: 'arch', type: 'arch-doc', stage: 'arch' }),
+            makeArtifact({ artifactId: 'requirement', type: 'req-doc', stage: 'requirement' }),
+            makeArtifact({ artifactId: 'architecture', type: 'arch-doc', stage: 'architecture' }),
           ],
           traceId: 'trace-1',
         },

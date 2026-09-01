@@ -21,7 +21,7 @@ function makeTemplate(over: Partial<PromptTemplate>): PromptTemplate {
   return {
     id: 'req/v1',
     name: '需求阶段模板',
-    stageId: 'req',
+    stageId: 'requirement',
     version: 'v1.0.0',
     content: '你是需求分析师……',
     ...over,
@@ -54,7 +54,7 @@ describe('PostgresPromptLibrary（真实 Postgres 集成）', () => {
     const got = await lib.get('req/v1');
     expect(got).toBeDefined();
     expect(got!.id).toBe('req/v1');
-    expect(got!.stageId).toBe('req');
+    expect(got!.stageId).toBe('requirement');
     expect(got!.version).toBe('v1.0.0');
     expect(got!.name).toBe('需求阶段模板');
     expect(got!.content).toBe(t.content);
@@ -92,13 +92,13 @@ describe('PostgresPromptLibrary（真实 Postgres 集成）', () => {
 
   it('listByStage 按阶段过滤；list 全量', async () => {
     const lib = new PostgresPromptLibrary(pool);
-    await lib.save(makeTemplate({ id: 'req/v1', stageId: 'req' }));
-    await lib.save(makeTemplate({ id: 'req/v2', stageId: 'req', name: '模板2' }));
+    await lib.save(makeTemplate({ id: 'req/v1', stageId: 'requirement' }));
+    await lib.save(makeTemplate({ id: 'req/v2', stageId: 'requirement', name: '模板2' }));
     await lib.save(makeTemplate({ id: 'test/v1', stageId: 'test' }));
 
-    const req = await lib.listByStage('req');
+    const req = await lib.listByStage('requirement');
     expect(req.map((t) => t.id).sort()).toEqual(['req/v1', 'req/v2']);
-    expect(req.every((t) => t.stageId === 'req')).toBe(true);
+    expect(req.every((t) => t.stageId === 'requirement')).toBe(true);
 
     const all = await lib.list();
     expect(all).toHaveLength(3);

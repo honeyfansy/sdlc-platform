@@ -147,7 +147,7 @@ export default DefaultDevLoopRuntime
  *    登记 based_on（需求产物），保证 traceability。
  *
  * 2) review → gate-l3 的 L3 评估（独立 Reviewer）
- *    review 步骤调用 `ctx.gateL3.evaluate(input)`（L3EvaluationInput：stageId='dev'、
+ *    review 步骤调用 `ctx.gateL3.evaluate(input)`（L3EvaluationInput：stageId='develop'、
  *    artifacts=[代码产物]），evaluate 返回 `{ score, risk, flagged, reasoning }`：
  *      - flagged=false / risk 非 high → reviewPass = true；
  *      - flagged=true / risk=high  → reviewPass = false（回流重试）。

@@ -26,7 +26,7 @@ let pool: pg.Pool;
 function rec(partial: Partial<ValidationRecord> & { id: string }): ValidationRecord {
   return {
     projectId: 'pvh-001',
-    stageId: 'req',
+    stageId: 'requirement',
     traceId: 'a'.repeat(32),
     outcome: 'pass',
     violations: [],
@@ -97,9 +97,9 @@ describe('PostgresValidationHistory（真实 Postgres 集成）', () => {
     expect(byProject.map((r) => r.id)).toEqual(['pvh-r4', 'pvh-r3', 'pvh-r2', 'pvh-r1']);
 
     // listByStage：精确过滤 + 同样新→旧
-    const byStage = await history.listByStage('pvh-001', 'req');
+    const byStage = await history.listByStage('pvh-001', 'requirement');
     expect(byStage.map((r) => r.id)).toEqual(['pvh-r4', 'pvh-r3', 'pvh-r2', 'pvh-r1']);
-    expect(await history.listByStage('pvh-001', 'arch')).toEqual([]);
+    expect(await history.listByStage('pvh-001', 'architecture')).toEqual([]);
     expect(await history.listByProject('pvh-other')).toHaveLength(1);
   });
 

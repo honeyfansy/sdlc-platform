@@ -253,7 +253,7 @@ describe('持久化与构造（真落库 / 依赖倒置）', () => {
   it('持久化验证：save 后新实例（新 Pool）可读到 —— 真落库，非内存', async () => {
     const archive1 = new PostgresQualityArchive(pool);
     await record(archive1, [
-      makeEntry({ projectId: 'req-persist', stageId: 'dev', outcome: 'failed', bhsScore: 30, artifactId: 'p1' }),
+      makeEntry({ projectId: 'req-persist', stageId: 'develop', outcome: 'failed', bhsScore: 30, artifactId: 'p1' }),
     ]);
 
     // 全新独立 Pool（另一个连接池）构造的新实例，不共享任何内存状态
@@ -262,7 +262,7 @@ describe('持久化与构造（真落库 / 依赖倒置）', () => {
       const archive2 = new PostgresQualityArchive(pool2);
       const e = await archive2.evaluateRequirement('req-persist');
       expect(e.priority).toBe('high');
-      expect(e.byStage.dev).toEqual({ done: 0, blocked: 0, failed: 1, avgBhs: 30 });
+      expect(e.byStage.develop).toEqual({ done: 0, blocked: 0, failed: 1, avgBhs: 30 });
 
       const { rows } = await pool.query<{ c: number }>(
         'SELECT count(*)::int AS c FROM quality_entry WHERE project_id = $1',

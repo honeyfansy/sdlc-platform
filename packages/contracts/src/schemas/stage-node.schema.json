@@ -10,7 +10,7 @@
     "stageId": { "type": "string" },
     "libraryRef": {
       "type": "string",
-      "enum": ["prepare", "req", "arch", "test-prep", "test-case", "dev", "test", "doc", "cicd"]
+      "enum": ["prepare", "requirement", "architecture", "test-strategy", "test-case", "develop", "code-review", "test", "document", "cicd"]
     },
     "dependsOn": { "type": "array", "items": { "$ref": "depends-on.schema.json" } },
     "optional": { "type": "boolean", "default": false },

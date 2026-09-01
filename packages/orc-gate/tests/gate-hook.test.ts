@@ -22,7 +22,7 @@ const LEGAL_TEXT = [
     'stage: requirements',
     'generated_at: 2026-08-29T10:00:00Z',
     'contractVersion: 1.0.0',
-    'based_on: {"req":"REQ-001"}',
+    'based_on: {"requirement":"REQ-001"}',
     'repo: git@github.com:dlc/demo.git',
     'branch: main',
   ].join('\n'),
@@ -41,7 +41,7 @@ const LEGAL_JSON = JSON.stringify({
     stage: 'test-case',
     generated_at: '2026-08-29T10:00:00Z',
     contractVersion: '1.0.0',
-    based_on: { req: 'REQ-001', arch: 'ADR-003' },
+    based_on: { requirement: 'REQ-001', architecture: 'ADR-003' },
   },
 });
 
@@ -59,13 +59,13 @@ describe('gate:l1 — L1 metaHeader 校验（string[] 级）', () => {
   const l1 = (): GateHook => gateHooks[0]!;
 
   it('合法文本产物（含 type/stage/generated_at/contractVersion 字样）→ ok=true 无违规', async () => {
-    const r = await l1().run({ stageId: 'req', artifacts: LEGAL_TEXT });
+    const r = await l1().run({ stageId: 'requirement', artifacts: LEGAL_TEXT });
     expect(r.ok).toBe(true);
     expect(r.violations).toEqual([]);
   });
 
   it('缺少 metaHeader 字段 → 违规（可阻断），逐字段列出', async () => {
-    const r = await l1().run({ stageId: 'req', artifacts: ['coverage: 62%'] });
+    const r = await l1().run({ stageId: 'requirement', artifacts: ['coverage: 62%'] });
     expect(r.ok).toBe(false);
     for (const key of ['type', 'stage', 'generated_at', 'contractVersion']) {
       expect(r.violations.join(';')).toMatch(key);
@@ -74,14 +74,14 @@ describe('gate:l1 — L1 metaHeader 校验（string[] 级）', () => {
 
   it('contractVersion 与当前契约不兼容（v2）→ 违规（G-12）', async () => {
     const text = 'type: req-doc\nstage: requirements\ngenerated_at: 2026-08-29T10:00:00Z\ncontractVersion: v2';
-    const r = await l1().run({ stageId: 'req', artifacts: [text] });
+    const r = await l1().run({ stageId: 'requirement', artifacts: [text] });
     expect(r.ok).toBe(false);
     expect(r.violations.join(';')).toMatch(/不兼容/);
   });
 
   it('generated_at 非法 date-time → 违规', async () => {
     const text = 'type: req-doc\nstage: requirements\ngenerated_at: 2026-08-29\ncontractVersion: 1.0.0';
-    const r = await l1().run({ stageId: 'req', artifacts: [text] });
+    const r = await l1().run({ stageId: 'requirement', artifacts: [text] });
     expect(r.ok).toBe(false);
     expect(r.violations.join(';')).toMatch(/generated_at/);
   });
@@ -96,16 +96,16 @@ describe('gate:l1 — L1 metaHeader 校验（string[] 级）', () => {
     const broken = JSON.stringify({
       artifactId: 'a1',
       type: 'req-doc',
-      stage: 'req',
+      stage: 'requirement',
       metaHeader: {
         type: 'req-doc',
-        stage: 'req',
+        stage: 'requirement',
         generated_at: '2026-08-29T10:00:00Z',
         contractVersion: '1.0.0',
-        based_on: { req: 'REQ-001' },
+        based_on: { requirement: 'REQ-001' },
       },
     });
-    const r = await l1().run({ stageId: 'req', artifacts: [broken] });
+    const r = await l1().run({ stageId: 'requirement', artifacts: [broken] });
     expect(r.ok).toBe(false);
     expect(r.violations.join(';')).toMatch(/checksum/);
   });
@@ -115,40 +115,40 @@ describe('gate:l2 — L2 规则（string[] 级可判定子集）', () => {
   const l2 = (opts: Parameters<typeof createGateHooks>[0] = {}): GateHook => createGateHooks(opts)[1]!;
 
   it('默认规则 git-engineering-completeness：repo+branch 齐备 → ok=true', async () => {
-    const r = await l2().run({ stageId: 'dev', artifacts: LEGAL_TEXT });
+    const r = await l2().run({ stageId: 'develop', artifacts: LEGAL_TEXT });
     expect(r.ok).toBe(true);
     expect(r.violations).toEqual([]);
   });
 
   it('默认规则：缺 repo/branch/架构 schema 声明 → 违规（可阻断）', async () => {
-    const r = await l2().run({ stageId: 'dev', artifacts: ['type: req-doc\nstage: requirements'] });
+    const r = await l2().run({ stageId: 'develop', artifacts: ['type: req-doc\nstage: requirements'] });
     expect(r.ok).toBe(false);
     expect(r.violations.join(';')).toMatch(/架构 schema 声明/);
   });
 
   it('required-artifact-types 规则：缺少必需类型 → 违规', async () => {
     const hook = l2({ l2: { rules: ['required-artifact-types:req-doc,arch-doc'] } });
-    const r = await hook.run({ stageId: 'dev', artifacts: ['type: req-doc\nstage: requirements'] });
+    const r = await hook.run({ stageId: 'develop', artifacts: ['type: req-doc\nstage: requirements'] });
     expect(r.ok).toBe(false);
     expect(r.violations.join(';')).toMatch(/arch-doc/);
   });
 
   it('required-artifact-types 规则：类型齐备 → ok=true', async () => {
     const hook = l2({ l2: { rules: ['required-artifact-types:req-doc'] } });
-    const r = await hook.run({ stageId: 'dev', artifacts: ['type: req-doc\nstage: requirements'] });
+    const r = await hook.run({ stageId: 'develop', artifacts: ['type: req-doc\nstage: requirements'] });
     expect(r.ok).toBe(true);
     expect(r.violations).toEqual([]);
   });
 
   it('JSON 架构 schema 产物（repo/branch 顶层字段）→ git 完整', async () => {
     const json = JSON.stringify({ projectId: 'p1', repo: 'git@github.com:dlc/demo.git', branch: 'main' });
-    const r = await l2().run({ stageId: 'dev', artifacts: [json] });
+    const r = await l2().run({ stageId: 'develop', artifacts: [json] });
     expect(r.ok).toBe(true);
   });
 
   it('未知 L2 规则 → 违规（只严不松，拒绝静默降严）', async () => {
     const hook = l2({ l2: { rules: ['no-such-rule'] } });
-    const r = await hook.run({ stageId: 'dev', artifacts: LEGAL_TEXT });
+    const r = await hook.run({ stageId: 'develop', artifacts: LEGAL_TEXT });
     expect(r.ok).toBe(false);
     expect(r.violations.join(';')).toMatch(/未知 L2 规则/);
   });
@@ -158,14 +158,14 @@ describe('gate:l3 — L3 评估（只标记不阻断，flag 不进阻断聚合�
   const l3 = (): GateHook => gateHooks[2]!;
 
   it('干净产物（metaHeader 完整 + based_on 登记）→ 不 flag，ok=true、violations 空、flags 空', async () => {
-    const r = await l3().run({ stageId: 'dev', artifacts: LEGAL_TEXT });
+    const r = await l3().run({ stageId: 'develop', artifacts: LEGAL_TEXT });
     expect(r.ok).toBe(true);
     expect(r.violations).toEqual([]);
     expect(r.flags).toEqual([]); // L3 flag 通道恒定返回（空 = 无风险标记）
   });
 
   it('缺 metaHeader/based_on → flag（风险写进 flags）但 ok 恒 true + violations 恒空（不进阻断聚合）', async () => {
-    const r = await l3().run({ stageId: 'dev', artifacts: ['plain text doc without header'] });
+    const r = await l3().run({ stageId: 'develop', artifacts: ['plain text doc without header'] });
     expect(r.ok).toBe(true); // L3 只标记不阻断
     expect(r.violations).toEqual([]); // 任务 #15：L3 flag 不进 violations → 不误计入阻断聚合
     expect(r.flags?.length).toBeGreaterThan(0);
@@ -180,7 +180,7 @@ describe('gate:l3 — L3 评估（只标记不阻断，flag 不进阻断聚合�
       'contractVersion: 1.0.0',
       'based_on: {"token":"sk-live-abc123"}',
     ].join('\n');
-    const r = await l3().run({ stageId: 'req', artifacts: [text] });
+    const r = await l3().run({ stageId: 'requirement', artifacts: [text] });
     expect(r.ok).toBe(true);
     expect(r.violations).toEqual([]);
     expect(r.flags!.join(';')).toMatch(/hardcoded-secret/);
@@ -200,13 +200,13 @@ describe('gate:l3 flag 不进阻断聚合（任务 #15：与 gate:l1/l2 同挂�
   }
 
   it('gate:l3 单独命中风险 → 聚合 ok=true（flag 不阻断流转）', async () => {
-    const r = await runHooksLike([gateHooks[2]!], { stageId: 'dev', artifacts: ['plain text doc without header'] });
+    const r = await runHooksLike([gateHooks[2]!], { stageId: 'develop', artifacts: ['plain text doc without header'] });
     expect(r.ok).toBe(true); // L3 flag 未进 violations → 不误阻断
     expect(r.violations).toEqual([]);
   });
 
   it('gate:l1/l2 违规 + gate:l3 命中风险同挂 → 聚合 ok=false，violations 只含 l1/l2（不含 gate:l3）', async () => {
-    const r = await runHooksLike(gateHooks, { stageId: 'dev', artifacts: ['no header at all'] });
+    const r = await runHooksLike(gateHooks, { stageId: 'develop', artifacts: ['no header at all'] });
     expect(r.ok).toBe(false); // 阻断仅来自 l1/l2 违规
     expect(r.violations.some((v) => v.startsWith('gate:l3'))).toBe(false); // L3 flag 不进阻断聚合
     expect(r.violations.some((v) => v.startsWith('gate:l1'))).toBe(true);
@@ -214,7 +214,7 @@ describe('gate:l3 flag 不进阻断聚合（任务 #15：与 gate:l1/l2 同挂�
   });
 
   it('gate:l3 直接 run 恒 ok=true + violations 空，风险只在独立 flags 通道', async () => {
-    const r = await gateHooks[2]!.run({ stageId: 'dev', artifacts: ['plain text doc without header'] });
+    const r = await gateHooks[2]!.run({ stageId: 'develop', artifacts: ['plain text doc without header'] });
     expect(r.ok).toBe(true);
     expect(r.violations).toEqual([]);
     expect(r.flags?.length).toBeGreaterThan(0);
@@ -252,8 +252,8 @@ describe('phase 可指定 pre/post（组装：查前一阶段挂 prev hook）', 
 
   it('pre 挂载下 run 同样工作（查前一阶段：验证上游产物 metaHeader）', async () => {
     const hooks = createGateHooks({ l1: { phase: 'pre' } });
-    const ok = await hooks[0]!.run({ stageId: 'dev', artifacts: LEGAL_TEXT });
-    const bad = await hooks[0]!.run({ stageId: 'dev', artifacts: ['no header'] });
+    const ok = await hooks[0]!.run({ stageId: 'develop', artifacts: LEGAL_TEXT });
+    const bad = await hooks[0]!.run({ stageId: 'develop', artifacts: ['no header'] });
     expect(ok.ok).toBe(true);
     expect(bad.ok).toBe(false);
   });

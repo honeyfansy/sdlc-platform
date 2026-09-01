@@ -1,5 +1,5 @@
 /**
- * @dlc/api F1 知识库桥接测试：POST /api/v1/knowledge/archive（doc 阶段归档产物 → 知识库条目）。
+ * @dlc/api F1 知识库桥接测试：POST /api/v1/knowledge/archive（document 阶段归档产物 → 知识库条目）。
  *
  * 覆盖：
  *  - 归档清单（archive/ 文件列表）→ 每条写入知识库条目（type=doc-archive，space 隔离）；
@@ -17,10 +17,10 @@ interface ArchiveFile {
 }
 
 function archivePayload(space: string, files: ArchiveFile[]): unknown {
-  return { space, projectId: 'pkg-doc-1', stageId: 'doc', source: 'doc-archive', files };
+  return { space, projectId: 'pkg-doc-1', stageId: 'document', source: 'doc-archive', files };
 }
 
-describe('F1 doc 归档 → 知识库桥接（POST /api/v1/knowledge/archive）', () => {
+describe('F1 document 归档 → 知识库桥接（POST /api/v1/knowledge/archive）', () => {
   async function setup(): Promise<{ app: FastifyInstance; runtime: ComposedRuntime }> {
     const runtime = await assemble();
     return { app: await buildApp(runtime), runtime };

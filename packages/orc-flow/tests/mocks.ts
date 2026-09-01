@@ -71,13 +71,13 @@ function cloneResult(result: StageResult): StageResult {
 
 const TYPE_BY_LIBRARY: Record<string, ArtifactRef['type']> = {
   prepare: 'req-doc',
-  req: 'req-doc',
-  arch: 'arch-doc',
-  'test-prep': 'test-strategy',
+  requirement: 'req-doc',
+  architecture: 'arch-doc',
+  'test-strategy': 'test-strategy',
   'test-case': 'test-case',
-  dev: 'code',
+  develop: 'code',
   test: 'doc',
-  doc: 'doc',
+  document: 'doc',
   cicd: 'doc',
 };
 

@@ -102,10 +102,10 @@ describe('PostgresTemplateRepository（真实 Postgres 集成）', () => {
       version: 'v1.0.0',
       nodes: [
         node('prepare', 'prepare'),
-        node('req', 'req', [dep('prepare')], {
+        node('requirement', 'requirement', [dep('prepare')], {
           config: cfg({ artifactTypes: ['requirements.md'], promptRef: 'req/v2' }),
         }),
-        node('test-prep', 'test-prep', [dep('req', { waitFor: 'any' })], {
+        node('test-strategy', 'test-strategy', [dep('requirement', { waitFor: 'any' })], {
           optional: true,
           mode: 'ai',
         }),
@@ -117,7 +117,7 @@ describe('PostgresTemplateRepository（真实 Postgres 集成）', () => {
     expect(got).toBeDefined();
     expect(got!.nodes).toEqual(t.nodes);
     expect(got!.nodes[1]!.config).toEqual({ artifactTypes: ['requirements.md'], promptRef: 'req/v2' });
-    expect(got!.nodes[2]!.dependsOn).toEqual([{ nodeId: 'req', waitFor: 'any' }]);
+    expect(got!.nodes[2]!.dependsOn).toEqual([{ nodeId: 'requirement', waitFor: 'any' }]);
   });
 
   it('持久化验证：save 后新实例（新 Pool）可读到 —— 真落库，非内存', async () => {

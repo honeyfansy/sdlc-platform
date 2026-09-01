@@ -20,8 +20,8 @@ import { createHarness, type Harness } from './mocks.js';
 const PROJECT = 'input-filter-001';
 
 /**
- * 拓扑：req(req-doc) → arch(arch-doc) → dev(code) → test。
- * test 同时依赖 dev(code) + req(req-doc) + arch(arch-doc)：
+ * 拓扑：requirement(req-doc) → architecture(arch-doc) → develop(code) → test。
+ * test 同时依赖 develop(code) + requirement(req-doc) + architecture(arch-doc)：
  * 便于断言「只要 code，剔除 req-doc/arch-doc」与「无 filter 全量附带」。
  */
 const TPL: FlowTemplate = {
@@ -31,18 +31,18 @@ const TPL: FlowTemplate = {
   scope: 'team',
   status: 'active',
   nodes: [
-    { stageId: 'req', libraryRef: 'req', dependsOn: [], optional: false, mode: 'ai' },
+    { stageId: 'requirement', libraryRef: 'requirement', dependsOn: [], optional: false, mode: 'ai' },
     {
-      stageId: 'arch',
-      libraryRef: 'arch',
-      dependsOn: [{ nodeId: 'req', waitFor: 'all' }],
+      stageId: 'architecture',
+      libraryRef: 'architecture',
+      dependsOn: [{ nodeId: 'requirement', waitFor: 'all' }],
       optional: false,
       mode: 'ai',
     },
     {
-      stageId: 'dev',
-      libraryRef: 'dev',
-      dependsOn: [{ nodeId: 'arch', waitFor: 'all' }],
+      stageId: 'develop',
+      libraryRef: 'develop',
+      dependsOn: [{ nodeId: 'architecture', waitFor: 'all' }],
       optional: false,
       mode: 'ai',
     },
@@ -50,9 +50,9 @@ const TPL: FlowTemplate = {
       stageId: 'test',
       libraryRef: 'test',
       dependsOn: [
-        { nodeId: 'dev', waitFor: 'all' },
-        { nodeId: 'req', waitFor: 'all' },
-        { nodeId: 'arch', waitFor: 'all' },
+        { nodeId: 'develop', waitFor: 'all' },
+        { nodeId: 'requirement', waitFor: 'all' },
+        { nodeId: 'architecture', waitFor: 'all' },
       ],
       optional: false,
       mode: 'ai',
@@ -82,7 +82,7 @@ describe('缺口⑥：下游按需附带上游产物（产物类型粒度）', (
 
     // 全流程跑通（筛选不阻断调度）
     expect(h.engine.getPipeline(PROJECT).stages.test?.status).toBe('done');
-    // dev 的 code 已附带，req-doc/arch-doc 被剔除
+    // develop 的 code 已附带，req-doc/arch-doc 被剔除
     expect(inputTypes(h)).toEqual(['code']);
   });
 

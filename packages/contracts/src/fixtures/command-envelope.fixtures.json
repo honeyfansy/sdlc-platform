@@ -14,7 +14,7 @@
       "requestId": "abcdefabcdefabcdefabcdefabcdefab",
       "traceId": "trace-0002",
       "projectId": "proj-p2",
-      "stageId": "req",
+      "stageId": "requirement",
       "action": "retry-stage",
       "actor": "system",
       "timestamp": "2026-08-29T10:05:00Z"

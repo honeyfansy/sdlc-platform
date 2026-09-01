@@ -61,7 +61,7 @@ describe('InMemoryOrgRepository', () => {
     };
     const r2: Requirement = {
       id: 'r2', projectId: 'demo-2', title: '酒店需求B', teamId: 't2', ownerId: 'u2',
-      lifecycle: 'active', currentStage: 'req', templateRefId: 'dlc/default-flow', templateRefVersion: 'v1.0.0',
+      lifecycle: 'active', currentStage: 'requirement', templateRefId: 'dlc/default-flow', templateRefVersion: 'v1.0.0',
     };
     await repo.requirements.save(r1);
     await repo.requirements.save(r2);
@@ -74,7 +74,7 @@ describe('InMemoryOrgRepository', () => {
   it('阶段分配：多人负责人/审批人，approverIds 空 = 不审批', async () => {
     const repo = createInMemoryOrgRepository();
     const a: StageAssignment = {
-      id: 'a1', requirementId: 'r1', stageId: 'dev',
+      id: 'a1', requirementId: 'r1', stageId: 'develop',
       ownerIds: ['u1', 'u2'], approverIds: [], reviewRequired: true,
     };
     await repo.stageAssignments.save(a);

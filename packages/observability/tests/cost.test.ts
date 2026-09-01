@@ -139,22 +139,22 @@ describe('F-703 软阈值提醒 checkSoftThreshold', () => {
 
 describe('F-704 硬阈值自动暂停 checkHardThreshold', () => {
   it('超支 → 产出 PauseCommand（action=pause + 原因，含 projectId/stageId）', () => {
-    const cmd: PauseCommand | null = checkHardThreshold(10, 10, { projectId: 'p-1', stageId: 'dev' });
+    const cmd: PauseCommand | null = checkHardThreshold(10, 10, { projectId: 'p-1', stageId: 'develop' });
     expect(cmd).not.toBeNull();
     expect(cmd).toMatchObject({
       projectId: 'p-1',
-      stageId: 'dev',
+      stageId: 'develop',
       action: 'pause',
     });
     expect(cmd?.reason).toContain('hard budget exceeded');
   });
 
   it('未超支 → 返回 null', () => {
-    expect(checkHardThreshold(9.99, 10, { projectId: 'p-1', stageId: 'dev' })).toBeNull();
+    expect(checkHardThreshold(9.99, 10, { projectId: 'p-1', stageId: 'develop' })).toBeNull();
   });
 
   it('不执行暂停：只产出命令对象，不触碰任何流程状态（纯函数无副作用）', () => {
-    const cmd = checkHardThreshold(12, 10, { projectId: 'p-1', stageId: 'req' });
+    const cmd = checkHardThreshold(12, 10, { projectId: 'p-1', stageId: 'requirement' });
     expect(cmd?.action).toBe('pause');
     // 命令是普通对象，等待 orc-flow 状态守卫执行
     expect(typeof cmd?.projectId).toBe('string');
@@ -169,7 +169,7 @@ describe('CostGovernor 组合流程（F-701→F-704）', () => {
       ev({ spanId: 'a', traceId: 'tr-1', metrics: { tokens: 1_000 } }),
       ev({ spanId: 'b', traceId: 'tr-1', metrics: { tokens: 1_000 } }),
     ];
-    const r = gov.evaluate(events, { projectId: 'p-1', stageId: 'dev' });
+    const r = gov.evaluate(events, { projectId: 'p-1', stageId: 'develop' });
 
     expect(r.tokens).toBe(2000); // F-701 记录
     expect(r.costUsd).toBe(0.004);
@@ -182,10 +182,10 @@ describe('CostGovernor 组合流程（F-701→F-704）', () => {
   it('软阈值默认 = 硬阈值 × 0.8，跨批累计触发提醒', () => {
     const gov = new CostGovernor({ unitCostUsdPer1k: 0.002, hardLimitUsd: 10 }); // soft 自动 = 8
     // 累计 4000 token = $0.008，远低于 soft 8 —— 用大 token 数快速推进
-    gov.evaluate([ev({ spanId: 'a', metrics: { tokens: 3_900_000 } })], { projectId: 'p-1', stageId: 'dev' });
+    gov.evaluate([ev({ spanId: 'a', metrics: { tokens: 3_900_000 } })], { projectId: 'p-1', stageId: 'develop' });
     const r = gov.evaluate([ev({ spanId: 'b', metrics: { tokens: 200_000 } })], {
       projectId: 'p-1',
-      stageId: 'dev',
+      stageId: 'develop',
     });
     expect(r.accruedUsd).toBe(8.2); // (3.9M + 0.2M)/1000 × 0.002 = 8.2
     expect(r.soft.breach).toBe(true); // 8.2 ≥ 8（80% × 10）
@@ -195,10 +195,10 @@ describe('CostGovernor 组合流程（F-701→F-704）', () => {
 
   it('硬阈值超支 → 产出 PauseCommand（累计口径），未超支 null', () => {
     const gov = new CostGovernor({ unitCostUsdPer1k: 0.002, hardLimitUsd: 10 });
-    gov.evaluate([ev({ spanId: 'a', metrics: { tokens: 5_000_000 } })], { projectId: 'p-1', stageId: 'dev' });
+    gov.evaluate([ev({ spanId: 'a', metrics: { tokens: 5_000_000 } })], { projectId: 'p-1', stageId: 'develop' });
     const r = gov.evaluate([ev({ spanId: 'b', metrics: { tokens: 100_000 } })], {
       projectId: 'p-1',
-      stageId: 'dev',
+      stageId: 'develop',
     });
     // 累计 5.1M tokens → $10.2 ≥ 10
     expect(r.accruedUsd).toBe(10.2);
@@ -206,7 +206,7 @@ describe('CostGovernor 组合流程（F-701→F-704）', () => {
     expect(cmd).not.toBeNull();
     expect(cmd).toMatchObject({
       projectId: 'p-1',
-      stageId: 'dev',
+      stageId: 'develop',
       action: 'pause',
     });
     expect(cmd?.reason).toContain('hard budget exceeded');
@@ -230,11 +230,11 @@ describe('CostGovernor 组合流程（F-701→F-704）', () => {
 
   it('reset 清空累计（新任务周期）', () => {
     const gov = new CostGovernor({ unitCostUsdPer1k: 0.002, hardLimitUsd: 10 });
-    gov.evaluate([ev({ spanId: 'a', metrics: { tokens: 5_000_000 } })], { projectId: 'p-1', stageId: 'dev' });
+    gov.evaluate([ev({ spanId: 'a', metrics: { tokens: 5_000_000 } })], { projectId: 'p-1', stageId: 'develop' });
     gov.reset();
     const r = gov.evaluate([ev({ spanId: 'b', metrics: { tokens: 100 } })], {
       projectId: 'p-1',
-      stageId: 'dev',
+      stageId: 'develop',
     });
     expect(r.accruedTokens).toBe(100);
     expect(r.accruedUsd).toBe(0.0002);
@@ -245,7 +245,7 @@ describe('CostGovernor 组合流程（F-701→F-704）', () => {
     const gov = new CostGovernor({ unitCostUsdPer1k: 0.002 }); // 无 hardLimit
     const r = gov.evaluate([ev({ spanId: 'a', metrics: { tokens: 1_000_000 } })], {
       projectId: 'p-1',
-      stageId: 'dev',
+      stageId: 'develop',
     });
     expect(r.costUsd).toBe(2);
     expect(r.soft.breach).toBe(false);

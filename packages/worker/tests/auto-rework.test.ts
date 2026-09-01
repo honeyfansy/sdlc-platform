@@ -221,7 +221,7 @@ describe('autoRework 小循环自动回流（#2）', () => {
     async () => {
       const projectId = 'proj-cr-reject';
       const template = crReworkTemplate();
-      mocks.tool.results['cr'] = {
+      mocks.tool.results['code-review'] = {
         status: 'FAILED',
         artifacts: [],
         failure: { code: 'EXEC_FAILED', reason: 'verdict=reject', retryable: true },
@@ -234,11 +234,11 @@ describe('autoRework 小循环自动回流（#2）', () => {
         maxCrRejects: 1,
       });
       const final = await handle.result();
-      expect(final.stages['cr']?.status).toBe('failed');
+      expect(final.stages['code-review']?.status).toBe('failed');
       // CR 打回 1 次（count=1 ≤ 1）后第 2 次超限（count=2 > 1）：不再自动回流，阶段保持 failed 挂起人工
       expect(mocks.tool.calls.filter((c) => c.stageId === 'prepare').length).toBe(2);
       expect(mocks.tool.calls.filter((c) => c.stageId === 'build').length).toBe(2);
-      expect(mocks.tool.calls.filter((c) => c.stageId === 'cr').length).toBe(2);
+      expect(mocks.tool.calls.filter((c) => c.stageId === 'code-review').length).toBe(2);
     },
     TEST_TIMEOUT,
   );
@@ -306,7 +306,7 @@ describe('autoRework 小循环自动回流（#2）', () => {
     async () => {
       const projectId = 'proj-cr-limits';
       const template = crReworkTemplate();
-      mocks.tool.results['cr'] = {
+      mocks.tool.results['code-review'] = {
         status: 'FAILED',
         artifacts: [],
         failure: { code: 'EXEC_FAILED', reason: 'verdict=reject', retryable: true },
@@ -317,14 +317,14 @@ describe('autoRework 小循环自动回流（#2）', () => {
         taskQueue: TASK_QUEUE,
         autoRework: true,
         // 全局默认 maxCrRejects=3，但 CR 阶段覆盖为 2 → 打回 2 次后停止
-        reworkLimits: { 'cr': { maxCrRejects: 2 } },
+        reworkLimits: { 'code-review': { maxCrRejects: 2 } },
       });
       const final = await handle.result();
-      expect(final.stages['cr']?.status).toBe('failed');
+      expect(final.stages['code-review']?.status).toBe('failed');
       // CR 打回 2 次（count 1,2 ≤ 2）后第 3 次超限（count=3 > 2）：不再自动回流
       expect(mocks.tool.calls.filter((c) => c.stageId === 'prepare').length).toBe(3);
       expect(mocks.tool.calls.filter((c) => c.stageId === 'build').length).toBe(3);
-      expect(mocks.tool.calls.filter((c) => c.stageId === 'cr').length).toBe(3);
+      expect(mocks.tool.calls.filter((c) => c.stageId === 'code-review').length).toBe(3);
     },
     TEST_TIMEOUT,
   );

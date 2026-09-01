@@ -1,0 +1,28 @@
+{
+  "contractVersion": "2.0.0",
+  "schema": "metrics.schema.json",
+  "capturedAt": "2026-09-01T02:09:47.483Z",
+  "signature": {
+    "type": "object",
+    "required": [
+      "durationMs",
+      "retries",
+      "tokens"
+    ],
+    "additionalProperties": false,
+    "properties": {
+      "tokens": {
+        "type": "integer",
+        "minimum": 0
+      },
+      "durationMs": {
+        "type": "integer",
+        "minimum": 0
+      },
+      "retries": {
+        "type": "integer",
+        "minimum": 0
+      }
+    }
+  }
+}

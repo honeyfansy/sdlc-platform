@@ -49,7 +49,7 @@ function manualLastTemplate(): FlowTemplate {
       { stageId: 'prepare', libraryRef: 'prepare', dependsOn: [], optional: false, mode: 'ai' },
       {
         stageId: 'build',
-        libraryRef: 'dev',
+        libraryRef: 'develop',
         dependsOn: [{ nodeId: 'prepare', waitFor: 'all' }],
         optional: false,
         mode: 'manual',

@@ -315,25 +315,25 @@ interface FlowTemplateFormValues {
  *  新建草稿时预填，用户可改。 */
 const DEFAULT_FLOW_NODES: FlowNodeFormValue[] = [
   { stageId: 'prepare', libraryRef: 'prepare', mode: 'manual', optional: false, dependsOn: [] },
-  { stageId: 'req', libraryRef: 'req', mode: 'manual', optional: false, dependsOn: ['prepare'] },
-  { stageId: 'arch', libraryRef: 'arch', mode: 'manual', optional: false, dependsOn: ['req'] },
-  { stageId: 'test-prep', libraryRef: 'test-prep', mode: 'ai', optional: true, dependsOn: ['req'] },
+  { stageId: 'requirement', libraryRef: 'requirement', mode: 'manual', optional: false, dependsOn: ['prepare'] },
+  { stageId: 'architecture', libraryRef: 'architecture', mode: 'manual', optional: false, dependsOn: ['requirement'] },
+  { stageId: 'test-strategy', libraryRef: 'test-strategy', mode: 'ai', optional: true, dependsOn: ['requirement'] },
   {
     stageId: 'test-case',
     libraryRef: 'test-case',
     mode: 'ai',
     optional: false,
-    dependsOn: ['req', 'arch', 'test-prep'],
+    dependsOn: ['requirement', 'architecture', 'test-strategy'],
   },
-  { stageId: 'dev', libraryRef: 'dev', mode: 'ai', optional: false, dependsOn: ['arch'] },
+  { stageId: 'develop', libraryRef: 'develop', mode: 'ai', optional: false, dependsOn: ['architecture'] },
   {
     stageId: 'test',
     libraryRef: 'test',
     mode: 'ai',
     optional: false,
-    dependsOn: ['dev', 'test-case'],
+    dependsOn: ['develop', 'test-case'],
   },
-  { stageId: 'doc', libraryRef: 'doc', mode: 'ai', optional: false, dependsOn: ['test'] },
+  { stageId: 'document', libraryRef: 'document', mode: 'ai', optional: false, dependsOn: ['test'] },
 ];
 
 const FLOW_STATUS_META: Record<FlowTemplateStatus, { color: string; label: string }> = {

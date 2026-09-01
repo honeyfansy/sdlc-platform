@@ -34,7 +34,7 @@ export type AccessMode = 'skip' | 'manual' | 'ai-assisted' | 'ai-driven'
 
 /** 单个阶段的接入深度标注：stageId → mode（+ 可选档位 tier）。 */
 export interface AccessProfileEntry {
-  /** 阶段 id（编排寻址键，如 'dev' / 'test'）。 */
+  /** 阶段 id（编排寻址键，如 'develop' / 'test'）。 */
   stageId: string
   /** 接入深度四态：skip=跳过 / manual=人工 / ai-assisted=AI辅助 / ai-driven=AI主导。 */
   mode: AccessMode

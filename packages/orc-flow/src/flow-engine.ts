@@ -22,16 +22,16 @@
  * 全量附带（向后兼容）。模板级声明字段（StageConfigOverride 加 requiredUpstreamTypes）
  * 留契约解冻后。
  *
- * 小循环自动回流（#2）：cr 产出 CodeReviewResult.verdict=reject（映射为 GATE_BLOCKED/FAILED）、
+ * 小循环自动回流（#2）：code-review 产出 CodeReviewResult.verdict=reject（映射为 GATE_BLOCKED/FAILED）、
  * test 产出 TestResultReport.failed>0（映射为 FAILED/GATE_BLOCKED）且失败可重试
  * （failure.retryable=true）时，若 FlowEngineOptions.autoRework=true（默认 false，向后兼容）
- * 则**免人工自动打回 dev 重跑**：applyResult 的 GATE_BLOCKED / FAILED retryable 分支检测到
+ * 则**免人工自动打回 develop 重跑**：applyResult 的 GATE_BLOCKED / FAILED retryable 分支检测到
  * 节点配置了 rejectToStepKey → 自动 rollbackTo(rejectToStepKey) 重跑（audit action='rollback'），
  * 受 maxRollbacks 防死循环（超限挂起人工，不再自动回退）。autoRework=false 时保持人工
  * submitDecision reject/request-changes 打回（小循环失败是判断策略：由执行体把
  * verdict=reject / failed>0 重写为 retryable 失败，引擎据此自动回流）。
  *
- * E1（CR 单独打回上限）：CR 阶段（stageId 含 'cr' 或 libraryRef='cr'）因 verdict=reject 打回
+ * E1（CR 单独打回上限）：CR 阶段（stageId 含 'code-review' 或 libraryRef='code-review'）因 verdict=reject 打回
  * （自动回流路径 + 人工 submitDecision reject 裁决路径）**单独计数**（crRejectCounts，
  * 独立于 rollbackCounts「回退开发次数」），超 FlowEngineOptions.maxCrRejects（默认 3）
  * → 挂起人工不再自动回流 / 打回开发，防「评审永远不过」死循环。
@@ -40,7 +40,7 @@
  * MVP 用注入的纯函数 FlowEngineOptions.resolveReworkLimits(stageId) => {maxRollbacks,
  * maxCrRejects}（缺省 undefined = 走全局默认，向后兼容）；rollbackTo（按目标阶段）与
  * CR 打回检查（按 CR 阶段）均经 reworkLimitsFor() 解析。模板侧数据源见 orc-config
- * stage-library.ts（cr/dev 节点 reworkLimits）+ createReworkLimitsResolver 工厂。
+ * stage-library.ts（code-review/develop 节点 reworkLimits）+ createReworkLimitsResolver 工厂。
  *
  * B2（前置校验）：transitionStage 手动流转 manual 阶段补「前置校验」——若注入 hookRuntime
  * 且当前阶段配置了 prevHooks，流转前先跑 prev hook 自检（查上游文档，collectUpstreamDocuments），
@@ -122,7 +122,7 @@ export interface FlowEngineOptions {
   maxRollbacks?: number;
   /**
    * CR 打回次数上限（E1：CR 单独打回上限，独立于 maxRollbacks）。
-   * CR 阶段（stageId 含 'cr' 或节点类型 libraryRef='cr' 识别）因 verdict=reject 打回
+   * CR 阶段（stageId 含 'code-review' 或节点类型 libraryRef='code-review' 识别）因 verdict=reject 打回
    * （自动回流路径 verdict=reject 映射 GATE_BLOCKED/FAILED retryable，或人工裁决路径
    * submitDecision reject）时**单独计数**；超过该次数即挂起人工不再自动回流/打回开发
    * （防「评审永远不过」死循环），与「回退开发次数」（rollbackCounts，maxRollbacks）
@@ -1135,9 +1135,9 @@ export class FlowEngineImpl implements FlowEngine {
           documents.push(
             ...docs.map((d) => ({ stageId: d.stageId, title: d.title, content: d.content })),
           );
-          // 缺口⑥/#6：从上游 arch 阶段的文档解析「给 AI 的架构 schema」（ArchitectureSchema JSON），
+          // 缺口⑥/#6：从上游 architecture 阶段的文档解析「给 AI 的架构 schema」（ArchitectureSchema JSON），
           // 直通 StageContext.archSchema（替代 sidecar 的 documents JSON 解析 hack）。
-          if (upstreamId === 'arch' && archSchema === undefined) {
+          if (upstreamId === 'architecture' && archSchema === undefined) {
             for (const d of docs) {
               try {
                 const parsed = JSON.parse(d.content) as ArchitectureSchema;
@@ -1167,7 +1167,7 @@ export class FlowEngineImpl implements FlowEngine {
     // C2：读阶段负责人用户名，填 archSchema.author（commit 作者，邮箱 username@pkfare.com）。
     if (archSchema !== undefined && this.stageOwnerSource !== undefined) {
       try {
-        const owner = await this.stageOwnerSource('arch', runtime.projectId);
+        const owner = await this.stageOwnerSource('architecture', runtime.projectId);
         if (owner !== undefined && archSchema.author === undefined) {
           archSchema = { ...archSchema, author: owner };
         }
@@ -1178,7 +1178,7 @@ export class FlowEngineImpl implements FlowEngine {
     return {
       projectId: runtime.projectId,
       // TODO(seams): 模板 stageId 为自由字符串，而 StageContext.stageId 收窄为阶段库
-      // 联合类型（'prepare'|'req'|...）。P1 用 as 断言；集成阶段需裁决是否放宽 StageContext。
+      // 联合类型（'prepare'|'requirement'|...）。P1 用 as 断言；集成阶段需裁决是否放宽 StageContext。
       stageId: stageId as StageContext['stageId'],
       stageInputs: inputs,
       ...(documents.length > 0 ? { documents } : {}),
@@ -1356,13 +1356,13 @@ function traceIdFor(workflowId: string, stageId: string | undefined): string {
 }
 
 /**
- * E1：CR 阶段判定 —— stageId 含 'cr' 或节点类型 libraryRef='cr'（阶段库先行，契约 libraryRef
- * 联合冻结暂不含 'cr'，此处按字符串比较，等价于 default-template.ts 的类型断言桥接）。
+ * E1：CR 阶段判定 —— stageId 含 'code-review' 或节点类型 libraryRef='code-review'
+ * （'code-review' 已正式纳入契约 StageNode.libraryRef 联合）。
  * 用于 CR 打回单独计数（maxCrRejects，独立于回退开发次数 maxRollbacks）。
  */
 function isCrStage(node: StageNode | undefined): boolean {
   if (node === undefined) return false;
-  return node.libraryRef === ('cr' as StageNode['libraryRef']) || node.stageId.includes('cr');
+  return node.libraryRef === 'code-review' || node.stageId.includes('code-review');
 }
 
 /**

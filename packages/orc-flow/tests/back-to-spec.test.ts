@@ -16,7 +16,7 @@ const TPL: FlowTemplate = {
   status: 'active',
   nodes: [
     { stageId: 'prepare', libraryRef: 'prepare', dependsOn: [], optional: false, mode: 'ai' },
-    { stageId: 'dev', libraryRef: 'dev', dependsOn: [{ nodeId: 'prepare', waitFor: 'all' }], optional: false, mode: 'ai' },
+    { stageId: 'develop', libraryRef: 'develop', dependsOn: [{ nodeId: 'prepare', waitFor: 'all' }], optional: false, mode: 'ai' },
   ],
 };
 
@@ -32,16 +32,16 @@ describe('back-to-spec（不可重试失败挂起 + 拍板）', () => {
     const h = createHarness({ resolveTemplate: async () => TPL });
     h.config.templates.set('dlc/bts@v1.0.0', TPL);
     h.tool.results.set('prepare', NON_RETRYABLE_FAIL);
-    h.tool.results.set('dev', successResult('dev'));
+    h.tool.results.set('develop', successResult('develop'));
 
     await h.engine.start({ projectId: PROJECT });
 
     // prepare 不可重试失败 → 挂起 back-to-spec-pending（而非 failed）
     let pipeline = h.engine.getPipeline(PROJECT);
     expect(pipeline.stages['prepare']?.status).toBe('back-to-spec-pending');
-    expect(pipeline.stages['dev']?.status).toBe('pending');
+    expect(pipeline.stages['develop']?.status).toBe('pending');
 
-    // Spec 修订人拍板 approve → 回流重做（prepare 改为成功重跑 → done → dev done）
+    // Spec 修订人拍板 approve → 回流重做（prepare 改为成功重跑 → done → develop done）
     h.tool.results.set('prepare', successResult('prepare'));
     await h.engine.submitDecision({
       requestId: 'a'.repeat(32),
@@ -52,14 +52,14 @@ describe('back-to-spec（不可重试失败挂起 + 拍板）', () => {
 
     pipeline = h.engine.getPipeline(PROJECT);
     expect(pipeline.stages['prepare']?.status).toBe('done');
-    expect(pipeline.stages['dev']?.status).toBe('done');
+    expect(pipeline.stages['develop']?.status).toBe('done');
   });
 
   it('不可重试失败 → back-to-spec-pending；reject 终止 → failed', async () => {
     const h = createHarness({ resolveTemplate: async () => TPL });
     h.config.templates.set('dlc/bts@v1.0.0', TPL);
     h.tool.results.set('prepare', NON_RETRYABLE_FAIL);
-    h.tool.results.set('dev', successResult('dev'));
+    h.tool.results.set('develop', successResult('develop'));
 
     await h.engine.start({ projectId: PROJECT });
     expect(h.engine.getPipeline(PROJECT).stages['prepare']?.status).toBe('back-to-spec-pending');

@@ -20,7 +20,7 @@ const PROJECT = 'vh-001';
 function rec(partial: Partial<ValidationRecord> & { id: string }): ValidationRecord {
   return {
     projectId: PROJECT,
-    stageId: 'req',
+    stageId: 'requirement',
     traceId: 'a'.repeat(32),
     outcome: 'pass',
     violations: [],
@@ -51,9 +51,9 @@ describe('InMemoryValidationHistory（append-only 校验历史）', () => {
     expect(byProject.map((r) => r.id)).toEqual(['r2', 'r1']);
 
     // listByStage：精确过滤
-    const byStage = await history.listByStage(PROJECT, 'req');
+    const byStage = await history.listByStage(PROJECT, 'requirement');
     expect(byStage.map((r) => r.id)).toEqual(['r2', 'r1']);
-    expect(await history.listByStage(PROJECT, 'arch')).toEqual([]);
+    expect(await history.listByStage(PROJECT, 'architecture')).toEqual([]);
   });
 
   it('同时间戳按写入序倒序（后写入的更新，新→旧语义）', async () => {
@@ -111,11 +111,11 @@ describe('FlowEngineImpl 校验历史接线（缺口⑤）', () => {
 
   it('门禁 pass 点：decision=flag → outcome=flag（标记风险但放行 done）', async () => {
     const h = createHarness();
-    h.gate.decisions.set(`${PROJECT}:dev`, 'flag');
+    h.gate.decisions.set(`${PROJECT}:develop`, 'flag');
     await h.engine.start({ projectId: PROJECT });
 
-    expect(h.engine.getPipeline(PROJECT).stages.dev?.status).toBe('done');
-    const devRecords = await h.validationHistory.listByStage(PROJECT, 'dev');
+    expect(h.engine.getPipeline(PROJECT).stages.develop?.status).toBe('done');
+    const devRecords = await h.validationHistory.listByStage(PROJECT, 'develop');
     expect(devRecords.some((r) => r.outcome === 'flag')).toBe(true);
   });
 
@@ -128,8 +128,8 @@ describe('FlowEngineImpl 校验历史接线（缺口⑤）', () => {
       status: 'active',
       nodes: [
         {
-          stageId: 'req',
-          libraryRef: 'req',
+          stageId: 'requirement',
+          libraryRef: 'requirement',
           dependsOn: [],
           optional: false,
           mode: 'manual',
@@ -141,7 +141,7 @@ describe('FlowEngineImpl 校验历史接线（缺口⑤）', () => {
     {
       const h = createHarness({ resolveTemplate: async () => TPL, gateManualStages: true });
       h.config.templates.set('dlc/vh-manual@v1.0.0', TPL);
-      h.hooks.results.set('post:req', {
+      h.hooks.results.set('post:requirement', {
         ok: false,
         violations: ['validate:req-doc: 缺少验收标准'],
       });
@@ -149,11 +149,11 @@ describe('FlowEngineImpl 校验历史接线（缺口⑤）', () => {
       await h.engine.transitionStage({
         requestId: 'e'.repeat(32),
         projectId: PROJECT,
-        stageId: 'req',
+        stageId: 'requirement',
       });
 
-      expect(h.engine.getPipeline(PROJECT).stages.req?.status).toBe('blocked');
-      const block = await h.validationHistory.listByStage(PROJECT, 'req');
+      expect(h.engine.getPipeline(PROJECT).stages.requirement?.status).toBe('blocked');
+      const block = await h.validationHistory.listByStage(PROJECT, 'requirement');
       expect(block[0]?.outcome).toBe('block');
       expect(block[0]?.decidedBy).toBe('hook');
       expect(block[0]?.violations).toEqual(['validate:req-doc: 缺少验收标准']);
@@ -166,11 +166,11 @@ describe('FlowEngineImpl 校验历史接线（缺口⑤）', () => {
       await h.engine.transitionStage({
         requestId: 'f'.repeat(32),
         projectId: PROJECT,
-        stageId: 'req',
+        stageId: 'requirement',
       });
 
-      expect(h.engine.getPipeline(PROJECT).stages.req?.status).toBe('done');
-      const pass = await h.validationHistory.listByStage(PROJECT, 'req');
+      expect(h.engine.getPipeline(PROJECT).stages.requirement?.status).toBe('done');
+      const pass = await h.validationHistory.listByStage(PROJECT, 'requirement');
       expect(pass[0]?.outcome).toBe('pass');
       expect(pass[0]?.decidedBy).toBe('hook');
     }

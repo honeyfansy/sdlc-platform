@@ -22,9 +22,9 @@ async function seedCoverageStore(
   mapping: AcMapping,
 ): Promise<{ baselineRef: ReturnType<typeof makeArtifact>; mappingRef: ReturnType<typeof makeArtifact> }> {
   const baselineRef = makeArtifact({
-    artifactId: 'req-baseline',
+    artifactId: 'requirement-baseline',
     type: 'req-doc',
-    stage: 'req',
+    stage: 'requirement',
     version: baseline.version,
   });
   const mappingRef = makeArtifact({ artifactId: 'tc-mapping', type: 'test-case', stage: 'test-case' });

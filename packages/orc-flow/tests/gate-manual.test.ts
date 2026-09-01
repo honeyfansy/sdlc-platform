@@ -17,8 +17,8 @@ const TPL: FlowTemplate = {
   nodes: [
     { stageId: 'prepare', libraryRef: 'prepare', dependsOn: [], optional: false, mode: 'manual' },
     {
-      stageId: 'dev',
-      libraryRef: 'dev',
+      stageId: 'develop',
+      libraryRef: 'develop',
       dependsOn: [{ nodeId: 'prepare', waitFor: 'all' }],
       optional: false,
       mode: 'ai',
@@ -35,7 +35,7 @@ describe('门控调度（gateManualStages=true）', () => {
 
     let p = h.engine.getPipeline(PROJECT);
     expect(p.stages['prepare']?.status).toBe('pending'); // manual 不自动跑
-    expect(p.stages['dev']?.status).toBe('pending'); // prepare 未 done，dev 不 ready
+    expect(p.stages['develop']?.status).toBe('pending'); // prepare 未 done，develop 不 ready
 
     // 手动流转 prepare
     await h.engine.transitionStage({
@@ -46,7 +46,7 @@ describe('门控调度（gateManualStages=true）', () => {
 
     p = h.engine.getPipeline(PROJECT);
     expect(p.stages['prepare']?.status).toBe('done');
-    expect(p.stages['dev']?.status).toBe('done'); // advance 自动推进 dev（ai）
+    expect(p.stages['develop']?.status).toBe('done'); // advance 自动推进 develop（ai）
   });
 
   it('transitionStage 对 ai 阶段抛错（门控只针对 manual 阶段）', async () => {
@@ -55,7 +55,7 @@ describe('门控调度（gateManualStages=true）', () => {
     await h.engine.start({ projectId: PROJECT });
 
     await expect(
-      h.engine.transitionStage({ requestId: 'b'.repeat(32), projectId: PROJECT, stageId: 'dev' }),
+      h.engine.transitionStage({ requestId: 'b'.repeat(32), projectId: PROJECT, stageId: 'develop' }),
     ).rejects.toThrow(/仅允许 manual 阶段/);
   });
 
@@ -83,6 +83,6 @@ describe('门控调度（gateManualStages=true）', () => {
 
     const p = h.engine.getPipeline(PROJECT);
     expect(p.stages['prepare']?.status).toBe('done'); // 默认全自动
-    expect(p.stages['dev']?.status).toBe('done');
+    expect(p.stages['develop']?.status).toBe('done');
   });
 });

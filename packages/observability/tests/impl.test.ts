@@ -29,11 +29,11 @@ function ev(over: Partial<TraceEvent> & { spanId: string }): TraceEvent {
 /** 一次完整 span 树事件流（1 stage-start + 1 gate + 1 human-gate + 1 tool-call + 1 stage-end） */
 function fullTrace(): TraceEvent[] {
   return [
-    ev({ spanId: 'stage-1', type: 'stage-start', stageId: 'req' }),
-    ev({ spanId: 'gate-1', type: 'gate', parentSpanId: 'stage-1', stageId: 'req' }),
-    ev({ spanId: 'hg-1', type: 'human-gate', parentSpanId: 'stage-1', stageId: 'req' }),
-    ev({ spanId: 'tc-1', type: 'tool-call', parentSpanId: 'hg-1', stageId: 'req' }),
-    ev({ spanId: 'stage-1-end', type: 'stage-end', parentSpanId: 'stage-1', stageId: 'req' }),
+    ev({ spanId: 'stage-1', type: 'stage-start', stageId: 'requirement' }),
+    ev({ spanId: 'gate-1', type: 'gate', parentSpanId: 'stage-1', stageId: 'requirement' }),
+    ev({ spanId: 'hg-1', type: 'human-gate', parentSpanId: 'stage-1', stageId: 'requirement' }),
+    ev({ spanId: 'tc-1', type: 'tool-call', parentSpanId: 'hg-1', stageId: 'requirement' }),
+    ev({ spanId: 'stage-1-end', type: 'stage-end', parentSpanId: 'stage-1', stageId: 'requirement' }),
   ];
 }
 
@@ -93,9 +93,9 @@ describe('ObservabilityImpl.flush → JSONL 落盘', () => {
     tmpDirs.push(dir);
     const impl = new ObservabilityImpl({ sink: new FileJsonlSink({ dir }), exporter: new MockOtlpExporter() });
 
-    await impl.emit(ev({ spanId: 's1', type: 'stage-start', stageId: 'req' }));
+    await impl.emit(ev({ spanId: 's1', type: 'stage-start', stageId: 'requirement' }));
     await impl.flush();
-    await impl.emit(ev({ spanId: 'g1', type: 'gate', parentSpanId: 's1', stageId: 'req' }));
+    await impl.emit(ev({ spanId: 'g1', type: 'gate', parentSpanId: 's1', stageId: 'requirement' }));
 
     const summary = await impl.summarize('tr-1');
     expect(summary.eventCounts).toEqual({ stage: 1, gate: 1, humanGate: 0, toolCall: 0 });
@@ -123,8 +123,8 @@ describe('ObservabilityImpl 旁路语义', () => {
   it('坏 parent / 重复 spanId 事件：emit 不抛错，事件仍计数，问题记入 diagnostics', async () => {
     const impl = new ObservabilityImpl({ sink: new MemoryJsonlSink(), exporter: new MockOtlpExporter() });
     await impl.emit(ev({ spanId: 'orphan', type: 'tool-call', parentSpanId: 'ghost' }));
-    await impl.emit(ev({ spanId: 'dup', type: 'stage-start', stageId: 'req' }));
-    await impl.emit(ev({ spanId: 'dup', type: 'stage-end', stageId: 'req' }));
+    await impl.emit(ev({ spanId: 'dup', type: 'stage-start', stageId: 'requirement' }));
+    await impl.emit(ev({ spanId: 'dup', type: 'stage-end', stageId: 'requirement' }));
 
     // 事实文件计数权威源：结构违规事件仍计入（不丢事件）
     const summary = await impl.summarize('tr-1');
@@ -140,7 +140,7 @@ describe('ObservabilityImpl 旁路语义', () => {
     const sink = new MemoryJsonlSink();
     const impl = new ObservabilityImpl({ sink, exporter: new MockOtlpExporter(), bufferLimit: 2 });
 
-    await impl.emit(ev({ spanId: 'a', type: 'stage-start', stageId: 'req' }));
+    await impl.emit(ev({ spanId: 'a', type: 'stage-start', stageId: 'requirement' }));
     await impl.emit(ev({ spanId: 'b', type: 'gate', parentSpanId: 'a' }));
     await impl.emit(ev({ spanId: 'c', type: 'tool-call', parentSpanId: 'a' }));
 

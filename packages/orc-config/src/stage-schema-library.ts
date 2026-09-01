@@ -4,7 +4,7 @@
  * 契约（已冻结，零变更）：StageSchemaDefinition { id, stageId, name?, schemaContent, author?, version? }，
  * schemaContent 为 JSON Schema 字符串（字段用中文 title 描述）。
  *
- * 本文件内置 7 个核心阶段各一套默认 schema（prepare/req/arch/dev/cr/test/doc），
+ * 本文件内置 7 个核心阶段各一套默认 schema（prepare/requirement/architecture/develop/code-review/test/document），
  * 是「默认一套」的底座；StageContext.stageSchema 由 orc-flow 经 stageSchemaSource
  * （组合根 compose.ts 接线）填充，供 sidecar 按定义交接结构化信息。
  *
@@ -42,7 +42,7 @@ const PREPARE_SCHEMA = `{
   "required": ["goal", "scope", "assumptions", "risks"]
 }`;
 
-/** req：用户故事/验收标准/矛盾点 */
+/** requirement：用户故事/验收标准/矛盾点 */
 const REQ_SCHEMA = `{
   "$schema": "http://json-schema.org/draft-07/schema#",
   "type": "object",
@@ -80,7 +80,7 @@ const REQ_SCHEMA = `{
   "required": ["userStories", "acceptanceCriteria", "conflicts"]
 }`;
 
-/** arch：工程/git 仓库/分支/测试依赖/构建命令/author（与已冻结 ArchitectureSchema 字段对齐） */
+/** architecture：工程/git 仓库/分支/测试依赖/构建命令/author（与已冻结 ArchitectureSchema 字段对齐） */
 const ARCH_SCHEMA = `{
   "$schema": "http://json-schema.org/draft-07/schema#",
   "type": "object",
@@ -98,7 +98,7 @@ const ARCH_SCHEMA = `{
   "required": ["projectId", "repo", "branch"]
 }`;
 
-/** dev：代码结构/接口/依赖/变更文件清单 */
+/** develop：代码结构/接口/依赖/变更文件清单 */
 const DEV_SCHEMA = `{
   "$schema": "http://json-schema.org/draft-07/schema#",
   "type": "object",
@@ -138,7 +138,7 @@ const DEV_SCHEMA = `{
   "required": ["codeStructure", "interfaces", "dependencies", "changedFiles"]
 }`;
 
-/** cr：评审要点/对照需求与验收标准/检查清单 */
+/** code-review：评审要点/对照需求与验收标准/检查清单 */
 const CR_SCHEMA = `{
   "$schema": "http://json-schema.org/draft-07/schema#",
   "type": "object",
@@ -208,7 +208,7 @@ const TEST_SCHEMA = `{
   "required": ["testScope", "coverageThresholds", "releaseCriteria"]
 }`;
 
-/** doc：归档清单/目标仓库/归档文件列表 */
+/** document：归档清单/目标仓库/归档文件列表 */
 const DOC_SCHEMA = `{
   "$schema": "http://json-schema.org/draft-07/schema#",
   "type": "object",
@@ -240,12 +240,12 @@ const DOC_SCHEMA = `{
  */
 export const DEFAULT_STAGE_SCHEMAS: readonly StageSchemaDefinition[] = [
   { id: 'stage-schema/prepare', stageId: 'prepare', name: '准备 schema', version: 'v1.0.0', schemaContent: PREPARE_SCHEMA },
-  { id: 'stage-schema/req', stageId: 'req', name: '需求 schema', version: 'v1.0.0', schemaContent: REQ_SCHEMA },
-  { id: 'stage-schema/arch', stageId: 'arch', name: '架构/设计 schema', version: 'v1.0.0', schemaContent: ARCH_SCHEMA },
-  { id: 'stage-schema/dev', stageId: 'dev', name: '开发 schema', version: 'v1.0.0', schemaContent: DEV_SCHEMA },
-  { id: 'stage-schema/cr', stageId: 'cr', name: '代码评审 schema', version: 'v1.0.0', schemaContent: CR_SCHEMA },
+  { id: 'stage-schema/requirement', stageId: 'requirement', name: '需求 schema', version: 'v1.0.0', schemaContent: REQ_SCHEMA },
+  { id: 'stage-schema/architecture', stageId: 'architecture', name: '架构/设计 schema', version: 'v1.0.0', schemaContent: ARCH_SCHEMA },
+  { id: 'stage-schema/develop', stageId: 'develop', name: '开发 schema', version: 'v1.0.0', schemaContent: DEV_SCHEMA },
+  { id: 'stage-schema/code-review', stageId: 'code-review', name: '代码评审 schema', version: 'v1.0.0', schemaContent: CR_SCHEMA },
   { id: 'stage-schema/test', stageId: 'test', name: '测试 schema', version: 'v1.0.0', schemaContent: TEST_SCHEMA },
-  { id: 'stage-schema/doc', stageId: 'doc', name: '文档 schema', version: 'v1.0.0', schemaContent: DOC_SCHEMA },
+  { id: 'stage-schema/document', stageId: 'document', name: '文档 schema', version: 'v1.0.0', schemaContent: DOC_SCHEMA },
 ];
 
 /** 默认 schema 定义按 stageId 索引（getDefaultStageSchema 的查找底表）。 */

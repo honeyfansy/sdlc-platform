@@ -322,13 +322,14 @@ class StageConfigOverride(BaseModel):
 
 class StageId(Enum):
     PREPARE = 'prepare'
-    REQ = 'req'
-    ARCH = 'arch'
-    TEST_PREP = 'test-prep'
+    REQUIREMENT = 'requirement'
+    ARCHITECTURE = 'architecture'
+    TEST_STRATEGY = 'test-strategy'
     TEST_CASE = 'test-case'
-    DEV = 'dev'
+    DEVELOP = 'develop'
+    CODE_REVIEW = 'code-review'
     TEST = 'test'
-    DOC = 'doc'
+    DOCUMENT = 'document'
     CICD = 'cicd'
 
 

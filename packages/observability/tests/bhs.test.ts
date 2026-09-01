@@ -155,9 +155,9 @@ describe('computeDimensions（五独立分，0-100，不带权重）', () => {
 describe('extractBhsInputs（事件流 → 5 类指标，MVP 映射，行业命名）', () => {
   it('干净执行：无回退、步数不超预估、token 低于基线 → 全 0', () => {
     const events = [
-      ev({ spanId: 's1', type: 'stage-start', stageId: 'req' }),
-      ev({ spanId: 'tc1', type: 'tool-call', parentSpanId: 's1', stageId: 'req', metrics: { tokens: 100 } }),
-      ev({ spanId: 's1e', type: 'stage-end', parentSpanId: 's1', stageId: 'req', status: 'SUCCESS' }),
+      ev({ spanId: 's1', type: 'stage-start', stageId: 'requirement' }),
+      ev({ spanId: 'tc1', type: 'tool-call', parentSpanId: 's1', stageId: 'requirement', metrics: { tokens: 100 } }),
+      ev({ spanId: 's1e', type: 'stage-end', parentSpanId: 's1', stageId: 'requirement', status: 'SUCCESS' }),
     ];
     // actualSteps = stage-start 1 + tool-call 1 = 2；预估 = 去重 stage 1 + 1 = 2 → stepEfficiency=0
     expect(extractBhsInputs(events, { tokenBaseline: 500 })).toEqual(ZERO);
@@ -175,10 +175,10 @@ describe('extractBhsInputs（事件流 → 5 类指标，MVP 映射，行业命�
 
   it('planAdherence：同一 stage 再次进入 → 每次重入计 1（方案切回 / loop）', () => {
     const events = [
-      ev({ spanId: 's1', type: 'stage-start', stageId: 'req' }),
-      ev({ spanId: 's1e', type: 'stage-end', parentSpanId: 's1', stageId: 'req' }),
-      ev({ spanId: 's2', type: 'stage-start', stageId: 'req' }), // 第 2 次进入 req
-      ev({ spanId: 's3', type: 'stage-start', stageId: 'req' }), // 第 3 次进入 req
+      ev({ spanId: 's1', type: 'stage-start', stageId: 'requirement' }),
+      ev({ spanId: 's1e', type: 'stage-end', parentSpanId: 's1', stageId: 'requirement' }),
+      ev({ spanId: 's2', type: 'stage-start', stageId: 'requirement' }), // 第 2 次进入 requirement
+      ev({ spanId: 's3', type: 'stage-start', stageId: 'requirement' }), // 第 3 次进入 requirement
     ];
     const inputs = extractBhsInputs(events);
     expect(inputs.planAdherence).toBe(2);
@@ -186,17 +186,17 @@ describe('extractBhsInputs（事件流 → 5 类指标，MVP 映射，行业命�
 
   it('toolRepetition：stage-end 状态 FAILED/ERROR → 实现回退计数', () => {
     const events = [
-      ev({ spanId: 's1', type: 'stage-start', stageId: 'dev' }),
-      ev({ spanId: 's1e', type: 'stage-end', parentSpanId: 's1', stageId: 'dev', status: 'FAILED' }),
-      ev({ spanId: 's2', type: 'stage-start', stageId: 'dev' }),
-      ev({ spanId: 's2e', type: 'stage-end', parentSpanId: 's2', stageId: 'dev', status: 'SUCCESS' }),
+      ev({ spanId: 's1', type: 'stage-start', stageId: 'develop' }),
+      ev({ spanId: 's1e', type: 'stage-end', parentSpanId: 's1', stageId: 'develop', status: 'FAILED' }),
+      ev({ spanId: 's2', type: 'stage-start', stageId: 'develop' }),
+      ev({ spanId: 's2e', type: 'stage-end', parentSpanId: 's2', stageId: 'develop', status: 'SUCCESS' }),
     ];
     expect(extractBhsInputs(events).toolRepetition).toBe(1);
   });
 
   it('toolHallucination：tool-call 状态 error/failed → 幻觉回退计数（大小写不敏感）', () => {
     const events = [
-      ev({ spanId: 's1', type: 'stage-start', stageId: 'req' }),
+      ev({ spanId: 's1', type: 'stage-start', stageId: 'requirement' }),
       ev({ spanId: 'tc1', type: 'tool-call', parentSpanId: 's1', status: 'error' }),
       ev({ spanId: 'tc2', type: 'tool-call', parentSpanId: 's1', status: 'FAILED' }),
       ev({ spanId: 'tc3', type: 'tool-call', parentSpanId: 's1', status: 'ok' }),
@@ -208,8 +208,8 @@ describe('extractBhsInputs（事件流 → 5 类指标，MVP 映射，行业命�
   it('stepEfficiency：实际步数超预估 → 超出部分；estimatedSteps 可配置', () => {
     // actualSteps = 2 stage-start + 3 tool-call = 5；预估默认 = 去重 stage 数 2 + 1 = 3 → 2
     const events = [
-      ev({ spanId: 'a', type: 'stage-start', stageId: 'req' }),
-      ev({ spanId: 'b', type: 'stage-start', stageId: 'arch' }),
+      ev({ spanId: 'a', type: 'stage-start', stageId: 'requirement' }),
+      ev({ spanId: 'b', type: 'stage-start', stageId: 'architecture' }),
       ev({ spanId: 'c', type: 'tool-call', parentSpanId: 'a' }),
       ev({ spanId: 'd', type: 'tool-call', parentSpanId: 'a' }),
       ev({ spanId: 'e', type: 'tool-call', parentSpanId: 'b' }),
@@ -220,7 +220,7 @@ describe('extractBhsInputs（事件流 → 5 类指标，MVP 映射，行业命�
 
   it('tokenAnomaly：token 超基线 → 每 tokensPerUnit 计 1 单位', () => {
     const events = [
-      ev({ spanId: 'a', type: 'stage-start', stageId: 'req' }),
+      ev({ spanId: 'a', type: 'stage-start', stageId: 'requirement' }),
       ev({ spanId: 'b', type: 'tool-call', parentSpanId: 'a', metrics: { tokens: 1500 } }),
       ev({ spanId: 'c', type: 'tool-call', parentSpanId: 'a', metrics: { tokens: 900 } }),
     ];
@@ -236,8 +236,8 @@ describe('extractBhsInputs（事件流 → 5 类指标，MVP 映射，行业命�
 describe('computeBhsFromEvents（一步到位：总分 + 五独立分 + 输入）', () => {
   it('总分 + 五独立分 + 输入同出', () => {
     const events = [
-      ev({ spanId: 's1', type: 'stage-start', stageId: 'req' }),
-      ev({ spanId: 's1e', type: 'stage-end', parentSpanId: 's1', stageId: 'req', status: 'FAILED' }),
+      ev({ spanId: 's1', type: 'stage-start', stageId: 'requirement' }),
+      ev({ spanId: 's1e', type: 'stage-end', parentSpanId: 's1', stageId: 'requirement', status: 'FAILED' }),
     ];
     const result = computeBhsFromEvents(events);
     // toolRepetition=1 → -20；actual=1, est=2 → stepEfficiency=0；score=80
@@ -249,8 +249,8 @@ describe('computeBhsFromEvents（一步到位：总分 + 五独立分 + 输入�
 
   it('权重可透传（可配置权重链路）', () => {
     const events = [
-      ev({ spanId: 's1', type: 'stage-start', stageId: 'req' }),
-      ev({ spanId: 's1e', type: 'stage-end', parentSpanId: 's1', stageId: 'req', status: 'FAILED' }),
+      ev({ spanId: 's1', type: 'stage-start', stageId: 'requirement' }),
+      ev({ spanId: 's1e', type: 'stage-end', parentSpanId: 's1', stageId: 'requirement', status: 'FAILED' }),
     ];
     // toolRepetition 权重 50 → 100 - 50 = 50
     expect(computeBhsFromEvents(events, {}, { toolRepetition: 50 }).score).toBe(50);

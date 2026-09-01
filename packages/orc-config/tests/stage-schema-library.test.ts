@@ -1,5 +1,5 @@
 /**
- * C1 默认阶段 schema 定义：7 个核心阶段各一套（prepare/req/arch/dev/cr/test/doc），
+ * C1 默认阶段 schema 定义：7 个核心阶段各一套（prepare/requirement/architecture/develop/code-review/test/document），
  * schemaContent 为简化 JSON Schema（字段中文 title）；getDefaultStageSchema 按 stageId 命中，
  * 未定义阶段返回 undefined（引擎旁路）。
  */
@@ -9,8 +9,8 @@ import {
   getDefaultStageSchema,
 } from '../src/stage-schema-library.js';
 
-/** C1 默认 schema 覆盖的 7 个核心阶段（与任务清单一致，不含 test-prep/test-case/cicd）。 */
-const STAGE_IDS = ['prepare', 'req', 'arch', 'dev', 'cr', 'test', 'doc'] as const;
+/** C1 默认 schema 覆盖的 7 个核心阶段（与任务清单一致，不含 test-strategy/test-case/cicd）。 */
+const STAGE_IDS = ['prepare', 'requirement', 'architecture', 'develop', 'code-review', 'test', 'document'] as const;
 
 describe('C1 默认阶段 schema 定义', () => {
   it('恰好 7 个核心阶段各一份默认 schema 定义', () => {
@@ -52,7 +52,7 @@ describe('C1 默认阶段 schema 定义', () => {
   });
 
   it('getDefaultStageSchema 对未定义阶段返回 undefined（引擎旁路不阻断）', () => {
-    expect(getDefaultStageSchema('test-prep')).toBeUndefined();
+    expect(getDefaultStageSchema('test-strategy')).toBeUndefined();
     expect(getDefaultStageSchema('test-case')).toBeUndefined();
     expect(getDefaultStageSchema('cicd')).toBeUndefined();
     expect(getDefaultStageSchema('unknown-stage')).toBeUndefined();
@@ -62,14 +62,14 @@ describe('C1 默认阶段 schema 定义', () => {
     const fields = (stageId: string): string[] =>
       Object.keys(JSON.parse(getDefaultStageSchema(stageId)!.schemaContent).properties as object);
     expect(fields('prepare')).toEqual(expect.arrayContaining(['goal', 'scope', 'assumptions', 'risks']));
-    expect(fields('req')).toEqual(expect.arrayContaining(['userStories', 'acceptanceCriteria', 'conflicts']));
-    // arch 与已冻结 ArchitectureSchema 对齐：工程/git 仓库/分支/测试依赖/构建命令/author
-    expect(fields('arch')).toEqual(
+    expect(fields('requirement')).toEqual(expect.arrayContaining(['userStories', 'acceptanceCriteria', 'conflicts']));
+    // architecture 与已冻结 ArchitectureSchema 对齐：工程/git 仓库/分支/测试依赖/构建命令/author
+    expect(fields('architecture')).toEqual(
       expect.arrayContaining(['projectId', 'repo', 'branch', 'services', 'buildCommand', 'author']),
     );
-    expect(fields('dev')).toEqual(expect.arrayContaining(['codeStructure', 'interfaces', 'dependencies', 'changedFiles']));
-    expect(fields('cr')).toEqual(expect.arrayContaining(['reviewFocus', 'requirementMapping', 'checklist']));
+    expect(fields('develop')).toEqual(expect.arrayContaining(['codeStructure', 'interfaces', 'dependencies', 'changedFiles']));
+    expect(fields('code-review')).toEqual(expect.arrayContaining(['reviewFocus', 'requirementMapping', 'checklist']));
     expect(fields('test')).toEqual(expect.arrayContaining(['testScope', 'coverageThresholds', 'releaseCriteria']));
-    expect(fields('doc')).toEqual(expect.arrayContaining(['archiveChecklist', 'targetRepo', 'archivedFiles']));
+    expect(fields('document')).toEqual(expect.arrayContaining(['archiveChecklist', 'targetRepo', 'archivedFiles']));
   });
 });

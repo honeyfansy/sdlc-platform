@@ -11,10 +11,10 @@ function makeInput(overrides: Partial<L3EvaluationInput> = {}): L3EvaluationInpu
   return {
     evaluatorRef: 'l3-evaluator/v1',
     artifacts: [makeArtifact()],
-    basedOn: { req: 'REQ-001', arch: 'ADR-003' },
+    basedOn: { requirement: 'REQ-001', architecture: 'ADR-003' },
     stageInputs: [
-      makeArtifact({ artifactId: 'req', type: 'req-doc', stage: 'req' }),
-      makeArtifact({ artifactId: 'arch', type: 'arch-doc', stage: 'arch' }),
+      makeArtifact({ artifactId: 'requirement', type: 'req-doc', stage: 'requirement' }),
+      makeArtifact({ artifactId: 'architecture', type: 'arch-doc', stage: 'architecture' }),
     ],
     projectId: 'proj-p1',
     stageId: 'test-case',
@@ -69,7 +69,7 @@ describe('writeL3Evidence — F-405 证据链', () => {
       score: 45,
       risk: 'high' as const,
       flagged: true,
-      reasoning: 'mock: 输入 req 未在 based_on 中登记',
+      reasoning: 'mock: 输入 requirement 未在 based_on 中登记',
       model: 'mock-llm/deterministic-v1',
       promptVersion: 'prompt/l3-gate/mock-v1',
     };
@@ -78,7 +78,7 @@ describe('writeL3Evidence — F-405 证据链', () => {
       artifacts: [makeArtifact()],
       evaluatorRef: 'l3-evaluator/v1',
       evaluation,
-      basedOn: { req: 'REQ-001' },
+      basedOn: { requirement: 'REQ-001' },
     });
 
     expect(result.ref).toBe('evidence/l3/test-case/art-0001/1.json');
@@ -89,12 +89,12 @@ describe('writeL3Evidence — F-405 证据链', () => {
     expect(record.evaluatorRef).toBe('l3-evaluator/v1');
     expect(record.model).toBe('mock-llm/deterministic-v1');
     expect(record.promptVersion).toBe('prompt/l3-gate/mock-v1');
-    expect(record.inputs).toEqual({ req: 'REQ-001' });
+    expect(record.inputs).toEqual({ requirement: 'REQ-001' });
     expect(record.rawOutput).toEqual({
       score: 45,
       risk: 'high',
       flagged: true,
-      reasoning: 'mock: 输入 req 未在 based_on 中登记',
+      reasoning: 'mock: 输入 requirement 未在 based_on 中登记',
     });
     expect(record.ruleOverrides).toEqual([]);
     expect(record.createdAt).toBeDefined();
@@ -103,12 +103,12 @@ describe('writeL3Evidence — F-405 证据链', () => {
   it('无产物时 evidenceRef 用 all 作 artifactId 占位', async () => {
     const store = new MemoryArtifactStore();
     const result = await writeL3Evidence(store, {
-      stageId: 'dev',
+      stageId: 'develop',
       artifacts: [],
       evaluatorRef: 'l3-evaluator/v1',
       evaluation: { score: 0, risk: 'high', flagged: true, reasoning: 'mock: 无产物可评估' },
       basedOn: {},
     });
-    expect(result.ref).toBe('evidence/l3/dev/all/1.json');
+    expect(result.ref).toBe('evidence/l3/develop/all/1.json');
   });
 });

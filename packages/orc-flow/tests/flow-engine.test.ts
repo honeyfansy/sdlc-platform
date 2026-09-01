@@ -28,7 +28,7 @@ function decision(
   return {
     requestId: opts.requestId ?? `req-${d}-${Math.random().toString(36).slice(2)}`,
     projectId: PROJECT,
-    stageId: 'dev',
+    stageId: 'develop',
     decision: {
       decision: d,
       reviewer: opts.reviewer ?? 'u1',
@@ -82,8 +82,8 @@ describe('start（实例化 + 防双跑）', () => {
       scope: 'team',
       status: 'active',
       nodes: [
-        { stageId: 'a', libraryRef: 'req', dependsOn: [{ nodeId: 'b', waitFor: 'all' }], optional: false, mode: 'ai' },
-        { stageId: 'b', libraryRef: 'arch', dependsOn: [{ nodeId: 'a', waitFor: 'all' }], optional: false, mode: 'ai' },
+        { stageId: 'a', libraryRef: 'requirement', dependsOn: [{ nodeId: 'b', waitFor: 'all' }], optional: false, mode: 'ai' },
+        { stageId: 'b', libraryRef: 'architecture', dependsOn: [{ nodeId: 'a', waitFor: 'all' }], optional: false, mode: 'ai' },
       ],
     };
     const h = createHarness({ resolveTemplate: async () => cyclic });
@@ -109,11 +109,11 @@ describe('start（实例化 + 防双跑）', () => {
       status: 'active',
       nodes: [
         { stageId: 'prepare', libraryRef: 'prepare', dependsOn: [], optional: false, mode: 'manual' },
-        { stageId: 'req', libraryRef: 'req', dependsOn: [{ nodeId: 'prepare', waitFor: 'all' }], optional: false, mode: 'manual' },
+        { stageId: 'requirement', libraryRef: 'requirement', dependsOn: [{ nodeId: 'prepare', waitFor: 'all' }], optional: false, mode: 'manual' },
         {
-          stageId: 'test-prep',
-          libraryRef: 'test-prep',
-          dependsOn: [{ nodeId: 'req', waitFor: 'any' }],
+          stageId: 'test-strategy',
+          libraryRef: 'test-strategy',
+          dependsOn: [{ nodeId: 'requirement', waitFor: 'any' }],
           optional: true,
           mode: 'skip',
         },
@@ -121,8 +121,8 @@ describe('start（实例化 + 防双跑）', () => {
           stageId: 'test-case',
           libraryRef: 'test-case',
           dependsOn: [
-            { nodeId: 'req', waitFor: 'all' },
-            { nodeId: 'test-prep', waitFor: 'any', optional: true },
+            { nodeId: 'requirement', waitFor: 'all' },
+            { nodeId: 'test-strategy', waitFor: 'any', optional: true },
           ],
           optional: false,
           mode: 'ai',
@@ -133,7 +133,7 @@ describe('start（实例化 + 防双跑）', () => {
     h.config.templates.set('dlc/skip-flow@v1.0.0', skipTemplate);
     await h.engine.start({ projectId: PROJECT });
     const stages = h.engine.getPipeline(PROJECT).stages;
-    expect(stages['test-prep']?.status).toBe('skipped');
+    expect(stages['test-strategy']?.status).toBe('skipped');
     expect(stages['test-case']?.status).toBe('done');
   });
 });
@@ -141,119 +141,119 @@ describe('start（实例化 + 防双跑）', () => {
 describe('retryStage（重跑信号 I-07）', () => {
   it('门禁打回 blocked → retry-stage 重执行 → done，attempts+1，下游继续', async () => {
     const h = createHarness();
-    h.gate.decisions.set(`${PROJECT}:dev`, 'block');
+    h.gate.decisions.set(`${PROJECT}:develop`, 'block');
     await h.engine.start({ projectId: PROJECT });
 
-    const devBlocked = h.engine.getPipeline(PROJECT).stages.dev;
+    const devBlocked = h.engine.getPipeline(PROJECT).stages.develop;
     expect(devBlocked?.status).toBe('blocked');
     expect(devBlocked?.failure?.code).toBe('GATE_BLOCKED');
     expect(h.engine.getPipeline(PROJECT).stages.test?.status).toBe('pending'); // 下游被阻断
 
-    h.gate.decisions.delete(`${PROJECT}:dev`);
-    const devCallsBefore = h.tool.calls.filter((c) => c.ctx.stageId === 'dev').length;
+    h.gate.decisions.delete(`${PROJECT}:develop`);
+    const devCallsBefore = h.tool.calls.filter((c) => c.ctx.stageId === 'develop').length;
     await h.engine.retryStage({
       requestId: 'retry-1',
       projectId: PROJECT,
-      stageId: 'dev',
+      stageId: 'develop',
       reason: '门禁已解除，重跑',
     });
 
-    const devAfter = h.engine.getPipeline(PROJECT).stages.dev;
+    const devAfter = h.engine.getPipeline(PROJECT).stages.develop;
     expect(devAfter?.status).toBe('done');
     expect(devAfter?.failure?.attempts).toBe(2); // block 记 1 → retry 递增
-    expect(h.tool.calls.filter((c) => c.ctx.stageId === 'dev').length).toBe(devCallsBefore + 1);
+    expect(h.tool.calls.filter((c) => c.ctx.stageId === 'develop').length).toBe(devCallsBefore + 1);
     expect(h.engine.getPipeline(PROJECT).stages.test?.status).toBe('done');
   });
 
   it('执行失败 failed → retry-stage 重执行成功 → done', async () => {
     const h = createHarness();
-    h.tool.queues.set('req', [failedResult('req'), successResult('req')]);
+    h.tool.queues.set('requirement', [failedResult('requirement'), successResult('requirement')]);
     await h.engine.start({ projectId: PROJECT });
-    expect(h.engine.getPipeline(PROJECT).stages.req?.status).toBe('failed');
-    expect(h.engine.getPipeline(PROJECT).stages.arch?.status).toBe('pending');
+    expect(h.engine.getPipeline(PROJECT).stages.requirement?.status).toBe('failed');
+    expect(h.engine.getPipeline(PROJECT).stages.architecture?.status).toBe('pending');
 
-    await h.engine.retryStage({ requestId: 'retry-2', projectId: PROJECT, stageId: 'req' });
-    const req = h.engine.getPipeline(PROJECT).stages.req;
+    await h.engine.retryStage({ requestId: 'retry-2', projectId: PROJECT, stageId: 'requirement' });
+    const req = h.engine.getPipeline(PROJECT).stages.requirement;
     expect(req?.status).toBe('done');
     expect(req?.failure?.attempts).toBe(2);
-    expect(h.engine.getPipeline(PROJECT).stages.arch?.status).toBe('done');
+    expect(h.engine.getPipeline(PROJECT).stages.architecture?.status).toBe('done');
   });
 
   it('非 failed/blocked 阶段（pending/needs-review）拒绝重跑', async () => {
     const h = createHarness();
-    h.tool.queues.set('req', [failedResult('req')]);
+    h.tool.queues.set('requirement', [failedResult('requirement')]);
     await h.engine.start({ projectId: PROJECT });
-    // arch 因上游 req failed 而 pending
+    // architecture 因上游 requirement failed 而 pending
     await expect(
-      h.engine.retryStage({ requestId: 'r', projectId: PROJECT, stageId: 'arch' }),
+      h.engine.retryStage({ requestId: 'r', projectId: PROJECT, stageId: 'architecture' }),
     ).rejects.toThrow(StateGuardError);
 
-    // dev needs-review 后不允许 retry-stage（应走 submitDecision request-changes）
+    // develop needs-review 后不允许 retry-stage（应走 submitDecision request-changes）
     const h2 = createHarness();
-    h2.tool.queues.set('dev', [needsReviewResult('dev')]);
+    h2.tool.queues.set('develop', [needsReviewResult('develop')]);
     await h2.engine.start({ projectId: 'pkg-002' });
     await expect(
-      h2.engine.retryStage({ requestId: 'r', projectId: 'pkg-002', stageId: 'dev' }),
+      h2.engine.retryStage({ requestId: 'r', projectId: 'pkg-002', stageId: 'develop' }),
     ).rejects.toThrow(StateGuardError);
   });
 
   it('requestId 幂等：同一 requestId 重复 retry 不重复执行（AT-5）', async () => {
     const h = createHarness();
-    h.gate.decisions.set(`${PROJECT}:dev`, 'block');
+    h.gate.decisions.set(`${PROJECT}:develop`, 'block');
     await h.engine.start({ projectId: PROJECT });
 
-    h.gate.decisions.delete(`${PROJECT}:dev`);
-    const signal = { requestId: 'retry-idem', projectId: PROJECT, stageId: 'dev' };
+    h.gate.decisions.delete(`${PROJECT}:develop`);
+    const signal = { requestId: 'retry-idem', projectId: PROJECT, stageId: 'develop' };
     await h.engine.retryStage(signal);
-    const callsAfterFirst = h.tool.calls.filter((c) => c.ctx.stageId === 'dev').length;
+    const callsAfterFirst = h.tool.calls.filter((c) => c.ctx.stageId === 'develop').length;
     await h.engine.retryStage(signal); // 同 requestId → no-op
-    expect(h.tool.calls.filter((c) => c.ctx.stageId === 'dev').length).toBe(callsAfterFirst);
-    expect(h.engine.getPipeline(PROJECT).stages.dev?.status).toBe('done');
+    expect(h.tool.calls.filter((c) => c.ctx.stageId === 'develop').length).toBe(callsAfterFirst);
+    expect(h.engine.getPipeline(PROJECT).stages.develop?.status).toBe('done');
   });
 });
 
 describe('submitDecision（人工决策 I-06）', () => {
   it('approve：needs-review → done（prevStatus 恢复），下游继续流转', async () => {
     const h = createHarness();
-    h.tool.queues.set('dev', [needsReviewResult('dev'), successResult('dev')]);
+    h.tool.queues.set('develop', [needsReviewResult('develop'), successResult('develop')]);
     await h.engine.start({ projectId: PROJECT });
 
-    const dev = h.engine.getPipeline(PROJECT).stages.dev;
+    const dev = h.engine.getPipeline(PROJECT).stages.develop;
     expect(dev?.status).toBe('needs-review');
     expect(dev?.prevStatus).toBe('in-progress'); // 进入 needs-review 前记录
     expect(h.hitl.requests.length).toBe(1);
 
     await h.engine.submitDecision(decision('approve', { requestId: 'ap-1' }));
-    expect(h.engine.getPipeline(PROJECT).stages.dev?.status).toBe('done');
+    expect(h.engine.getPipeline(PROJECT).stages.develop?.status).toBe('done');
     expect(h.engine.getPipeline(PROJECT).stages.test?.status).toBe('done'); // 下游推进
-    expect(h.engine.getPipeline(PROJECT).stages.doc?.status).toBe('done');
+    expect(h.engine.getPipeline(PROJECT).stages.document?.status).toBe('done');
   });
 
   it('request-changes：打回循环 → in-progress 重执行（attempts+1、版本递增）→ 成功后 done', async () => {
     const h = createHarness();
-    h.tool.queues.set('dev', [needsReviewResult('dev'), successResult('dev')]);
+    h.tool.queues.set('develop', [needsReviewResult('develop'), successResult('develop')]);
     await h.engine.start({ projectId: PROJECT });
 
     await h.engine.submitDecision(
       decision('request-changes', { requestId: 'rc-1', comment: '用例粒度不足' }),
     );
-    const dev = h.engine.getPipeline(PROJECT).stages.dev;
+    const dev = h.engine.getPipeline(PROJECT).stages.develop;
     expect(dev?.status).toBe('done');
     expect(dev?.failure?.code).toBe('REQUEST_CHANGES');
     expect(dev?.failure?.attempts).toBe(1);
     expect(dev?.failure?.reason).toBe('用例粒度不足');
     // 版本递增：v1（首轮）→ 状态机打回 bump v2 → 重执行单调不减 v3
     expect(dev?.artifacts[0]?.version).toBe('v3');
-    expect(h.tool.calls.filter((c) => c.ctx.stageId === 'dev').length).toBe(2);
+    expect(h.tool.calls.filter((c) => c.ctx.stageId === 'develop').length).toBe(2);
   });
 
   it('reject：同 request-changes（默认 code REJECTED）', async () => {
     const h = createHarness();
-    h.tool.queues.set('dev', [needsReviewResult('dev'), successResult('dev')]);
+    h.tool.queues.set('develop', [needsReviewResult('develop'), successResult('develop')]);
     await h.engine.start({ projectId: PROJECT });
 
     await h.engine.submitDecision(decision('reject', { requestId: 'rj-1', comment: '不符合验收标准' }));
-    const dev = h.engine.getPipeline(PROJECT).stages.dev;
+    const dev = h.engine.getPipeline(PROJECT).stages.develop;
     expect(dev?.status).toBe('done');
     expect(dev?.failure?.code).toBe('REJECTED');
     expect(dev?.failure?.attempts).toBe(1);
@@ -267,11 +267,11 @@ describe('submitDecision（人工决策 I-06）', () => {
       scope: 'global',
       status: 'active',
       nodes: [
-        { stageId: 'req', libraryRef: 'req', dependsOn: [], optional: false, mode: 'manual' },
+        { stageId: 'requirement', libraryRef: 'requirement', dependsOn: [], optional: false, mode: 'manual' },
         {
-          stageId: 'dev',
-          libraryRef: 'dev',
-          dependsOn: [{ nodeId: 'req', waitFor: 'all' }],
+          stageId: 'develop',
+          libraryRef: 'develop',
+          dependsOn: [{ nodeId: 'requirement', waitFor: 'all' }],
           optional: false,
           mode: 'ai',
           config: { humanGate: { enabled: true, reviewerRoles: ['reviewer'], blocking: true } },
@@ -281,16 +281,16 @@ describe('submitDecision（人工决策 I-06）', () => {
     const h = createHarness({ resolveTemplate: async () => reviewTemplate });
     h.config.templates.set('dlc/review-flow@v1.0.0', reviewTemplate);
     await h.engine.start({ projectId: PROJECT });
-    expect(h.engine.getPipeline(PROJECT).stages.dev?.status).toBe('needs-review');
+    expect(h.engine.getPipeline(PROJECT).stages.develop?.status).toBe('needs-review');
     expect(h.hitl.requests[0]?.blocking).toBe(true);
     expect(h.hitl.requests[0]?.reviewerRoles).toEqual(['reviewer']);
 
     await h.engine.submitDecision(decision('request-changes', { requestId: 'rc-2', comment: '改' }));
-    const dev = h.engine.getPipeline(PROJECT).stages.dev;
+    const dev = h.engine.getPipeline(PROJECT).stages.develop;
     expect(dev?.status).toBe('needs-review'); // 再次进入人工节点
     expect(dev?.failure?.attempts).toBe(1);
     expect(h.hitl.requests.length).toBe(2);
-    expect(h.tool.calls.filter((c) => c.ctx.stageId === 'dev').length).toBe(2);
+    expect(h.tool.calls.filter((c) => c.ctx.stageId === 'develop').length).toBe(2);
   });
 
   it('非 needs-review 阶段提交决策 → StateGuardError', async () => {
@@ -301,32 +301,32 @@ describe('submitDecision（人工决策 I-06）', () => {
 
   it('requestId 幂等：同一 requestId 重复 approve 不重复处理（AT-5）', async () => {
     const h = createHarness();
-    h.tool.queues.set('dev', [needsReviewResult('dev'), successResult('dev')]);
+    h.tool.queues.set('develop', [needsReviewResult('develop'), successResult('develop')]);
     await h.engine.start({ projectId: PROJECT });
 
     const input = decision('approve', { requestId: 'ap-idem' });
     await h.engine.submitDecision(input);
-    const devCalls = h.tool.calls.filter((c) => c.ctx.stageId === 'dev').length;
+    const devCalls = h.tool.calls.filter((c) => c.ctx.stageId === 'develop').length;
     await h.engine.submitDecision(input); // 同 requestId → no-op（状态已 done 也不抛）
-    expect(h.tool.calls.filter((c) => c.ctx.stageId === 'dev').length).toBe(devCalls);
-    expect(h.engine.getPipeline(PROJECT).stages.dev?.status).toBe('done');
+    expect(h.tool.calls.filter((c) => c.ctx.stageId === 'develop').length).toBe(devCalls);
+    expect(h.engine.getPipeline(PROJECT).stages.develop?.status).toBe('done');
   });
 });
 
 describe('applyPause（观测反向控制 I-09）', () => {
   it('pause/resume 经状态守卫：in-progress 可暂停；done 拒绝；resume 非暂停拒绝', async () => {
     const h = createHarness();
-    h.tool.park('dev');
-    const startPromise = h.engine.start({ projectId: PROJECT }); // dev 挂起，不 await
-    await waitFor(() => h.tool.calls.some((c) => c.ctx.stageId === 'dev'), 2000, 'dev 开始执行');
+    h.tool.park('develop');
+    const startPromise = h.engine.start({ projectId: PROJECT }); // develop 挂起，不 await
+    await waitFor(() => h.tool.calls.some((c) => c.ctx.stageId === 'develop'), 2000, 'dev 开始执行');
 
-    // 挂起中的 dev 处于 in-progress，可 pause（重复 pause 幂等）
-    await h.engine.applyPause({ projectId: PROJECT, stageId: 'dev', action: 'pause' });
-    await h.engine.applyPause({ projectId: PROJECT, stageId: 'dev', action: 'pause', reason: '成本熔断' });
-    await h.engine.applyPause({ projectId: PROJECT, stageId: 'dev', action: 'resume' });
+    // 挂起中的 develop 处于 in-progress，可 pause（重复 pause 幂等）
+    await h.engine.applyPause({ projectId: PROJECT, stageId: 'develop', action: 'pause' });
+    await h.engine.applyPause({ projectId: PROJECT, stageId: 'develop', action: 'pause', reason: '成本熔断' });
+    await h.engine.applyPause({ projectId: PROJECT, stageId: 'develop', action: 'resume' });
     // 再次 resume（未暂停）→ StateGuardError
     await expect(
-      h.engine.applyPause({ projectId: PROJECT, stageId: 'dev', action: 'resume' }),
+      h.engine.applyPause({ projectId: PROJECT, stageId: 'develop', action: 'resume' }),
     ).rejects.toThrow(StateGuardError);
 
     // 已完成阶段不可暂停
@@ -334,24 +334,24 @@ describe('applyPause（观测反向控制 I-09）', () => {
       h.engine.applyPause({ projectId: PROJECT, stageId: 'prepare', action: 'pause' }),
     ).rejects.toThrow(StateGuardError);
 
-    h.tool.release('dev', successResult('dev'));
+    h.tool.release('develop', successResult('develop'));
     await startPromise;
-    expect(h.engine.getPipeline(PROJECT).stages.dev?.status).toBe('done');
+    expect(h.engine.getPipeline(PROJECT).stages.develop?.status).toBe('done');
   });
 
   it('暂停期间拒绝 retry-stage（需先 resume）', async () => {
     const h = createHarness();
-    h.tool.park('dev');
+    h.tool.park('develop');
     const startPromise = h.engine.start({ projectId: PROJECT });
-    await waitFor(() => h.tool.calls.some((c) => c.ctx.stageId === 'dev'), 2000, 'dev 开始执行');
+    await waitFor(() => h.tool.calls.some((c) => c.ctx.stageId === 'develop'), 2000, 'dev 开始执行');
 
-    await h.engine.applyPause({ projectId: PROJECT, stageId: 'dev', action: 'pause' });
+    await h.engine.applyPause({ projectId: PROJECT, stageId: 'develop', action: 'pause' });
     await expect(
-      h.engine.retryStage({ requestId: 'r-paused', projectId: PROJECT, stageId: 'dev' }),
+      h.engine.retryStage({ requestId: 'r-paused', projectId: PROJECT, stageId: 'develop' }),
     ).rejects.toThrow(StateGuardError);
 
-    await h.engine.applyPause({ projectId: PROJECT, stageId: 'dev', action: 'resume' });
-    h.tool.release('dev', successResult('dev'));
+    await h.engine.applyPause({ projectId: PROJECT, stageId: 'develop', action: 'resume' });
+    h.tool.release('develop', successResult('develop'));
     await startPromise;
   });
 });
@@ -359,7 +359,7 @@ describe('applyPause（观测反向控制 I-09）', () => {
 describe('观测与状态快照', () => {
   it('TraceEvent 已上报（stage-start/stage-end/human-gate/gate）', async () => {
     const h: Harness = createHarness();
-    h.tool.queues.set('dev', [needsReviewResult('dev'), successResult('dev')]);
+    h.tool.queues.set('develop', [needsReviewResult('develop'), successResult('develop')]);
     await h.engine.start({ projectId: PROJECT });
     await h.engine.submitDecision(decision('approve', { requestId: 'ap-obs' }));
 
@@ -367,17 +367,17 @@ describe('观测与状态快照', () => {
     expect(types.has('stage-start')).toBe(true);
     expect(types.has('stage-end')).toBe(true);
     expect(types.has('human-gate')).toBe(true);
-    expect(h.obs.events.some((e) => e.type === 'human-gate' && e.stageId === 'dev')).toBe(true);
+    expect(h.obs.events.some((e) => e.type === 'human-gate' && e.stageId === 'develop')).toBe(true);
   });
 
   it('未知 projectId：getPipeline / 命令均抛 WorkflowNotFoundError', async () => {
     const h = createHarness();
     expect(() => h.engine.getPipeline('ghost')).toThrow(WorkflowNotFoundError);
     await expect(
-      h.engine.applyPause({ projectId: 'ghost', stageId: 'dev', action: 'pause' }),
+      h.engine.applyPause({ projectId: 'ghost', stageId: 'develop', action: 'pause' }),
     ).rejects.toThrow(WorkflowNotFoundError);
     await expect(
-      h.engine.retryStage({ requestId: 'r', projectId: 'ghost', stageId: 'dev' }),
+      h.engine.retryStage({ requestId: 'r', projectId: 'ghost', stageId: 'develop' }),
     ).rejects.toThrow(WorkflowNotFoundError);
   });
 });

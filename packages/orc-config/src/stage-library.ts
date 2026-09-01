@@ -9,32 +9,32 @@ import type { FlowTemplate, GateConfig, HumanGateConfig } from '@dlc/contracts';
 
 /**
  * 阶段库 id（10 预置阶段）。
- * 注：'cr' 为阶段库先行（缺口⑦ 小循环：dev→cr→test）；@dlc/contracts 的
- * StageNode.libraryRef 联合（契约已冻结）暂未含 'cr'，orc-flow 默认模板侧以
- * `as StageNode['libraryRef']` 桥接（见 default-template.ts），契约解冻后移除。
+ * 注：code-review 已由 @dlc/contracts 的 StageNode.libraryRef 联合正式纳入
+ * （契约解冻：原 'cr' 阶段库先行 → 现以 'code-review' 全称入契约），
+ * orc-flow 默认模板侧不再需要类型断言桥接（见 default-template.ts）。
  */
 export type StageLibraryId =
   | 'prepare'
-  | 'req'
-  | 'arch'
-  | 'test-prep'
+  | 'requirement'
+  | 'architecture'
+  | 'test-strategy'
   | 'test-case'
-  | 'dev'
-  | 'cr'
+  | 'develop'
+  | 'code-review'
   | 'test'
-  | 'doc'
+  | 'document'
   | 'cicd';
 
 export const STAGE_LIBRARY_IDS: readonly StageLibraryId[] = [
   'prepare',
-  'req',
-  'arch',
-  'test-prep',
+  'requirement',
+  'architecture',
+  'test-strategy',
   'test-case',
-  'dev',
-  'cr',
+  'develop',
+  'code-review',
   'test',
-  'doc',
+  'document',
   'cicd',
 ];
 
@@ -88,8 +88,8 @@ export const STAGE_LIBRARY: Readonly<Record<StageLibraryId, StageDefinition>> = 
     defaultOptional: false,
     mandatory: true,
   },
-  req: {
-    libraryRef: 'req',
+  requirement: {
+    libraryRef: 'requirement',
     name: '需求',
     nature: 'human-machine',
     artifactTypes: ['req-doc'],
@@ -102,8 +102,8 @@ export const STAGE_LIBRARY: Readonly<Record<StageLibraryId, StageDefinition>> = 
     defaultOptional: false,
     mandatory: true,
   },
-  arch: {
-    libraryRef: 'arch',
+  architecture: {
+    libraryRef: 'architecture',
     name: '架构/设计',
     nature: 'human-machine',
     artifactTypes: ['arch-doc'],
@@ -114,9 +114,9 @@ export const STAGE_LIBRARY: Readonly<Record<StageLibraryId, StageDefinition>> = 
     defaultOptional: false,
     mandatory: true,
   },
-  'test-prep': {
-    libraryRef: 'test-prep',
-    name: '测试准备（可选）',
+  'test-strategy': {
+    libraryRef: 'test-strategy',
+    name: '测试策略（可选）',
     nature: 'ai-driven',
     artifactTypes: ['test-strategy'],
     // 策略 review 为人工节点（阻断式）而非 L1/L2/L3 门禁 → defaultGates 留空
@@ -145,8 +145,8 @@ export const STAGE_LIBRARY: Readonly<Record<StageLibraryId, StageDefinition>> = 
     defaultOptional: false,
     mandatory: true,
   },
-  dev: {
-    libraryRef: 'dev',
+  develop: {
+    libraryRef: 'develop',
     name: '开发',
     nature: 'ai-driven',
     artifactTypes: ['code'],
@@ -159,15 +159,15 @@ export const STAGE_LIBRARY: Readonly<Record<StageLibraryId, StageDefinition>> = 
     defaultMode: 'ai',
     defaultOptional: false,
     mandatory: true,
-    // E2：dev 是打回目标（rejectToStepKey），回退开发次数上限按模板可配置（引擎全局默认 3）。
+    // E2：develop 是打回目标（rejectToStepKey），回退开发次数上限按模板可配置（引擎全局默认 3）。
     reworkLimits: { maxRollbacks: 3 },
   },
-  cr: {
-    libraryRef: 'cr',
+  'code-review': {
+    libraryRef: 'code-review',
     name: '代码评审（小循环）',
     nature: 'ai-driven',
     artifactTypes: ['code-review-result'],
-    // 评审结论由 CodeReviewResult（契约已冻结）承载：verdict=reject → 经节点 rejectToStepKey='dev'
+    // 评审结论由 CodeReviewResult（契约已冻结）承载：verdict=reject → 经节点 rejectToStepKey='develop'
     // 打回开发（现有 rollbackTo + 人工 submitDecision reject 路径）。
     // TODO(缺口⑦ 第 2 步)：自动回流 —— verdict=reject / failed>0 免人工 submitDecision 直接打回，
     //   MVP 先走「needs-review/blocked + rejectToStepKey → 人工 submitDecision reject 打回」。
@@ -192,8 +192,8 @@ export const STAGE_LIBRARY: Readonly<Record<StageLibraryId, StageDefinition>> = 
     defaultOptional: false,
     mandatory: true,
   },
-  doc: {
-    libraryRef: 'doc',
+  document: {
+    libraryRef: 'document',
     name: '文档',
     nature: 'ai-driven',
     artifactTypes: ['doc'],
@@ -237,23 +237,23 @@ export function getDefaultGlobalTemplate(): FlowTemplate {
     nodes: [
       { stageId: 'prepare', libraryRef: 'prepare', dependsOn: [], optional: false, mode: 'manual' },
       {
-        stageId: 'req',
-        libraryRef: 'req',
+        stageId: 'requirement',
+        libraryRef: 'requirement',
         dependsOn: [{ nodeId: 'prepare', waitFor: 'all' }],
         optional: false,
         mode: 'manual',
       },
       {
-        stageId: 'arch',
-        libraryRef: 'arch',
-        dependsOn: [{ nodeId: 'req', waitFor: 'all' }],
+        stageId: 'architecture',
+        libraryRef: 'architecture',
+        dependsOn: [{ nodeId: 'requirement', waitFor: 'all' }],
         optional: false,
         mode: 'manual',
       },
       {
-        stageId: 'test-prep',
-        libraryRef: 'test-prep',
-        dependsOn: [{ nodeId: 'req', waitFor: 'any' }],
+        stageId: 'test-strategy',
+        libraryRef: 'test-strategy',
+        dependsOn: [{ nodeId: 'requirement', waitFor: 'any' }],
         optional: true,
         mode: 'ai',
       },
@@ -261,17 +261,17 @@ export function getDefaultGlobalTemplate(): FlowTemplate {
         stageId: 'test-case',
         libraryRef: 'test-case',
         dependsOn: [
-          { nodeId: 'req', waitFor: 'all' },
-          { nodeId: 'arch', waitFor: 'all' },
-          { nodeId: 'test-prep', waitFor: 'any', optional: true },
+          { nodeId: 'requirement', waitFor: 'all' },
+          { nodeId: 'architecture', waitFor: 'all' },
+          { nodeId: 'test-strategy', waitFor: 'any', optional: true },
         ],
         optional: false,
         mode: 'ai',
       },
       {
-        stageId: 'dev',
-        libraryRef: 'dev',
-        dependsOn: [{ nodeId: 'arch', waitFor: 'all' }],
+        stageId: 'develop',
+        libraryRef: 'develop',
+        dependsOn: [{ nodeId: 'architecture', waitFor: 'all' }],
         optional: false,
         mode: 'ai',
       },
@@ -279,15 +279,15 @@ export function getDefaultGlobalTemplate(): FlowTemplate {
         stageId: 'test',
         libraryRef: 'test',
         dependsOn: [
-          { nodeId: 'dev', waitFor: 'all' },
+          { nodeId: 'develop', waitFor: 'all' },
           { nodeId: 'test-case', waitFor: 'all' },
         ],
         optional: false,
         mode: 'ai',
       },
       {
-        stageId: 'doc',
-        libraryRef: 'doc',
+        stageId: 'document',
+        libraryRef: 'document',
         dependsOn: [{ nodeId: 'test', waitFor: 'all' }],
         optional: false,
         mode: 'ai',
@@ -310,8 +310,8 @@ export interface StageReworkLimits {
  * （接 orc-flow FlowEngineOptions.resolveReworkLimits）。
  *
  * 解析链（按模板节点 → 阶段）：
- *  - 阶段库默认：`STAGE_LIBRARY[node.libraryRef].reworkLimits`（平台预置，如 dev=maxRollbacks、
- *    cr=maxCrRejects），模板引用该库阶段即生效；
+ *  - 阶段库默认：`STAGE_LIBRARY[node.libraryRef].reworkLimits`（平台预置，如 develop=maxRollbacks、
+ *    code-review=maxCrRejects），模板引用该库阶段即生效；
  *  - 模板/项目级覆盖：`overrides[stageId]` 就近覆盖（契约冻结期 StageConfigOverride 无此字段，
  *    由组合根按模板/项目元数据提供；契约解冻后移入模板声明）。
  *  - 未配置任何上限的阶段 → 返回 undefined = 引擎走全局默认（向后兼容）。

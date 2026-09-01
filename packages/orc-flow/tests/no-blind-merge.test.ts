@@ -14,7 +14,7 @@ import { createHarness, successResult } from './mocks.js';
 
 const PROJECT = 'pkg-nbm';
 
-/** 带门禁配置的模板：req 无门禁；dev 按需注入 config（gates 等）。 */
+/** 带门禁配置的模板：requirement 无门禁；develop 按需注入 config（gates 等）。 */
 function gatedTemplate(devConfig?: FlowTemplate['nodes'][number]['config']): FlowTemplate {
   return {
     id: 'dlc/gated-flow',
@@ -23,11 +23,11 @@ function gatedTemplate(devConfig?: FlowTemplate['nodes'][number]['config']): Flo
     scope: 'global',
     status: 'active',
     nodes: [
-      { stageId: 'req', libraryRef: 'req', dependsOn: [], optional: false, mode: 'manual' },
+      { stageId: 'requirement', libraryRef: 'requirement', dependsOn: [], optional: false, mode: 'manual' },
       {
-        stageId: 'dev',
-        libraryRef: 'dev',
-        dependsOn: [{ nodeId: 'req', waitFor: 'all' }],
+        stageId: 'develop',
+        libraryRef: 'develop',
+        dependsOn: [{ nodeId: 'requirement', waitFor: 'all' }],
         optional: false,
         mode: 'ai',
         config: devConfig,
@@ -47,11 +47,11 @@ describe('G-13 No blind merge（禁止不看门禁结果直接合并）', () => 
     const h = createHarness({ resolveTemplate: async () => tpl });
     h.config.templates.set('dlc/gated-flow@v1.0.0', tpl);
     // 工具直接返回带门禁报告的结果，但 decision 未给出（异常：门禁结论不明）
-    h.tool.results.set('dev', { ...successResult('dev'), gateReport: blindGateReport() });
+    h.tool.results.set('develop', { ...successResult('develop'), gateReport: blindGateReport() });
 
     await h.engine.start({ projectId: PROJECT });
 
-    const dev = h.engine.getPipeline(PROJECT).stages.dev;
+    const dev = h.engine.getPipeline(PROJECT).stages.develop;
     expect(dev?.status).toBe('blocked');
     expect(dev?.failure?.code).toBe('NO_BLIND_MERGE');
     expect(dev?.failure?.reason).toContain('禁止直接合并');
@@ -61,72 +61,72 @@ describe('G-13 No blind merge（禁止不看门禁结果直接合并）', () => 
   });
 
   it('无门禁阶段（cfg.gates.length === 0）不受影响：即便 gateReport 结论不明也直接 done', async () => {
-    const tpl = gatedTemplate(); // dev 无 config.gates → mergeAndLock 得 gates: []
+    const tpl = gatedTemplate(); // develop 无 config.gates → mergeAndLock 得 gates: []
     const h = createHarness({ resolveTemplate: async () => tpl });
     h.config.templates.set('dlc/gated-flow@v1.0.0', tpl);
-    h.tool.results.set('dev', { ...successResult('dev'), gateReport: blindGateReport() });
+    h.tool.results.set('develop', { ...successResult('develop'), gateReport: blindGateReport() });
 
     await h.engine.start({ projectId: PROJECT });
 
-    expect(h.engine.getPipeline(PROJECT).stages.dev?.status).toBe('done');
+    expect(h.engine.getPipeline(PROJECT).stages.develop?.status).toBe('done');
   });
 
   it('配置门禁 + gateReport.decision=pass（已审阅放行）→ 正常 done', async () => {
     const tpl = gatedTemplate({ gates: { l1: { schema: 'meta-header.schema.json' } } });
     const h = createHarness({ resolveTemplate: async () => tpl });
     h.config.templates.set('dlc/gated-flow@v1.0.0', tpl);
-    h.tool.results.set('dev', {
-      ...successResult('dev'),
+    h.tool.results.set('develop', {
+      ...successResult('develop'),
       gateReport: { decision: 'pass', decidedBy: 'l1' },
     });
 
     await h.engine.start({ projectId: PROJECT });
 
-    expect(h.engine.getPipeline(PROJECT).stages.dev?.status).toBe('done');
+    expect(h.engine.getPipeline(PROJECT).stages.develop?.status).toBe('done');
   });
 
   it('配置门禁 + gateReport.decision=flag（标记风险但放行）→ 正常 done', async () => {
     const tpl = gatedTemplate({ gates: { l1: { schema: 'meta-header.schema.json' } } });
     const h = createHarness({ resolveTemplate: async () => tpl });
     h.config.templates.set('dlc/gated-flow@v1.0.0', tpl);
-    h.tool.results.set('dev', {
-      ...successResult('dev'),
+    h.tool.results.set('develop', {
+      ...successResult('develop'),
       gateReport: { decision: 'flag', decidedBy: 'l3' },
     });
 
     await h.engine.start({ projectId: PROJECT });
 
-    expect(h.engine.getPipeline(PROJECT).stages.dev?.status).toBe('done');
+    expect(h.engine.getPipeline(PROJECT).stages.develop?.status).toBe('done');
   });
 
   it('配置门禁 + 结果未带 gateReport → 引擎跑 GateChain 得出 pass → 正常 done（链路径不受断言影响）', async () => {
     const tpl = gatedTemplate({ gates: { l1: { schema: 'meta-header.schema.json' } } });
     const h = createHarness({ resolveTemplate: async () => tpl });
     h.config.templates.set('dlc/gated-flow@v1.0.0', tpl);
-    // 不设 dev 结果 → 默认 successResult（无 gateReport）→ applyResult 跑 MemoryGateChain 返回 pass
+    // 不设 develop 结果 → 默认 successResult（无 gateReport）→ applyResult 跑 MemoryGateChain 返回 pass
     await h.engine.start({ projectId: PROJECT });
 
-    expect(h.engine.getPipeline(PROJECT).stages.dev?.status).toBe('done');
-    expect(h.gate.runs.some((r) => r.stageId === 'dev')).toBe(true);
+    expect(h.engine.getPipeline(PROJECT).stages.develop?.status).toBe('done');
+    expect(h.gate.runs.some((r) => r.stageId === 'develop')).toBe(true);
   });
 
   it('NO_BLIND_MERGE blocked → retry-stage（门禁结论修复为 pass）→ done', async () => {
     const tpl = gatedTemplate({ gates: { l1: { schema: 'meta-header.schema.json' } } });
     const h = createHarness({ resolveTemplate: async () => tpl });
     h.config.templates.set('dlc/gated-flow@v1.0.0', tpl);
-    h.tool.results.set('dev', { ...successResult('dev'), gateReport: blindGateReport() });
+    h.tool.results.set('develop', { ...successResult('develop'), gateReport: blindGateReport() });
 
     await h.engine.start({ projectId: PROJECT });
-    expect(h.engine.getPipeline(PROJECT).stages.dev?.status).toBe('blocked');
+    expect(h.engine.getPipeline(PROJECT).stages.develop?.status).toBe('blocked');
 
     // 人工确认门禁后修复报告 → 重跑放行（NO_BLIND_MERGE 为 retryable）
-    h.tool.results.set('dev', {
-      ...successResult('dev'),
+    h.tool.results.set('develop', {
+      ...successResult('develop'),
       gateReport: { decision: 'pass', decidedBy: 'l1' },
     });
-    await h.engine.retryStage({ requestId: 'nbm-retry-1', projectId: PROJECT, stageId: 'dev' });
+    await h.engine.retryStage({ requestId: 'nbm-retry-1', projectId: PROJECT, stageId: 'develop' });
 
-    const dev = h.engine.getPipeline(PROJECT).stages.dev;
+    const dev = h.engine.getPipeline(PROJECT).stages.develop;
     expect(dev?.status).toBe('done');
     expect(dev?.failure?.attempts).toBe(2); // blocked 记 1 → retry 递增
   });

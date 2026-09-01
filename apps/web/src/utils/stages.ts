@@ -4,12 +4,12 @@
  */
 export const STAGE_IDS = [
   'prepare',
-  'req',
-  'arch',
-  'dev',
+  'requirement',
+  'architecture',
+  'develop',
   'test',
-  'doc',
-  'test-prep',
+  'document',
+  'test-strategy',
   'test-case',
 ] as const;
 
@@ -17,12 +17,12 @@ export type StageId = (typeof STAGE_IDS)[number];
 
 export const STAGE_LABELS: Record<StageId, string> = {
   prepare: '准备',
-  req: '需求',
-  arch: '架构/设计',
-  dev: '开发',
+  requirement: '需求',
+  architecture: '架构/设计',
+  develop: '开发',
   test: '测试',
-  doc: '文档',
-  'test-prep': '测试准备',
+  document: '文档',
+  'test-strategy': '测试策略',
   'test-case': '测试用例',
 };
 
@@ -36,13 +36,13 @@ export function stageLabel(stageId: string): string {
  */
 export const FLOW_LIBRARY_IDS = [
   'prepare',
-  'req',
-  'arch',
-  'test-prep',
+  'requirement',
+  'architecture',
+  'test-strategy',
   'test-case',
-  'dev',
+  'develop',
   'test',
-  'doc',
+  'document',
   'cicd',
 ] as const;
 

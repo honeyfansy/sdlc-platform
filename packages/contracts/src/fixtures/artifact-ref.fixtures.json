@@ -13,19 +13,19 @@
         "stage": "test-case",
         "generated_at": "2026-08-29T10:00:00Z",
         "contractVersion": "1.0.0",
-        "based_on": { "req": "REQ-001" }
+        "based_on": { "requirement": "REQ-001" }
       }
     },
     {
       "artifactId": "art-0002",
       "type": "req-doc",
-      "stage": "req",
+      "stage": "requirement",
       "version": "v3",
       "uri": "https://storage.example.com/artifacts/req-doc-v3.pdf",
       "checksum": "abcdef0123456789abcdef0123456789abcdef0123456789abcdef0123456789",
       "metaHeader": {
         "type": "req-doc",
-        "stage": "req",
+        "stage": "requirement",
         "generated_at": "2026-08-29T11:30:00+08:00",
         "contractVersion": "1.0.0",
         "based_on": {}
@@ -51,7 +51,7 @@
     {
       "artifactId": "art-nometa",
       "type": "code",
-      "stage": "dev",
+      "stage": "develop",
       "version": "v1",
       "uri": "file:///artifacts/no-meta.js",
       "checksum": "9f86d081884c7d659a2feaa0c55ad015a3bf4f1b2b0b822cd15d6c15b0f00a08"

@@ -10,7 +10,7 @@
     "projectId": { "type": "string", "pattern": "^[a-zA-Z0-9-_]+$" },
     "stageId": {
       "type": "string",
-      "enum": ["prepare", "req", "arch", "test-prep", "test-case", "dev", "test", "doc", "cicd"]
+      "enum": ["prepare", "requirement", "architecture", "test-strategy", "test-case", "develop", "code-review", "test", "document", "cicd"]
     },
     "stageInputs": { "type": "array", "items": { "$ref": "artifact-ref.schema.json" } },
     "goalRef": { "type": "string" },

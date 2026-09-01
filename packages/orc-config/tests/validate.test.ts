@@ -11,7 +11,7 @@ function check(template: FlowTemplate): { valid: boolean; errors: string[] } {
 }
 
 describe('F-1005 合法模板', () => {
-  it('平台默认拓扑（含可选 test-prep、汇合 test-case/test）通过', () => {
+  it('平台默认拓扑（含可选 test-strategy、汇合 test-case/test）通过', () => {
     const result = check(canonicalTemplate('team/x', 'v1.0.0', 'draft'));
     expect(result.valid, result.errors.join('; ')).toBe(true);
     expect(result.errors).toHaveLength(0);
@@ -22,7 +22,7 @@ describe('F-1005 无环', () => {
   it('依赖环被检出', () => {
     const tpl = {
       id: 'team/x', version: 'v1.0.0', name: 't', scope: 'team' as const, status: 'draft' as const,
-      nodes: [node('a', 'req', [dep('b')]), node('b', 'arch', [dep('a')])],
+      nodes: [node('a', 'requirement', [dep('b')]), node('b', 'architecture', [dep('a')])],
     };
     const result = check(tpl);
     expect(result.valid).toBe(false);
@@ -32,7 +32,7 @@ describe('F-1005 无环', () => {
   it('自环依赖被检出', () => {
     const tpl = {
       id: 'team/x', version: 'v1.0.0', name: 't', scope: 'team' as const, status: 'draft' as const,
-      nodes: [node('a', 'req', [dep('a')]), node('b', 'arch', [dep('a')])],
+      nodes: [node('a', 'requirement', [dep('a')]), node('b', 'architecture', [dep('a')])],
     };
     const result = check(tpl);
     expect(result.errors.some((e) => e.includes('自环'))).toBe(true);
@@ -50,12 +50,12 @@ describe('F-1005 依赖合法（引用存在）', () => {
 });
 
 describe('F-1005 依赖合法（输入满足性）', () => {
-  it('声明的依赖产物类型不在上游产物类型中 → 失败（如依赖 test-strategy 但未选 test-prep）', () => {
+  it('声明的依赖产物类型不在上游产物类型中 → 失败（如依赖 test-strategy 但未选）', () => {
     const tpl = canonicalTemplate('team/x', 'v1.0.0', 'draft');
-    // test-case 对 dev 声明需要 req-doc，但 dev 只产 code
+    // test-case 对 develop 声明需要 req-doc，但 develop 只产 code
     tpl.nodes = tpl.nodes.map((n) =>
       n.stageId === 'test-case'
-        ? { ...n, dependsOn: [dep('req'), dep('arch'), dep('dev', { artifactTypes: ['req-doc'] })] }
+        ? { ...n, dependsOn: [dep('requirement'), dep('architecture'), dep('develop', { artifactTypes: ['req-doc'] })] }
         : n,
     );
     const result = check(tpl);
@@ -64,14 +64,14 @@ describe('F-1005 依赖合法（输入满足性）', () => {
     expect(result.errors.some((e) => e.includes('req-doc'))).toBe(true);
   });
 
-  it('optional 依赖以"已裁决"满足，不校验产物类型（test-case 依赖可选 test-prep 通过）', () => {
+  it('optional 依赖以"已裁决"满足，不校验产物类型（test-case 依赖可选 test-strategy 通过）', () => {
     const result = check(canonicalTemplate('team/x', 'v1.0.0', 'draft'));
     expect(result.valid).toBe(true);
   });
 
   it('必选依赖的上游 mode=skip → 输入无法满足', () => {
     const tpl = canonicalTemplate('team/x', 'v1.0.0', 'draft');
-    tpl.nodes = tpl.nodes.map((n) => (n.stageId === 'dev' ? { ...n, mode: 'skip' } : n));
+    tpl.nodes = tpl.nodes.map((n) => (n.stageId === 'develop' ? { ...n, mode: 'skip' } : n));
     const result = check(tpl);
     expect(result.valid).toBe(false);
     expect(result.errors.some((e) => e.includes('mode=skip'))).toBe(true);
@@ -103,7 +103,7 @@ describe('F-1005 阶段齐备', () => {
 
   it('必做阶段 mode=skip → 失败', () => {
     const tpl = canonicalTemplate('team/x', 'v1.0.0', 'draft');
-    tpl.nodes = tpl.nodes.map((n) => (n.stageId === 'req' ? { ...n, mode: 'skip' } : n));
+    tpl.nodes = tpl.nodes.map((n) => (n.stageId === 'requirement' ? { ...n, mode: 'skip' } : n));
     const result = check(tpl);
     expect(result.errors.some((e) => e.includes('不得静态跳过'))).toBe(true);
   });
@@ -118,7 +118,7 @@ describe('F-1005 阶段齐备', () => {
   it('无起点（全环）→ 失败', () => {
     const tpl = {
       id: 'team/x', version: 'v1.0.0', name: 't', scope: 'team' as const, status: 'draft' as const,
-      nodes: [node('a', 'req', [dep('b')]), node('b', 'arch', [dep('a')])],
+      nodes: [node('a', 'requirement', [dep('b')]), node('b', 'architecture', [dep('a')])],
     };
     const result = check(tpl);
     expect(result.errors.some((e) => e.includes('没有起点'))).toBe(true);
@@ -127,7 +127,7 @@ describe('F-1005 阶段齐备', () => {
   it('无终点 → 失败', () => {
     const tpl = {
       id: 'team/x', version: 'v1.0.0', name: 't', scope: 'team' as const, status: 'draft' as const,
-      nodes: [node('a', 'req', [dep('b')]), node('b', 'arch', [dep('a')])],
+      nodes: [node('a', 'requirement', [dep('b')]), node('b', 'architecture', [dep('a')])],
     };
     const result = check(tpl);
     expect(result.errors.some((e) => e.includes('没有终点'))).toBe(true);
@@ -136,7 +136,7 @@ describe('F-1005 阶段齐备', () => {
   it('节点配置齐备：空 promptRef / 非法 L3 mode 被检出', () => {
     const tpl = canonicalTemplate('team/x', 'v1.0.0', 'draft');
     tpl.nodes = tpl.nodes.map((n) =>
-      n.stageId === 'dev'
+      n.stageId === 'develop'
         ? {
             ...n,
             config: {
@@ -153,7 +153,7 @@ describe('F-1005 阶段齐备', () => {
 
     const badMode = canonicalTemplate('team/x', 'v1.0.0', 'draft');
     badMode.nodes = badMode.nodes.map((n) =>
-      n.stageId === 'dev'
+      n.stageId === 'develop'
         ? { ...n, config: { gates: { l3: { evaluatorRef: 'e', mode: 'xxx' as unknown as 'shadow' } } } }
         : n,
     );
@@ -167,8 +167,8 @@ describe('F-1005 连通性', () => {
     const tpl = canonicalTemplate('team/x', 'v1.0.0', 'draft');
     tpl.nodes = [
       ...tpl.nodes,
-      node('x', 'req', [dep('y')]),
-      node('y', 'arch', [dep('x')]), // x↔y 独立环，与主流程断连
+      node('x', 'requirement', [dep('y')]),
+      node('y', 'architecture', [dep('x')]), // x↔y 独立环，与主流程断连
     ];
     const result = check(tpl);
     expect(result.errors.some((e) => e.includes('不可达'))).toBe(true);
@@ -182,7 +182,7 @@ describe('F-1005 连通性', () => {
 
   it('stageId 重复 → 失败', () => {
     const tpl = canonicalTemplate('team/x', 'v1.0.0', 'draft');
-    tpl.nodes = [...tpl.nodes, node('dev', 'dev', [dep('arch')])];
+    tpl.nodes = [...tpl.nodes, node('develop', 'develop', [dep('architecture')])];
     const result = check(tpl);
     expect(result.errors.some((e) => e.includes('stageId 重复'))).toBe(true);
   });

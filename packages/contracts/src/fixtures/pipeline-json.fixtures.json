@@ -4,7 +4,7 @@
       "projectId": "proj-p1",
       "templateRef": { "id": "flow-p1", "version": "v1.0.0" },
       "stages": {
-        "req": {
+        "requirement": {
           "status": "done",
           "mode": "ai",
           "artifacts": [],
@@ -32,7 +32,7 @@
       "projectId": "proj-p1",
       "templateRef": { "id": "flow-p1", "version": "v1.0.0" },
       "stages": {
-        "req": { "status": "bogus", "mode": "ai", "artifacts": [], "updatedAt": "2026-08-29T10:00:00Z" }
+        "requirement": { "status": "bogus", "mode": "ai", "artifacts": [], "updatedAt": "2026-08-29T10:00:00Z" }
       }
     }
   ]

@@ -21,7 +21,7 @@
  *  - 阶段执行一律经 `proxyActivities`（executeStageActivity），不在 workflow 内做任何 I/O。
  *
  * 对齐 orc-flow 的三项能力（worker 追平）：
- *  - E1（CR 单独打回上限）：CR 阶段（stageId 含 'cr' / libraryRef='cr'）verdict=reject 打回
+ *  - E1（CR 单独打回上限）：CR 阶段（stageId 含 'code-review' / libraryRef='code-review'）verdict=reject 打回
  *    单独计数（crRejectCounts，独立于 rollbackCounts「回退开发次数」），超 maxCrRejects（默认 3）
  *    → 挂起人工不再打回/自动回流（防「评审永远不过」死循环；与 maxRollbacks 分开计数）。
  *  - E2（打回次数按模板可配置）：maxRollbacks / maxCrRejects 可按阶段（模板）配置 —— workflow
@@ -116,8 +116,8 @@ export interface PipelineWorkflowInput {
   /** 单阶段回退次数上限（防死循环，对应 orc-flow maxRollbacks）；默认 3。E2：reworkLimits 可按阶段覆盖。 */
   maxRollbacks?: number;
   /**
-   * CR 打回次数上限（E1：CR 单独打回上限，独立于 maxRollbacks）。CR 阶段（stageId 含 'cr' 或
-   * libraryRef='cr'）因 verdict=reject 打回（自动回流路径 + 人工 submitDecision reject 裁决路径）
+   * CR 打回次数上限（E1：CR 单独打回上限，独立于 maxRollbacks）。CR 阶段（stageId 含 'code-review' 或
+   * libraryRef='code-review'）因 verdict=reject 打回（自动回流路径 + 人工 submitDecision reject 裁决路径）
    * **单独计数**（crRejectCounts），超限挂起人工不再打回/回流（防「评审永远不过」死循环）。默认 3。
    * E2：reworkLimits 可按阶段覆盖。
    */

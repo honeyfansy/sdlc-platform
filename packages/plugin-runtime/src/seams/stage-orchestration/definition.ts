@@ -19,7 +19,7 @@
  *
  * ── 4 个设计点（本 seam 用可运行代码体现）─────────────────────────────────
  * 1) 回退阶段点 rejectToStepKey：每个阶段可声明「打回时回退到哪个阶段」。
- *    演示：test 阶段 rejectToStepKey='dev' —— 测试失败回退到 dev，而不是回退到
+ *    演示：test 阶段 rejectToStepKey='develop' —— 测试失败回退到 dev，而不是回退到
  *    code-review（中间审查环节不重跑，直接回到最早可修复的起点）。
  * 2) 产物血缘 based_on 链：dev→code-review→test 三个合并阶段的产物各自独立
  *    （代码 / 审查记录 / 测试报告），用 `basedOn` 串成链；最终反馈 = 链尾
@@ -56,7 +56,7 @@ export interface StageHook {
  * 对应真实落地后 contracts stage-config 的形态；本 seam 先以运行时数据落地。
  */
 export interface StageOrchestrationConfig {
-  /** 阶段 id（编排寻址键，如 'dev' / 'code-review' / 'test'）。 */
+  /** 阶段 id（编排寻址键，如 'develop' / 'code-review' / 'test'）。 */
   stageId: string
   /**
    * 执行体 provider id（agent 可配置）：如 'execution:mock'，指向 execution seam

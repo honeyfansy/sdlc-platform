@@ -2,7 +2,7 @@
   "valid": [
     {
       "stageId": "n1",
-      "libraryRef": "req",
+      "libraryRef": "requirement",
       "dependsOn": [],
       "optional": false,
       "mode": "ai"
@@ -25,7 +25,7 @@
     },
     {
       "stageId": "n4",
-      "libraryRef": "req",
+      "libraryRef": "requirement",
       "dependsOn": [
         { "nodeId": "n1", "waitFor": "sometimes" }
       ]

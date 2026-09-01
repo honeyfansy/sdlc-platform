@@ -26,7 +26,7 @@ function approveDecision(requestId: string) {
   return {
     requestId,
     projectId: PROJECT,
-    stageId: 'dev',
+    stageId: 'develop',
     decision: {
       decision: 'approve' as const,
       reviewer: 'u1',
@@ -68,31 +68,31 @@ describe('FlowEngineImpl 注入 PostgresPipelineStateStore（状态外置落库�
   it('start→approve→load：needs-review 中间态落库，approve 后 done 终态落库（状态已外置）', async () => {
     const store = new PostgresPipelineStateStore(pool);
     const h = createHarness({ pipelineStateStore: store });
-    h.tool.queues.set('dev', [needsReviewResult('dev'), successResult('dev')]);
+    h.tool.queues.set('develop', [needsReviewResult('develop'), successResult('develop')]);
     await h.engine.start({ projectId: PROJECT });
 
-    // 中间态：dev 挂起 needs-review，下游 test/doc 未推进 —— 快照应如实反映
+    // 中间态：develop 挂起 needs-review，下游 test/document 未推进 —— 快照应如实反映
     const mid = await store.load(PROJECT);
-    expect(mid!.stages.dev?.status).toBe('needs-review');
-    expect(mid!.stages.dev?.prevStatus).toBe('in-progress');
+    expect(mid!.stages.develop?.status).toBe('needs-review');
+    expect(mid!.stages.develop?.prevStatus).toBe('in-progress');
     expect(mid!.stages.test?.status).toBe('pending');
     expect(h.hitl.requests.length).toBe(1);
 
-    // 人工放行 dev
+    // 人工放行 develop
     await h.engine.submitDecision(approveDecision('eng-ap-1'));
 
-    // 终态：approve → dev done → 下游推进全 done —— 快照外置完成
+    // 终态：approve → develop done → 下游推进全 done —— 快照外置完成
     const final = await store.load(PROJECT);
-    expect(final!.stages.dev?.status).toBe('done');
+    expect(final!.stages.develop?.status).toBe('done');
     expect(final!.stages.test?.status).toBe('done');
-    expect(final!.stages.doc?.status).toBe('done');
+    expect(final!.stages.document?.status).toBe('done');
     expect(final).toEqual(h.engine.getPipeline(PROJECT));
   });
 
   it('api 重启模拟：全新引擎 + 全新 Pool 实例仍能从 DB 读到已落库 done 快照（读模型外置）', async () => {
     const store1 = new PostgresPipelineStateStore(pool);
     const h = createHarness({ pipelineStateStore: store1 });
-    h.tool.queues.set('dev', [needsReviewResult('dev'), successResult('dev')]);
+    h.tool.queues.set('develop', [needsReviewResult('develop'), successResult('develop')]);
     await h.engine.start({ projectId: PROJECT });
     await h.engine.submitDecision(approveDecision('eng-ap-2'));
 
@@ -102,9 +102,9 @@ describe('FlowEngineImpl 注入 PostgresPipelineStateStore（状态外置落库�
       const store2 = new PostgresPipelineStateStore(pool2);
       const recovered = await store2.load(PROJECT);
       expect(recovered).toBeDefined();
-      expect(recovered!.stages.dev?.status).toBe('done');
+      expect(recovered!.stages.develop?.status).toBe('done');
       expect(recovered!.stages.test?.status).toBe('done');
-      expect(recovered!.stages.doc?.status).toBe('done');
+      expect(recovered!.stages.document?.status).toBe('done');
       // 与引擎内存快照一致（进程内执行与 DB 读模型同源）
       expect(recovered).toEqual(h.engine.getPipeline(PROJECT));
     } finally {

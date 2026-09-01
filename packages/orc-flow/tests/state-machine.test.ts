@@ -34,10 +34,10 @@ describe('StageStateMachine 基础转移', () => {
   });
 
   it('createInitial：默认 pending；mode:skip 直接 skipped', () => {
-    const pending = machine.createInitial({ stageId: 'dev', libraryRef: 'dev' }, NOW);
+    const pending = machine.createInitial({ stageId: 'develop', libraryRef: 'develop' }, NOW);
     expect(pending.status).toBe('pending');
     const skipped = machine.createInitial(
-      { stageId: 'test-prep', libraryRef: 'test-prep', mode: 'skip' },
+      { stageId: 'test-strategy', libraryRef: 'test-strategy', mode: 'skip' },
       NOW,
     );
     expect(skipped.status).toBe('skipped');
@@ -90,13 +90,13 @@ describe('StageStateMachine 人工节点语义（契约#4）', () => {
       base({
         artifacts: [
           {
-            artifactId: 'dev:primary',
+            artifactId: 'develop:primary',
             type: 'code',
-            stage: 'dev',
+            stage: 'develop',
             version: 'v1',
             uri: 'mock://a',
             checksum: 'sha256:1',
-            metaHeader: { type: 'code', stage: 'dev', generated_at: NOW, contractVersion: 'v1', based_on: {} },
+            metaHeader: { type: 'code', stage: 'develop', generated_at: NOW, contractVersion: 'v1', based_on: {} },
           },
         ],
       }),

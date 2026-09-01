@@ -20,12 +20,12 @@ function ev(over: Partial<TraceEvent> & { spanId: string }): TraceEvent {
 
 function events(): TraceEvent[] {
   return [
-    ev({ spanId: 'stage-1', type: 'stage-start', stageId: 'req', channel: 'orchestration' }),
+    ev({ spanId: 'stage-1', type: 'stage-start', stageId: 'requirement', channel: 'orchestration' }),
     ev({
       spanId: 'tc-1',
       type: 'tool-call',
       parentSpanId: 'stage-1',
-      stageId: 'req',
+      stageId: 'requirement',
       status: 'error',
       metrics: { tokens: 1500, durationMs: 250 },
       channel: 'sidecar',
@@ -51,7 +51,7 @@ describe('OTLP payload 转换', () => {
     const stage = spans[0]!;
     expect(stage.traceId).toMatch(/^[0-9a-f]{32}$/);
     expect(stage.spanId).toMatch(/^[0-9a-f]{16}$/);
-    expect(stage.name).toBe('stage-start:req');
+    expect(stage.name).toBe('stage-start:requirement');
     expect(stage.parentSpanId).toBeUndefined();
 
     const tc = spans[1]!;

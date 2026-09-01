@@ -5,11 +5,11 @@
  * （WBS 4.2 阶段四态 + 档位阶梯 D0-D3，每个阶段一格标注接入深度）：
  *
  *   prepare=manual(D1)      需求准备：人工起草（AI 不介入）
- *   req=ai-assisted(D2)     需求：AI 辅助将业务简报转结构化需求/矛盾检测，人类决策
- *   arch=manual(D1)         架构设计：人工决策（Trade-off 由人拍板）
- *   dev=ai-driven(D3)       AI 主导开发 + 人工验证（Level 2 的 Decision-Maker/Validator）
+ *   requirement=ai-assisted(D2)     需求：AI 辅助将业务简报转结构化需求/矛盾检测，人类决策
+ *   architecture=manual(D1)         架构设计：人工决策（Trade-off 由人拍板）
+ *   develop=ai-driven(D3)       AI 主导开发 + 人工验证（Level 2 的 Decision-Maker/Validator）
  *   test=ai-driven(D3)      AI 主导测试套件 + 人工验证（门禁由系统级 hook 把关）
- *   doc=ai-assisted(D2)     文档：AI 自动填充 ADR/技术规格，人工审校
+ *   document=ai-assisted(D2)     文档：AI 自动填充 ADR/技术规格，人工审校
  *   cicd=skip(D0)           流水线阶段跳过：当前裁剪掉，不进运行范围
  *
  * Provider name = 'default-access-profile'（经 `providerName()` 自报，与
@@ -39,14 +39,14 @@ const TIER_BY_MODE: Record<AccessMode, string> = {
   'ai-driven': 'D3',
 }
 
-/** 预置 7 阶段四态（WBS 4.2：prepare / req / arch / dev / test / doc / cicd）。 */
+/** 预置 7 阶段四态（WBS 4.2：prepare / requirement / architecture / develop / test / document / cicd）。 */
 const presetEntries: AccessProfileEntry[] = [
   { stageId: 'prepare', mode: 'manual', tier: TIER_BY_MODE.manual },
-  { stageId: 'req', mode: 'ai-assisted', tier: TIER_BY_MODE['ai-assisted'] },
-  { stageId: 'arch', mode: 'manual', tier: TIER_BY_MODE.manual },
-  { stageId: 'dev', mode: 'ai-driven', tier: TIER_BY_MODE['ai-driven'] },
+  { stageId: 'requirement', mode: 'ai-assisted', tier: TIER_BY_MODE['ai-assisted'] },
+  { stageId: 'architecture', mode: 'manual', tier: TIER_BY_MODE.manual },
+  { stageId: 'develop', mode: 'ai-driven', tier: TIER_BY_MODE['ai-driven'] },
   { stageId: 'test', mode: 'ai-driven', tier: TIER_BY_MODE['ai-driven'] },
-  { stageId: 'doc', mode: 'ai-assisted', tier: TIER_BY_MODE['ai-assisted'] },
+  { stageId: 'document', mode: 'ai-assisted', tier: TIER_BY_MODE['ai-assisted'] },
   { stageId: 'cicd', mode: 'skip', tier: TIER_BY_MODE.skip },
 ]
 

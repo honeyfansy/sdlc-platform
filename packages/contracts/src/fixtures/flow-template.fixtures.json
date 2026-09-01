@@ -19,7 +19,7 @@
       "nodes": [
         {
           "stageId": "n1",
-          "libraryRef": "req",
+          "libraryRef": "requirement",
           "dependsOn": [],
           "optional": false,
           "mode": "ai"

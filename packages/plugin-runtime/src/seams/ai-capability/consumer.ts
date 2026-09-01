@@ -13,8 +13,8 @@ export const aiCapabilityConsumer: Plugin.Object = {
   name: 'ai-capability-consumer',
   inject: ['aiCapabilities'],
   async apply(ctx: Context) {
-    await ctx.aiCapabilities.run('contradiction-detection', { stageId: 'req' })
-    await ctx.aiCapabilities.run('adr-autofill', { stageId: 'arch' })
+    await ctx.aiCapabilities.run('contradiction-detection', { stageId: 'requirement' })
+    await ctx.aiCapabilities.run('adr-autofill', { stageId: 'architecture' })
     console.log('[ai-capability-consumer] ok')
   },
 }

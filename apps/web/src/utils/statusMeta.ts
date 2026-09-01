@@ -80,14 +80,14 @@ export const STAGE_MODE_LABEL: Record<StageState['mode'], string> = {
  */
 export const STAGE_DISPLAY_ORDER: readonly string[] = [
   'prepare',
-  'req',
-  'arch',
-  'test-prep',
+  'requirement',
+  'architecture',
+  'test-strategy',
   'test-case',
-  'dev',
-  'cr',
+  'develop',
+  'code-review',
   'test',
-  'doc',
+  'document',
   'cicd',
 ];
 

@@ -28,18 +28,18 @@ export const gateL3Consumer: Plugin.Object = {
   },
 }
 
-/** 构造最小 L3EvaluationInput：1 个 arch 产物（based_on 已登记、stageInputs 空）→ 确定性高分。 */
+/** 构造最小 L3EvaluationInput：1 个 architecture 产物（based_on 已登记、stageInputs 空）→ 确定性高分。 */
 function buildDemoInput(): L3EvaluationInput {
   const design: ArtifactRef = {
     artifactId: 'design.md',
     type: 'arch-doc',
-    stage: 'arch',
+    stage: 'architecture',
     version: 'v1',
-    uri: 'artifacts/arch/design.md',
+    uri: 'artifacts/architecture/design.md',
     checksum: 'sha256-demo-design',
     metaHeader: {
       type: 'arch-doc',
-      stage: 'arch',
+      stage: 'architecture',
       generated_at: new Date().toISOString(),
       contractVersion: 'v1',
       based_on: { 'req.md': 'v1' },
@@ -51,7 +51,7 @@ function buildDemoInput(): L3EvaluationInput {
     basedOn: { 'req.md': 'v1' },
     stageInputs: [],
     projectId: 'demo-project',
-    stageId: 'arch',
+    stageId: 'architecture',
     traceId: 'demo-trace-0001',
   }
 }

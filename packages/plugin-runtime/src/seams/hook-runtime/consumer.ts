@@ -39,32 +39,32 @@ export const hookRuntimeConsumer: Plugin.Object = {
     }
 
     // 2) pre hook 实际执行 + 可阻断：空上游产物 → 「上游产物缺失」违规
-    const preBlock = await runtime.runHooks('pre', 'dev', { artifacts: [] })
+    const preBlock = await runtime.runHooks('pre', 'develop', { artifacts: [] })
     console.log(
-      `[hook-runtime-consumer] runHooks('pre','dev',{artifacts:[]}) ok=${preBlock.ok} violations=${JSON.stringify(preBlock.violations)}  ← pre hook 执行：上游产物缺失，阻断阶段启动`,
+      `[hook-runtime-consumer] runHooks('pre','develop',{artifacts:[]}) ok=${preBlock.ok} violations=${JSON.stringify(preBlock.violations)}  ← pre hook 执行：上游产物缺失，阻断阶段启动`,
     )
 
     // 3) post 多违规（coverage + lint + 门禁 hook）：62% < 80 且源码含 console.log，
     //    且产物缺 metaHeader 字段（gate:l1）、缺 repo/branch/架构 schema 声明（gate:l2）、
     //    缺 based_on 触发可追溯性风险标记（gate:l3）—— 汇总多条违规，ok=false
-    const postBlock = await runtime.runHooks('post', 'dev', {
+    const postBlock = await runtime.runHooks('post', 'develop', {
       artifacts: ['coverage: 62%'],
       source: 'console.log(1)',
     })
     console.log(
-      `[hook-runtime-consumer] runHooks('post','dev',{artifacts:['coverage: 62%'],source:'console.log(1)'}) ok=${postBlock.ok} violations=${JSON.stringify(postBlock.violations)}  ← post 多违规：coverage+lint+gate:l1/l2/l3，可阻断`,
+      `[hook-runtime-consumer] runHooks('post','develop',{artifacts:['coverage: 62%'],source:'console.log(1)'}) ok=${postBlock.ok} violations=${JSON.stringify(postBlock.violations)}  ← post 多违规：coverage+lint+gate:l1/l2/l3，可阻断`,
     )
 
     // 4) 干净输入通过路径：产物带完整元信息头（type/stage/generated_at/contractVersion +
     //    based_on + repo/branch）→ 覆盖率 87% ≥ 80、源码无 console、三层门禁全过 → 零违规 ok=true
-    const clean = await runtime.runHooks('post', 'dev', {
+    const clean = await runtime.runHooks('post', 'develop', {
       artifacts: [
         [
           'type: test-case',
-          'stage: dev',
+          'stage: develop',
           'generated_at: 2026-08-29T10:00:00Z',
           'contractVersion: 1.0.0',
-          'based_on: {"req":"REQ-001"}',
+          'based_on: {"requirement":"REQ-001"}',
           'coverage: 87%',
           'repo: git@github.com:dlc/demo.git',
           'branch: main',
@@ -73,13 +73,13 @@ export const hookRuntimeConsumer: Plugin.Object = {
       source: 'export const add = (a: number, b: number): number => a + b',
     })
     console.log(
-      `[hook-runtime-consumer] runHooks('post','dev',{artifacts:[metaHeader 完整],source:'clean'}) ok=${clean.ok} violations=${JSON.stringify(clean.violations)}  ← 干净通过（含 gate:l1/l2/l3）`,
+      `[hook-runtime-consumer] runHooks('post','develop',{artifacts:[metaHeader 完整],source:'clean'}) ok=${clean.ok} violations=${JSON.stringify(clean.violations)}  ← 干净通过（含 gate:l1/l2/l3）`,
     )
 
     // 5) pre 通过路径：上游产物就位 → ok=true
-    const prePass = await runtime.runHooks('pre', 'dev', { artifacts: ['dev.snapshot.json'] })
+    const prePass = await runtime.runHooks('pre', 'develop', { artifacts: ['develop.snapshot.json'] })
     console.log(
-      `[hook-runtime-consumer] runHooks('pre','dev',{artifacts:['dev.snapshot.json']}) ok=${prePass.ok} violations=${JSON.stringify(prePass.violations)}  ← pre 通过：上游产物就位`,
+      `[hook-runtime-consumer] runHooks('pre','develop',{artifacts:['develop.snapshot.json']}) ok=${prePass.ok} violations=${JSON.stringify(prePass.violations)}  ← pre 通过：上游产物就位`,
     )
 
     console.log('[hook-runtime-consumer] ok')

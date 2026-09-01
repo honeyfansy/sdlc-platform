@@ -21,7 +21,7 @@ export type PromptRef = NonNullable<StageConfig['promptRef']>;
 export interface PromptTemplate {
   id: string;
   name: string;
-  /** 所属阶段（对应 StageConfig 的 stageKey，如 req / arch / dev / test / doc）。 */
+  /** 所属阶段（对应 StageConfig 的 stageKey，如 requirement / architecture / develop / test / document）。 */
   stageId: string;
   /** 模板版本（语义化，如 v1.0.0；同 id 按版本演进）。 */
   version: string;

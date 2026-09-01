@@ -27,7 +27,7 @@ function approveDecision(requestId: string) {
   return {
     requestId,
     projectId: PROJECT,
-    stageId: 'dev',
+    stageId: 'develop',
     decision: {
       decision: 'approve' as const,
       reviewer: 'u1',
@@ -54,24 +54,24 @@ describe('FlowEngineImpl 注入 PostgresAuditRepository（审计链落库）', (
   it('start→approve→retry 审计链：workflow-start / approve / retry-stage（+stage-blocked/stage-done）', async () => {
     const repo = new PostgresAuditRepository(pool);
     const h = createHarness({ auditRepository: repo });
-    // dev 首轮 needs-review（挂起等裁决）；test 门禁拦截（用于 retry-stage 场景）
-    h.tool.queues.set('dev', [needsReviewResult('dev')]);
+    // develop 首轮 needs-review（挂起等裁决）；test 门禁拦截（用于 retry-stage 场景）
+    h.tool.queues.set('develop', [needsReviewResult('develop')]);
     h.gate.decisions.set(`${PROJECT}:test`, 'block');
     await h.engine.start({ projectId: PROJECT });
 
-    // dev 挂起 needs-review：workflow-start 已入链
-    expect(h.engine.getPipeline(PROJECT).stages.dev?.status).toBe('needs-review');
+    // develop 挂起 needs-review：workflow-start 已入链
+    expect(h.engine.getPipeline(PROJECT).stages.develop?.status).toBe('needs-review');
     let records = await repo.list({ projectId: PROJECT });
     expect(records.map((r) => r.action)).toContain('workflow-start');
     const ws = records.find((r) => r.action === 'workflow-start')!;
     expect(ws.actor).toBe('system');
     expect(ws.stageId).toBeUndefined();
 
-    // approve 放行 dev → test 被门禁拦截 blocked
+    // approve 放行 develop → test 被门禁拦截 blocked
     await h.engine.submitDecision(approveDecision('aud-ap-1'));
     expect(h.engine.getPipeline(PROJECT).stages.test?.status).toBe('blocked');
 
-    // 解除门禁 → retry-stage 重跑 test → done → doc 推进
+    // 解除门禁 → retry-stage 重跑 test → done → document 推进
     h.gate.decisions.delete(`${PROJECT}:test`);
     await h.engine.retryStage({
       requestId: 'aud-retry-1',
@@ -95,7 +95,7 @@ describe('FlowEngineImpl 注入 PostgresAuditRepository（审计链落库）', (
     expect(approve.decision).toBe('approve');
     expect(approve.reason).toBe('产物确认通过');
     expect(approve.requestId).toBe('aud-ap-1');
-    expect(approve.stageId).toBe('dev');
+    expect(approve.stageId).toBe('develop');
     expect(approve.projectId).toBe(PROJECT);
 
     // retry-stage 记录：actor=system / reason=signal.reason / requestId
