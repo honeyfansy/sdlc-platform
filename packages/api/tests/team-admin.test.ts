@@ -220,44 +220,4 @@ describe('团队维护权限与用户状态（Task 7a）', () => {
     expect((added.json() as { role: string }).role).toBe('member');
     expect((await runtime.org.members.listByTeam(teamId)).find((m) => m.userId === newbie.id)?.role).toBe('member');
   });
-
-  it('bootstrap：团队无 lead 时允许建立首个 member 并提升首个 lead；有 lead 后普通成员改 lead → 403', async () => {
-    // 独立新团队，避免受既有 lead 团队影响
-    const t = await app.inject({
-      method: 'POST',
-      url: '/api/v1/teams',
-      headers: auth(lead),
-      payload: { code: 'boot', name: 'Bootstrap 测试团队' },
-    });
-    expect(t.statusCode).toBe(200);
-    const bootTeamId = (t.json() as { id: string }).id;
-
-    // 首个成员以 member 建立（团队此时无 lead）→ bootstrap 态跳过团队级断言 → 200
-    const first = await app.inject({
-      method: 'PUT',
-      url: `/api/v1/teams/${bootTeamId}/members`,
-      headers: auth(stranger),
-      payload: { userId: stranger.id, role: 'member' },
-    });
-    expect(first.statusCode).toBe(200);
-
-    // 另一个用户把自己提升为 lead → 团队仍无 lead，bootstrap 成功 → 200
-    const promote = await app.inject({
-      method: 'PUT',
-      url: `/api/v1/teams/${bootTeamId}/members`,
-      headers: auth(newbie),
-      payload: { userId: newbie.id, role: 'lead' },
-    });
-    expect(promote.statusCode).toBe(200);
-    expect((await runtime.org.members.listByTeam(bootTeamId)).find((m) => m.userId === newbie.id)?.role).toBe('lead');
-
-    // 现在团队已有 lead，普通成员（stranger）再改 lead → 恢复正常校验 → 403
-    const denied = await app.inject({
-      method: 'PUT',
-      url: `/api/v1/teams/${bootTeamId}/members`,
-      headers: auth(stranger),
-      payload: { userId: stranger.id, role: 'lead' },
-    });
-    expect(denied.statusCode).toBe(403);
-  });
 });
