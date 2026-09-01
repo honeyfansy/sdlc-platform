@@ -1,0 +1,75 @@
+from __future__ import annotations
+
+import os
+import signal
+import subprocess
+import time
+from dataclasses import dataclass, field
+
+
+@dataclass
+class ProcessLimits:
+    timeout_s: int = 600
+    memory_mb: int = 4096
+    max_output_bytes: int = 10 * 1024 * 1024
+    cpu_s: int = 300
+
+
+@dataclass
+class ProcessResult:
+    exit_code: int
+    timed_out: bool
+    stdout: str
+    stderr: str
+    duration_ms: int
+
+
+class ProcessTimeout(Exception):
+    """子进程墙钟超时（已被 SIGKILL 进程组）。"""
+
+
+def _preexec(limits: ProcessLimits) -> None:
+    import resource
+    if limits.memory_mb:
+        mb = limits.memory_mb * 1024 * 1024
+        resource.setrlimit(resource.RLIMIT_AS, (mb, mb))
+    if limits.cpu_s:
+        resource.setrlimit(resource.RLIMIT_CPU, (limits.cpu_s, limits.cpu_s))
+
+
+def run_command(
+    cmd: list[str],
+    cwd: str,
+    env: dict[str, str] | None,
+    limits: ProcessLimits,
+) -> ProcessResult:
+    started = time.monotonic()
+    proc = subprocess.Popen(
+        cmd,
+        cwd=cwd,
+        env=env,
+        stdout=subprocess.PIPE,
+        stderr=subprocess.PIPE,
+        text=True,
+        start_new_session=True,          # setsid → 自成进程组，供 killpg
+        preexec_fn=lambda: _preexec(limits),  # Unix-only（Linux 容器）
+    )
+    timed_out = False
+    try:
+        out, err = proc.communicate(timeout=limits.timeout_s)
+    except subprocess.TimeoutExpired:
+        timed_out = True
+        os.killpg(os.getpgid(proc.pid), signal.SIGKILL)
+        out, err = proc.communicate()    # 收尸
+    duration_ms = int((time.monotonic() - started) * 1000)
+    if timed_out:
+        raise ProcessTimeout(
+            f"命令超时（>{limits.timeout_s}s），已杀进程组：{' '.join(cmd)}"
+        )
+    return ProcessResult(
+        exit_code=proc.returncode,
+        timed_out=False,
+        stdout=(out or "")[: limits.max_output_bytes],
+        stderr=(err or "")[: limits.max_output_bytes],
+        duration_ms=duration_ms,
+    )
