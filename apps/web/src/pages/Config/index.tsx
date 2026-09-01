@@ -653,7 +653,7 @@ function FlowTemplateManager() {
             </Form.Item>
           </Space>
           <Form.Item name="name" label="模板名称" rules={[{ required: true, message: '名称必填' }]}>
-            <Input placeholder="如 机票发布流程 / 精简流程（无 CI/CD）" />
+            <Input placeholder="如 机票发布流程 / 精简流程" />
           </Form.Item>
           <Form.Item name="changelog" label="变更说明">
             <Input.TextArea rows={1} placeholder="可选：本次变更说明（随版本生效）" />

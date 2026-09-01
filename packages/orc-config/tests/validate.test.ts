@@ -110,7 +110,7 @@ describe('F-1005 阶段齐备', () => {
 
   it('多个起点 → 失败', () => {
     const tpl = canonicalTemplate('team/x', 'v1.0.0', 'draft');
-    tpl.nodes = [...tpl.nodes, node('cicd', 'cicd')]; // cicd 无入边 → 第二个起点
+    tpl.nodes = [...tpl.nodes, node('x', 'document')]; // x 无入边 → 第二个起点
     const result = check(tpl);
     expect(result.errors.some((e) => e.includes('多个起点'))).toBe(true);
   });

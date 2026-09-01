@@ -78,7 +78,6 @@ const TYPE_BY_LIBRARY: Record<string, ArtifactRef['type']> = {
   develop: 'code',
   test: 'doc',
   document: 'doc',
-  cicd: 'doc',
 };
 
 /** 默认 SUCCESS 结果：单产物，artifactId 稳定（版本独立递增），version=v1。 */

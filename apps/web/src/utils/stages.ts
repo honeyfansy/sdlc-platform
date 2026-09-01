@@ -31,7 +31,7 @@ export function stageLabel(stageId: string): string {
 }
 
 /**
- * flow 模板（FlowTemplate）可引用的阶段库（F-1000a 预置 9 阶段，
+ * flow 模板（FlowTemplate）可引用的阶段库（F-1000a 预置 8 阶段，
  * 对齐 @dlc/contracts StageNode.libraryRef 冻结联合）。
  */
 export const FLOW_LIBRARY_IDS = [
@@ -43,10 +43,8 @@ export const FLOW_LIBRARY_IDS = [
   'develop',
   'test',
   'document',
-  'cicd',
 ] as const;
 
 export const FLOW_LIBRARY_LABELS: Record<string, string> = {
   ...STAGE_LABELS,
-  cicd: 'CI/CD',
 };

@@ -1,9 +1,9 @@
 /**
  * 默认流程模板（内置，S0-3 阶段占位到 P1 可跑的最小闭环）。
  *
- * 7 阶段 SDLC（含小循环）: prepare → requirement → architecture → develop → code-review → test → document → cicd（cicd 可选扩展点）
+ * 7 阶段 SDLC（含小循环）: prepare → requirement → architecture → develop → code-review → test → document
  * 对应设计文档 §5.2 示例拓扑（含并行轨 + 汇合点 + 可选阶段 + 小循环）：
- *   prepare → requirement → architecture → develop → code-review → test → document → cicd
+ *   prepare → requirement → architecture → develop → code-review → test → document
  *                          ↳ test-strategy（可选，与 develop 平行）→ test-case（汇合：code-review × test-case）
  *
  * 小循环三阶段（缺口⑦）：develop（AI 开发）→ code-review（独立代码评审，第二双眼睛）→ test（自动测试）。
@@ -12,9 +12,7 @@
  *     「needs-review/blocked → 人工 submitDecision reject → rollbackTo(develop)」路径；
  *   - TODO(缺口⑦ 第 2 步)：自动回流 —— verdict=reject / failed>0 免人工 submitDecision 直接打回 develop。
  *
- * G-23 CI/CD 扩展点：cicd（libraryRef='cicd'，阶段库已预置）挂在 document 之后
- * （dependsOn document，waitFor:'all'），optional:true、mode:'ai' —— 默认不强制，
- * 由团队模板按需启用；未启用时下游不受影响（可选阶段语义）。
+ * 注：CI 非独立阶段 —— 通过 ArchitectureSchema 的 buildCommand/testCommand 融入 develop/test。
  *
  * 仅在注入的 resolveTemplate 未提供时作为兜底；集成阶段由 orc-config 按项目返回真实模板。
  */
@@ -23,7 +21,7 @@ import type { FlowTemplate } from '@dlc/contracts';
 export const DEFAULT_TEMPLATE: FlowTemplate = {
   id: 'dlc/default-flow',
   version: 'v1.0.0',
-  name: 'DLC 默认流程（7 阶段：准备→需求→架构→开发→评审→测试→文档→CI/CD，含测试策略/用例扩展，小循环 开发→评审→测试，CI/CD 可选）',
+  name: 'DLC 默认流程（7 阶段：准备→需求→架构→开发→评审→测试→文档，含测试策略/用例扩展，小循环 开发→评审→测试）',
   scope: 'global',
   status: 'active',
   nodes: [
@@ -74,7 +72,5 @@ export const DEFAULT_TEMPLATE: FlowTemplate = {
       rejectToStepKey: 'develop',
     },
     { stageId: 'document', libraryRef: 'document', dependsOn: [{ nodeId: 'test', waitFor: 'all' }], optional: false, mode: 'ai' },
-    // G-23 CI/CD 扩展点：挂在 document 之后，可选（团队模板按需启用；默认不强制）
-    { stageId: 'cicd', libraryRef: 'cicd', dependsOn: [{ nodeId: 'document', waitFor: 'all' }], optional: true, mode: 'ai' },
   ],
 };

@@ -52,8 +52,8 @@ describe('buildExecutionPlan（Kahn 拓扑排序 + 环检测）', () => {
       }
     }
     expect(plan.entryStageIds).toEqual(['prepare']);
-    // G-23：cicd 扩展点挂在 document 之后 → 默认模板终点（出边为 0）由 document 变为 cicd
-    expect(plan.terminalStageIds).toEqual(['cicd']);
+    // 默认模板终点（出边为 0）= document（cicd 已并入 develop/test，不再作为独立扩展点）
+    expect(plan.terminalStageIds).toEqual(['document']);
     expect(plan.orderedStageIds).toHaveLength(DEFAULT_TEMPLATE.nodes.length);
   });
 

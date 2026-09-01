@@ -235,7 +235,7 @@ const DOC_SCHEMA = `{
 
 /**
  * 默认 schema 定义（C1「默认一套」：7 个核心阶段各一份）。
- * 未含 test-prep/test-case/cicd（扩展阶段暂无默认 schema，getDefaultStageSchema 返回
+ * 未含 test-prep/test-case（扩展阶段暂无默认 schema，getDefaultStageSchema 返回
  * undefined，引擎旁路不阻断）；新增阶段/字段属契约解冻后的事。
  */
 export const DEFAULT_STAGE_SCHEMAS: readonly StageSchemaDefinition[] = [
@@ -255,7 +255,7 @@ const DEFAULT_STAGE_SCHEMA_BY_STAGE: ReadonlyMap<string, StageSchemaDefinition> 
 
 /**
  * C1：按 stageId 取默认 schema 定义 —— 组合根 stageSchemaSource（MVP 数据源）的载荷。
- * 未内置默认定义的阶段（test-prep/test-case/cicd 等）→ undefined（引擎旁路，不阻断）。
+ * 未内置默认定义的阶段（test-prep/test-case 等）→ undefined（引擎旁路，不阻断）。
  * 「负责人可覆盖」的读取留组合根 TODO（模板快照 / org 侧覆盖），本函数只回默认底座。
  */
 export function getDefaultStageSchema(stageId: string): StageSchemaDefinition | undefined {

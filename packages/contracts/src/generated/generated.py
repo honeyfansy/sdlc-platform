@@ -330,7 +330,6 @@ class StageId(Enum):
     CODE_REVIEW = 'code-review'
     TEST = 'test'
     DOCUMENT = 'document'
-    CICD = 'cicd'
 
 
 class Document(BaseModel):

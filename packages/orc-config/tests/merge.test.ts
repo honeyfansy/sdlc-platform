@@ -188,7 +188,7 @@ describe('F-1000b 项目微调边界', () => {
   it('项目不能新增阶段', async () => {
     const { service } = await setup();
     const err = await expectConfigError(
-      service.mergeAndLock(mergeInput({ nodes: [node('bogus', 'cicd', [dep('prepare')])] })),
+      service.mergeAndLock(mergeInput({ nodes: [node('bogus', 'document', [dep('prepare')])] })),
       'PROJECT_STRUCTURE_CHANGE',
     );
     expect(err.message).toContain('bogus');

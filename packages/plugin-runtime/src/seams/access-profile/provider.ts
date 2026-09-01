@@ -1,7 +1,7 @@
 /**
  * DefaultAccessProfile — 阶段接入深度四态 seam 三件套之二：Provider（实现类）。
  *
- * 内存 Map 注册表：加载即注册 `ctx.accessProfile`，构造时预置 7 个阶段的四态标注
+ * 内存 Map 注册表：加载即注册 `ctx.accessProfile`，构造时预置 6 个阶段的四态标注
  * （WBS 4.2 阶段四态 + 档位阶梯 D0-D3，每个阶段一格标注接入深度）：
  *
  *   prepare=manual(D1)      需求准备：人工起草（AI 不介入）
@@ -10,7 +10,6 @@
  *   develop=ai-driven(D3)       AI 主导开发 + 人工验证（Level 2 的 Decision-Maker/Validator）
  *   test=ai-driven(D3)      AI 主导测试套件 + 人工验证（门禁由系统级 hook 把关）
  *   document=ai-assisted(D2)     文档：AI 自动填充 ADR/技术规格，人工审校
- *   cicd=skip(D0)           流水线阶段跳过：当前裁剪掉，不进运行范围
  *
  * Provider name = 'default-access-profile'（经 `providerName()` 自报，与
  * seams/{dev-profile,stage-orchestration,execution,ai-capability,gate-l3} 同约定）：
@@ -39,7 +38,7 @@ const TIER_BY_MODE: Record<AccessMode, string> = {
   'ai-driven': 'D3',
 }
 
-/** 预置 7 阶段四态（WBS 4.2：prepare / requirement / architecture / develop / test / document / cicd）。 */
+/** 预置 6 阶段四态（WBS 4.2：prepare / requirement / architecture / develop / test / document；CI 经 buildCommand/testCommand 融入 develop/test，非独立阶段）。 */
 const presetEntries: AccessProfileEntry[] = [
   { stageId: 'prepare', mode: 'manual', tier: TIER_BY_MODE.manual },
   { stageId: 'requirement', mode: 'ai-assisted', tier: TIER_BY_MODE['ai-assisted'] },
@@ -47,7 +46,6 @@ const presetEntries: AccessProfileEntry[] = [
   { stageId: 'develop', mode: 'ai-driven', tier: TIER_BY_MODE['ai-driven'] },
   { stageId: 'test', mode: 'ai-driven', tier: TIER_BY_MODE['ai-driven'] },
   { stageId: 'document', mode: 'ai-assisted', tier: TIER_BY_MODE['ai-assisted'] },
-  { stageId: 'cicd', mode: 'skip', tier: TIER_BY_MODE.skip },
 ]
 
 export class DefaultAccessProfile extends AccessProfileRuntime {

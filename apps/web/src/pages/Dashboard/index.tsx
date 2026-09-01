@@ -1,4 +1,5 @@
-import { useCallback, useEffect, useMemo, useState } from 'react';
+import { Fragment, useCallback, useEffect, useMemo, useState } from 'react';
+import { ArrowDownOutlined } from '@ant-design/icons';
 import {
   Alert,
   App,
@@ -9,7 +10,6 @@ import {
   Input,
   Space,
   Spin,
-  Steps,
   Tag,
   Timeline,
   Typography,
@@ -27,6 +27,8 @@ import {
   getStageConfigs,
   startProject,
 } from '@/services/pipeline';
+import { getFlowTemplates } from '@/services/org';
+import type { FlowTemplateNode } from '@/services/org';
 import StageStatusTag from '@/components/StageStatusTag';
 import {
   STAGE_MODE_LABEL,
@@ -40,7 +42,9 @@ import { stageLabel } from '@/utils/stages';
 /**
  * 看板：项目执行总览（契约#6 Dashboard 数据协议）。
  * 输入 projectId → start（POST /projects/:id/start）+ pipeline（GET /projects/:id/pipeline），
- * 用 Steps/Timeline 展示各阶段 status：blocked/failed 标红、needs-review 标橙。
+ * 拉取 flow 模板（templateRef.id → getFlowTemplates）解析 dependsOn，按拓扑层级
+ * 「分层并行」展示各阶段 status：blocked/failed 标红、needs-review 标橙。
+ * 模板拉取失败/空 nodes → 回退 sortStageIds 线性排序（每阶段独占一层）。
  * 嵌入模式（传 projectId）：锁定需求、隐藏 projectId 输入、自动加载。
  */
 export default function Dashboard({ projectId: lockedProjectId }: { projectId?: string }) {
@@ -53,6 +57,8 @@ export default function Dashboard({ projectId: lockedProjectId }: { projectId?: 
   });
   const [pipeline, setPipeline] = useState<PipelineJson | null>(null);
   const [stageConfigs, setStageConfigs] = useState<Record<string, StageConfig> | null>(null);
+  // flow 模板节点（DAG 依赖来源）；null = 拉取失败/空 → 回退线性排序
+  const [templateNodes, setTemplateNodes] = useState<FlowTemplateNode[] | null>(null);
   const [running, setRunning] = useState<boolean | null>(null);
   const [loadedFor, setLoadedFor] = useState<string>('');
   const [loading, setLoading] = useState(false);
@@ -97,10 +103,24 @@ export default function Dashboard({ projectId: lockedProjectId }: { projectId?: 
         setStageConfigs(configs);
         setLoadedFor(trimmed);
         saveProjectId(trimmed);
+        // 拉取 flow 模板（DAG 依赖）→ 计算拓扑层级展示并行；失败/空 nodes → 回退线性排序
+        let nodes: FlowTemplateNode[] | null = null;
+        try {
+          const templates = await getFlowTemplates(data.templateRef.id);
+          // 优先按 templateRef.version 精确匹配，找不到则取第一条（接口版本 新→旧）
+          const match =
+            templates.find((t) => t.version === data.templateRef.version) ?? templates[0];
+          const list = match?.nodes ?? [];
+          if (list.length > 0) nodes = list;
+        } catch {
+          nodes = null;
+        }
+        setTemplateNodes(nodes);
       } catch (err) {
         setPipeline(null);
         setRunning(null);
         setStageConfigs(null);
+        setTemplateNodes(null);
         if (getHttpStatus(err) === 404) {
           setError(`项目 "${trimmed}" 尚未启动（pipeline 404）— 请先点击「启动项目」。`);
         } else {
@@ -139,19 +159,54 @@ export default function Dashboard({ projectId: lockedProjectId }: { projectId?: 
     }
   };
 
-  // 按规范顺序稳定排序阶段（PipelineJson.stages 是 Record，无显式顺序）
+  // 拓扑层级：level → stageId[]（同层并行）。有模板节点 → 按 dependsOn 计算 DAG 层级；
+  // 无模板（拉取失败/空）→ 回退 sortStageIds 线性顺序，每个 stage 独占一层。
+  const stageLevels = useMemo<Record<number, string[]>>(() => {
+    if (!pipeline) return {};
+    const stageIds = Object.keys(pipeline.stages);
+    if (templateNodes && templateNodes.length > 0) {
+      const all = computeStageLevels(templateNodes);
+      const present: Record<number, string[]> = {};
+      const covered = new Set<string>();
+      const levelKeys = Object.keys(all)
+        .map(Number)
+        .sort((a, b) => a - b);
+      for (const level of levelKeys) {
+        const ids = all[level]
+          .filter((id) => stageIds.includes(id))
+          .sort((a, b) => a.localeCompare(b));
+        if (ids.length > 0) {
+          present[level] = ids;
+          for (const id of ids) covered.add(id);
+        }
+      }
+      // 模板未声明但 pipeline 里存在的 stage（模板差异/裁剪）追加到末层，避免丢失
+      const rest = sortStageIds(stageIds.filter((id) => !covered.has(id)));
+      if (rest.length > 0) {
+        const presentKeys = Object.keys(present)
+          .map(Number)
+          .sort((a, b) => a - b);
+        const lastLevel = presentKeys.length > 0 ? presentKeys[presentKeys.length - 1] : -1;
+        present[lastLevel + 1] = rest;
+      }
+      return present;
+    }
+    const linear: Record<number, string[]> = {};
+    sortStageIds(stageIds).forEach((id, i) => {
+      linear[i] = [id];
+    });
+    return linear;
+  }, [pipeline, templateNodes]);
+
+  // 阶段展示顺序：按 level 升序、同 level 按 stageId 字典序（与层级流一致），Timeline 复用
   const orderedStages = useMemo(() => {
     if (!pipeline) return [];
-    return sortStageIds(Object.keys(pipeline.stages)).map(
-      (stageId) => [stageId, pipeline.stages[stageId]] as const,
-    );
-  }, [pipeline]);
-
-  const stepItems = orderedStages.map(([stageId, state]) => ({
-    title: stageLabel(stageId),
-    description: <StageStatusTag status={state.status} />,
-    status: STAGE_STATUS_META[state.status].stepStatus,
-  }));
+    const order = Object.keys(stageLevels)
+      .map(Number)
+      .sort((a, b) => a - b)
+      .flatMap((level) => stageLevels[level]);
+    return order.map((stageId) => [stageId, pipeline.stages[stageId]] as const);
+  }, [pipeline, stageLevels]);
 
   return (
     <Space direction="vertical" size="large" style={{ display: 'flex' }}>
@@ -219,7 +274,7 @@ export default function Dashboard({ projectId: lockedProjectId }: { projectId?: 
           </Spin>
         ) : pipeline ? (
           <Space direction="vertical" size="large" style={{ display: 'flex' }}>
-            <Steps responsive size="small" items={stepItems} />
+            <StageLevelFlow levels={stageLevels} stages={pipeline.stages} />
             <Timeline
               mode="left"
               items={orderedStages.map(([stageId, state]) => ({
@@ -250,6 +305,127 @@ export default function Dashboard({ projectId: lockedProjectId }: { projectId?: 
         )}
       </Card>
     </Space>
+  );
+}
+
+/**
+ * 依据 FlowTemplate 节点 dependsOn 计算 DAG 拓扑层级：
+ *   level(node) = 0（无依赖）或 1 + max(level(dep.nodeId))；
+ * 同层 stage 视为可并行。递归 + memo；依赖节点不在 nodes 里（被裁剪/可选分支）则跳过；
+ * 出现环时给递增序号兜底，保证不陷入死循环、不崩。
+ */
+function computeStageLevels(nodes: FlowTemplateNode[]): Record<number, string[]> {
+  const byStage = new Map<string, FlowTemplateNode>();
+  for (const node of nodes) byStage.set(node.stageId, node);
+
+  const memo = new Map<string, number>();
+  const visiting = new Set<string>();
+  let fallbackSeq = 0;
+
+  const levelOf = (stageId: string): number => {
+    const cached = memo.get(stageId);
+    if (cached !== undefined) return cached;
+    if (visiting.has(stageId)) {
+      // 环：兜底递增序号
+      const seq = fallbackSeq++;
+      memo.set(stageId, seq);
+      return seq;
+    }
+    visiting.add(stageId);
+    const node = byStage.get(stageId);
+    let level = 0;
+    if (node && node.dependsOn && node.dependsOn.length > 0) {
+      let maxDep = -1;
+      for (const dep of node.dependsOn) {
+        // 依赖节点不在 nodes 里 → 跳过（忽略可选与否，简单起见全算）
+        if (!byStage.has(dep.nodeId)) continue;
+        const depLevel = levelOf(dep.nodeId);
+        if (depLevel > maxDep) maxDep = depLevel;
+      }
+      level = maxDep + 1;
+    }
+    visiting.delete(stageId);
+    memo.set(stageId, level);
+    return level;
+  };
+
+  for (const node of nodes) levelOf(node.stageId);
+
+  const levels: Record<number, string[]> = {};
+  for (const node of nodes) {
+    const level = memo.get(node.stageId) ?? 0;
+    (levels[level] ??= []).push(node.stageId);
+  }
+  return levels;
+}
+
+/**
+ * 分层并行「层级流」：按 DAG 拓扑层级（level 0 → N）从上到下渲染，
+ * 同层 stage 并排（视为可并行），层间用向下箭头示意流向。
+ * 纯静态展示，阶段状态详情见下方 Timeline。
+ */
+function StageLevelFlow({
+  levels,
+  stages,
+}: {
+  levels: Record<number, string[]>;
+  stages: Record<string, StageState>;
+}) {
+  const levelKeys = Object.keys(levels)
+    .map(Number)
+    .sort((a, b) => a - b);
+  return (
+    <div style={{ display: 'flex', flexDirection: 'column', alignItems: 'center', gap: 2 }}>
+      {levelKeys.map((level, index) => (
+        <Fragment key={level}>
+          {index > 0 && <LevelConnector />}
+          <div
+            style={{
+              display: 'flex',
+              flexWrap: 'wrap',
+              justifyContent: 'center',
+              gap: 12,
+              width: '100%',
+            }}
+          >
+            {levels[level].map((stageId) => {
+              const state = stages[stageId];
+              return (
+                <Card key={stageId} size="small" style={{ minWidth: 132, textAlign: 'center' }}>
+                  <Space
+                    direction="vertical"
+                    size={6}
+                    style={{ display: 'flex', alignItems: 'center' }}
+                  >
+                    <Typography.Text strong>{stageLabel(stageId)}</Typography.Text>
+                    <StageStatusTag status={state?.status ?? 'pending'} />
+                  </Space>
+                </Card>
+              );
+            })}
+          </div>
+        </Fragment>
+      ))}
+    </div>
+  );
+}
+
+/** 层与层之间的向下流向示意（短竖线 + 箭头）。 */
+function LevelConnector() {
+  return (
+    <div
+      style={{
+        display: 'flex',
+        flexDirection: 'column',
+        alignItems: 'center',
+        lineHeight: 0,
+        padding: '2px 0',
+        color: '#bfbfbf',
+      }}
+    >
+      <div style={{ width: 1, height: 8, background: '#d9d9d9' }} />
+      <ArrowDownOutlined style={{ fontSize: 12 }} />
+    </div>
   );
 }
 

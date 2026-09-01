@@ -88,7 +88,6 @@ export const STAGE_DISPLAY_ORDER: readonly string[] = [
   'code-review',
   'test',
   'document',
-  'cicd',
 ];
 
 /** 按规范顺序 + 字典序稳定排序 stageIds。 */

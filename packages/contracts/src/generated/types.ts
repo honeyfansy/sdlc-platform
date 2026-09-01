@@ -135,8 +135,7 @@ export interface StageNode {
     | 'develop'
     | 'code-review'
     | 'test'
-    | 'document'
-    | 'cicd';
+    | 'document';
   dependsOn: DependsOn[];
   optional?: boolean;
   mode?: 'ai' | 'manual' | 'skip';
@@ -309,8 +308,7 @@ export interface StageContext {
     | 'develop'
     | 'code-review'
     | 'test'
-    | 'document'
-    | 'cicd';
+    | 'document';
   stageInputs: ArtifactRef[];
   goalRef?: string;
   /**

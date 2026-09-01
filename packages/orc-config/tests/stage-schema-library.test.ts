@@ -9,7 +9,7 @@ import {
   getDefaultStageSchema,
 } from '../src/stage-schema-library.js';
 
-/** C1 默认 schema 覆盖的 7 个核心阶段（与任务清单一致，不含 test-strategy/test-case/cicd）。 */
+/** C1 默认 schema 覆盖的 7 个核心阶段（与任务清单一致，不含 test-strategy/test-case）。 */
 const STAGE_IDS = ['prepare', 'requirement', 'architecture', 'develop', 'code-review', 'test', 'document'] as const;
 
 describe('C1 默认阶段 schema 定义', () => {
@@ -54,7 +54,6 @@ describe('C1 默认阶段 schema 定义', () => {
   it('getDefaultStageSchema 对未定义阶段返回 undefined（引擎旁路不阻断）', () => {
     expect(getDefaultStageSchema('test-strategy')).toBeUndefined();
     expect(getDefaultStageSchema('test-case')).toBeUndefined();
-    expect(getDefaultStageSchema('cicd')).toBeUndefined();
     expect(getDefaultStageSchema('unknown-stage')).toBeUndefined();
   });
 

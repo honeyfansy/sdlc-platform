@@ -58,10 +58,10 @@ export const accessProfileConsumer: Plugin.Object = {
     // 3) get() 单阶段查询 + set() 动态调整（演示读写 API）
     const dev = runtime.get('develop')
     console.log(`[access-profile-consumer] get('develop') -> mode=${dev?.mode} tier=${dev?.tier ?? '-'}`)
-    runtime.set({ stageId: 'cicd', mode: 'ai-assisted', tier: 'D2' })
-    console.log(`[access-profile-consumer] set('cicd', ai-assisted) 后 get('cicd') -> mode=${runtime.get('cicd')?.mode}`)
-    runtime.set({ stageId: 'cicd', mode: 'skip', tier: 'D0' }) // 还原预置
-    console.log(`[access-profile-consumer] 还原 set('cicd', skip) 后 get('cicd') -> mode=${runtime.get('cicd')?.mode}`)
+    runtime.set({ stageId: 'test', mode: 'ai-assisted', tier: 'D2' })
+    console.log(`[access-profile-consumer] set('test', ai-assisted) 后 get('test') -> mode=${runtime.get('test')?.mode}`)
+    runtime.set({ stageId: 'test', mode: 'ai-driven', tier: 'D3' }) // 还原预置
+    console.log(`[access-profile-consumer] 还原 set('test', ai-driven) 后 get('test') -> mode=${runtime.get('test')?.mode}`)
 
     console.log('[access-profile-consumer] ok')
   },

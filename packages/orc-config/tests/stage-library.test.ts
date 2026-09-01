@@ -1,5 +1,5 @@
 /**
- * F-1000a 阶段库：10 预置阶段，各自带默认产物类型/门禁默认/人工把关默认/提示词默认。
+ * F-1000a 阶段库：9 预置阶段，各自带默认产物类型/门禁默认/人工把关默认/提示词默认。
  * E2：code-review/develop 节点带可配置打回/回退上限（reworkLimits）+ createReworkLimitsResolver 工厂。
  */
 import { describe, it, expect } from 'vitest';
@@ -11,9 +11,9 @@ import {
 } from '../src/stage-library.js';
 import { validateFlowTemplate } from '../src/validator.js';
 
-describe('F-1000a 阶段库（10 预置阶段）', () => {
-  it('恰好 10 个预置阶段（code-review 为阶段库先行；contracts libraryRef 联合解冻后对齐）', () => {
-    expect(STAGE_LIBRARY_IDS).toHaveLength(10);
+describe('F-1000a 阶段库（9 预置阶段）', () => {
+  it('恰好 9 个预置阶段（code-review 为阶段库先行；contracts libraryRef 联合解冻后对齐）', () => {
+    expect(STAGE_LIBRARY_IDS).toHaveLength(9);
     expect(Object.keys(STAGE_LIBRARY).sort()).toEqual([...STAGE_LIBRARY_IDS].sort());
     for (const id of STAGE_LIBRARY_IDS) {
       const def = STAGE_LIBRARY[id];
@@ -28,11 +28,10 @@ describe('F-1000a 阶段库（10 预置阶段）', () => {
     }
   });
 
-  it('必做/可选语义：test-case 必做、test-strategy/code-review 与 cicd 可选，其余核心阶段必做', () => {
+  it('必做/可选语义：test-case 必做、test-strategy/code-review 可选，其余核心阶段必做', () => {
     expect(STAGE_LIBRARY['test-case'].mandatory).toBe(true);
     expect(STAGE_LIBRARY['test-strategy'].mandatory).toBe(false);
     expect(STAGE_LIBRARY['test-strategy'].defaultOptional).toBe(true);
-    expect(STAGE_LIBRARY.cicd.mandatory).toBe(false);
     expect(STAGE_LIBRARY['code-review'].mandatory).toBe(false); // 小循环 code-review 可选（默认模板里启用）
     for (const id of ['prepare', 'requirement', 'architecture', 'develop', 'test', 'document'] as const) {
       expect(STAGE_LIBRARY[id].mandatory, `阶段 ${id} 应为必做`).toBe(true);

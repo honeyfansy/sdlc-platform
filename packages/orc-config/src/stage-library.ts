@@ -1,14 +1,15 @@
 /**
- * M-ORC-05 — F-1000a 阶段库（10 预置阶段）。
+ * M-ORC-05 — F-1000a 阶段库（9 预置阶段）。
  *
  * 平台预置阶段库，团队只能从库中挑选组装（F-1000b），**不开放创建全新阶段**。
  * 每阶段自带：默认产物类型 / 门禁默认（L1/L2/L3）/ 人工把关默认（契约#4）/ 提示词默认 / 默认 mode / 默认 optional / 必做标记。
  * 各阶段定义对应《接缝设计-编排层与引擎契约-v0.3.md》§5.3 阶段库表。
+ * 注：CI 非独立阶段 —— 通过 ArchitectureSchema 的 buildCommand/testCommand 融入 develop/test。
  */
 import type { FlowTemplate, GateConfig, HumanGateConfig } from '@dlc/contracts';
 
 /**
- * 阶段库 id（10 预置阶段）。
+ * 阶段库 id（9 预置阶段）。
  * 注：code-review 已由 @dlc/contracts 的 StageNode.libraryRef 联合正式纳入
  * （契约解冻：原 'cr' 阶段库先行 → 现以 'code-review' 全称入契约），
  * orc-flow 默认模板侧不再需要类型断言桥接（见 default-template.ts）。
@@ -22,8 +23,7 @@ export type StageLibraryId =
   | 'develop'
   | 'code-review'
   | 'test'
-  | 'document'
-  | 'cicd';
+  | 'document';
 
 export const STAGE_LIBRARY_IDS: readonly StageLibraryId[] = [
   'prepare',
@@ -35,7 +35,6 @@ export const STAGE_LIBRARY_IDS: readonly StageLibraryId[] = [
   'code-review',
   'test',
   'document',
-  'cicd',
 ];
 
 /** 阶段库条目（平台预置；团队不可新建） */
@@ -68,7 +67,7 @@ export interface StageDefinition {
 }
 
 /**
- * F-1000a 阶段库（10 预置阶段）。
+ * F-1000a 阶段库（9 预置阶段）。
  *
  * 门禁/人工默认来源：§5.3 阶段库表（L1 规范 / L2 矛盾检测 / L3 shadow / 人工节点默认开关）。
  * 注：schema / evaluatorRef / promptRef 均为引用名占位，真实内容存储（schema 库 / 提示词仓库 /
@@ -203,18 +202,6 @@ export const STAGE_LIBRARY: Readonly<Record<StageLibraryId, StageDefinition>> = 
     defaultMode: 'ai',
     defaultOptional: false,
     mandatory: true,
-  },
-  cicd: {
-    libraryRef: 'cicd',
-    name: 'CI/CD（扩展点）',
-    nature: 'ai-driven',
-    artifactTypes: ['cicd-config'],
-    // 门禁/人工默认"待定（扩展期）"：首期不预设，团队按需在模板 config 中覆盖
-    defaultGates: {},
-    defaultPromptRef: 'prompt/cicd',
-    defaultMode: 'ai',
-    defaultOptional: true,
-    mandatory: false,
   },
 };
 
