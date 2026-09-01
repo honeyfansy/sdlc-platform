@@ -2,6 +2,7 @@ from __future__ import annotations
 
 import os
 import threading
+import time
 from concurrent.futures import ThreadPoolExecutor
 from dataclasses import dataclass, field
 from typing import Any
@@ -108,6 +109,16 @@ class RunManager:
                 "max_concurrency": self._max,
                 "utilization": round(active / self._max, 3) if self._max else 0.0,
             }
+
+    def drain(self, timeout_s: float) -> None:
+        deadline = time.monotonic() + timeout_s
+        while time.monotonic() < deadline:
+            with self._lock:
+                active = sum(1 for r in self._runs.values() if r.status in ("queued", "running"))
+            if active == 0:
+                break
+            time.sleep(0.1)
+        self._executor.shutdown(wait=True)
 
     def _refresh_peak(self) -> None:
         active = sum(1 for r in self._runs.values() if r.status in ("queued", "running"))

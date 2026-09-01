@@ -13,7 +13,7 @@ def test_nonzero_exit_code():
 
 def test_timeout_kills_process_group():
     try:
-        run_command(["sleep", "700"], cwd="/tmp", env=None, limits=ProcessLimits(timeout_s=1))
+        run_command(["sh", "-c", "sleep 700 & sleep 700"], cwd="/tmp", env=None, limits=ProcessLimits(timeout_s=1))
         assert False, "应抛 ProcessTimeout"
     except ProcessTimeout:
         pass

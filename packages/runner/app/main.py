@@ -1,8 +1,9 @@
 from __future__ import annotations
 
 import os
+import signal
 
-from fastapi import FastAPI
+from fastapi import Depends, FastAPI, Header, HTTPException
 from fastapi.responses import JSONResponse
 from pydantic import BaseModel, Field
 
@@ -10,6 +11,18 @@ from . import __version__
 from .run_manager import _manager
 
 app = FastAPI(title="DLC CLI Runner", version=__version__)
+
+_DEFAULT_API_KEY = "dlc-dev-key"
+_DRAIN_TIMEOUT_S = float(os.environ.get("DLC_RUNNER_DRAIN_TIMEOUT_S", "30"))
+
+
+def _verify_api_key(
+    x_runner_api_key: str | None = Header(default=None, alias="X-Runner-API-Key"),
+) -> None:
+    expected = os.environ.get("DLC_RUNNER_API_KEY", _DEFAULT_API_KEY)
+    if x_runner_api_key != expected:
+        raise HTTPException(status_code=401, detail="invalid or missing API key")
+
 
 class HealthResponse(BaseModel):
     ok: bool
@@ -25,8 +38,14 @@ class LLMBody(BaseModel):
     base_url: str | None = None
     api_key: str
 
+def _default_timeout_s() -> int:
+    try:
+        return int(os.environ.get("DLC_RUN_TIMEOUT_S", "600"))
+    except ValueError:
+        return 600
+
 class LimitsBody(BaseModel):
-    timeout_s: int = 600
+    timeout_s: int = Field(default_factory=_default_timeout_s)
     memory_mb: int = 4096
     max_output_bytes: int = 10485760
 
@@ -37,32 +56,40 @@ class RunRequest(BaseModel):
     prompt: str
     limits: LimitsBody = Field(default_factory=LimitsBody)
 
-@app.post("/v1/runs", status_code=201)
+@app.post("/v1/runs", status_code=201, dependencies=[Depends(_verify_api_key)])
 def create_run(payload: RunRequest):
     st = _manager.submit(payload.run_id, payload.model_dump())
     return {"run_id": st.run_id, "status": st.status}
 
-@app.get("/v1/runs/{run_id}")
+@app.get("/v1/runs/{run_id}", dependencies=[Depends(_verify_api_key)])
 def get_run(run_id: str):
     st = _manager.get(run_id)
     if st is None:
         return JSONResponse(status_code=404, content={"error": "not found"})
     return {"run_id": st.run_id, "status": st.status}
 
-@app.get("/v1/runs/{run_id}/result")
+@app.get("/v1/runs/{run_id}/result", dependencies=[Depends(_verify_api_key)])
 def get_result(run_id: str):
     st = _manager.get(run_id)
     if st is None:
         return JSONResponse(status_code=404, content={"error": "not found"})
     return {"run_id": st.run_id, "status": st.status, **st.result}
 
-@app.post("/v1/runs/{run_id}/cancel")
+@app.post("/v1/runs/{run_id}/cancel", dependencies=[Depends(_verify_api_key)])
 def cancel_run(run_id: str):
     st = _manager.cancel(run_id)
     if st is None:
         return JSONResponse(status_code=404, content={"error": "not found"})
     return {"run_id": st.run_id, "status": st.status}
 
-@app.get("/v1/metrics/in-flight")
+@app.get("/v1/metrics/in-flight", dependencies=[Depends(_verify_api_key)])
 def metrics_in_flight():
     return _manager.snapshot()
+
+
+def _handle_sigterm(signum, frame):
+    _manager.drain(_DRAIN_TIMEOUT_S)
+    os._exit(0)
+
+
+signal.signal(signal.SIGTERM, _handle_sigterm)
