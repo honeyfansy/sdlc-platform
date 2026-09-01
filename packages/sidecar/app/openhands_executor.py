@@ -3,7 +3,7 @@
 架构（方案 B：Agent Server REST，2026-08-30 定案）：
 - Agent Server 独立容器（Docker ``agent-canvas --backend-only``），自带 Python 3.12 + 沙箱；
 - 边车（本进程）用同步 ``httpx.Client`` 调其 REST API，**不 import openhands.sdk**（边车保持 Python 3.10）；
-- LLM 走 LiteLLM 抽象（``openai/deepseek-v4-flash#oai`` + ``base_url`` 指向 8787 网关的 OpenAI 兼容端点）；
+- LLM 走 LiteLLM 抽象（``deepseek-v4-pro#oai`` + ``base_url`` 指向 8787 网关的 OpenAI 兼容端点）；
 - agent 用 FileEditorTool + TerminalTool 在 workspace 里真实读写文件（多步工具调用、事件流、hooks 门禁）。
 
 REST 流程（PoC 已实测）：
@@ -17,7 +17,7 @@ REST 流程（PoC 已实测）：
 配置（构造参数优先，其次环境变量）：
 - ``agent_server_base``   ← ``DLC_OPENHANDS_BASE``        （默认 http://localhost:8080）
 - ``session_api_key``     ← ``DLC_OPENHANDS_API_KEY``     （默认 dlc-dev-key）
-- ``llm_model``           ← ``DLC_LLM_MODEL``             （默认 openai/deepseek-v4-flash#oai）
+- ``llm_model``           ← ``DLC_LLM_MODEL``             （默认 deepseek-v4-pro#oai，不带 openai/ 前缀）
 - ``llm_base_url``        ← ``DLC_OPENHANDS_LLM_BASE_URL``（默认 http://host.docker.internal:8787/v1，容器内访问宿主网关）
 - ``llm_api_key``         ← ``DLC_LLM_API_KEY``
 - ``llm_retries``         ← ``DLC_LLM_RETRIES``           （默认 2：429/5xx/连接错误指数退避重试次数）
@@ -121,7 +121,9 @@ logger = logging.getLogger(__name__)
 
 _DEFAULT_AGENT_SERVER = "http://localhost:8080"
 _DEFAULT_SESSION_KEY = "dlc-dev-key"
-_DEFAULT_LLM_MODEL = "openai/deepseek-v4-pro#oai"  # pro：tool calling 正常；flash 会幻觉不调工具（PoC 实证）
+# 模型名直接透传给 8787 网关（LiteLLM proxy），网关按「deepseek-v4-pro#oai」注册 deployment；
+# 不带 openai/ 前缀（带前缀会 400 Invalid model name），不带 #oai 后缀会 429 No deployments。
+_DEFAULT_LLM_MODEL = "deepseek-v4-pro#oai"  # pro：tool calling 正常；flash 会幻觉不调工具（PoC 实证）
 _DEFAULT_LLM_BASE_URL = "http://host.docker.internal:8787/v1"
 _DEFAULT_WORKSPACE = "openhands-workspace"
 _DEFAULT_SANDBOX_ROOT = "/tmp/dlc-sandbox"  # G-16 沙箱可写根（默认）
