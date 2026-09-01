@@ -337,7 +337,6 @@ export function registerOrgRoutes(app: FastifyInstance, deps: OrgRoutesDeps): vo
       functionalRole?: string;
     };
     const userId = requireString(body.userId, 'userId');
-    const role = body.role === 'lead' ? 'lead' : 'member';
     // 委派/回收子管理员（body 显式带 subAdmin）需先过 assertCanDelegateSubAdmin；
     // 加成员 / 改 role 保持 requireAuth 即可 —— 新团队无 lead 时须能加第一个成员（鸡生蛋规避）。
     if (typeof body.subAdmin === 'boolean') {
@@ -346,9 +345,11 @@ export function registerOrgRoutes(app: FastifyInstance, deps: OrgRoutesDeps): vo
     // 借调/调整角色：同 (teamId,userId) 幂等覆盖 role
     let member = (await org.members.listByTeam(team.id)).find((m) => m.userId === userId);
     if (member === undefined) {
-      member = { id: uuid(), teamId: team.id, userId, role, createdAt: now() };
-    } else {
-      member = { ...member, role };
+      member = { id: uuid(), teamId: team.id, userId, role: 'member', createdAt: now() };
+    }
+    // role 仅在显式提供时应用：部分更新（只带 userId + 新字段）不得静默降级既有角色。
+    if (body.role !== undefined) {
+      member = { ...member, role: body.role === 'lead' ? 'lead' : 'member' };
     }
     if (typeof body.subAdmin === 'boolean') {
       member = { ...member, subAdmin: body.subAdmin };

@@ -99,6 +99,28 @@ describe('团队维护权限与用户状态（Task 7a）', () => {
     expect(members.find((m) => m.userId === member.id)?.subAdmin).toBe(true);
   });
 
+  it('PUT members 带 subAdmin：已是 subAdmin 但非 lead 者不能委派第三人 → 403', async () => {
+    // 先由 lead 把 member 委派为 subAdmin（幂等），确保该成员已具备 subAdmin 身份但 role 仍为 member。
+    const d = await app.inject({
+      method: 'PUT',
+      url: `/api/v1/teams/${teamId}/members`,
+      headers: auth(lead),
+      payload: { userId: member.id, subAdmin: true },
+    });
+    expect(d.statusCode).toBe(200);
+
+    // subAdmin（非 lead）对第三人委派 subAdmin：assertCanDelegateSubAdmin 只放行 lead/全局管理员 → 403。
+    const r = await app.inject({
+      method: 'PUT',
+      url: `/api/v1/teams/${teamId}/members`,
+      headers: auth(member),
+      payload: { userId: stranger.id, subAdmin: true },
+    });
+    expect(r.statusCode).toBe(403);
+    const members = await runtime.org.members.listByTeam(teamId);
+    expect(members.find((m) => m.userId === stranger.id)?.subAdmin).toBeUndefined();
+  });
+
   it('PUT members 带 functionalRole：写入成功；空串清空', async () => {
     const r1 = await app.inject({
       method: 'PUT',
