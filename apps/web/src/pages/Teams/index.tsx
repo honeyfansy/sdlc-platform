@@ -112,9 +112,10 @@ export default function Teams() {
       if (canManageTeam(currentUser, ms)) myTeamIds.add(teamId);
     }
     const filterNodes = (nodes: TeamNode[]): TeamNode[] =>
-      nodes
-        .filter((n) => myTeamIds.has(n.id))
-        .map((n) => ({ ...n, children: n.children ? filterNodes(n.children) : n.children }));
+      nodes.flatMap((n) => {
+        const children = n.children ? filterNodes(n.children) : undefined;
+        return myTeamIds.has(n.id) || children?.length ? [{ ...n, children }] : [];
+      });
     return filterNodes(tree);
   }, [isAdmin, tree, membersByTeam, currentUser]);
 
