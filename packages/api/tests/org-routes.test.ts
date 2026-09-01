@@ -187,6 +187,10 @@ describe('org 审批闭环', () => {
     const list = await app.inject({ method: 'GET', url: '/api/v1/templates' });
     expect((list.json() as { code: string }[]).map((t) => t.code)).not.toContain('crud');
 
+    // ?includeDisabled=true → 返回全部（含软删除模板，供配置台切换回启用）
+    const allList = await app.inject({ method: 'GET', url: '/api/v1/templates?includeDisabled=true' });
+    expect((allList.json() as { code: string }[]).map((t) => t.code)).toContain('crud');
+
     // DELETE 不存在 → 404
     const delMissing = await app.inject({ method: 'DELETE', url: '/api/v1/templates/ghost' });
     expect(delMissing.statusCode).toBe(404);

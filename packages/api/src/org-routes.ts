@@ -374,7 +374,11 @@ export function registerOrgRoutes(app: FastifyInstance, deps: OrgRoutesDeps): vo
   // 流程模板（可定制：阶段 + 审批开关，不含人）
   // =========================================================================
 
-  app.get('/api/v1/templates', async () => org.templates.list(true));
+  app.get<{ Querystring: { includeDisabled?: string } }>('/api/v1/templates', async (request) => {
+    // 默认只返回启用（list(true)）；?includeDisabled=true 返回全部（含软删除），供配置台切换回启用。
+    const enabledOnly = request.query.includeDisabled !== 'true';
+    return org.templates.list(enabledOnly);
+  });
 
   app.post('/api/v1/templates', async (request) => {
     const body = (request.body ?? {}) as {
