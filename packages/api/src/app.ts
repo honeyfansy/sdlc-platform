@@ -170,6 +170,12 @@ export async function buildApp(deps: AppDeps, options: BuildAppOptions = {}): Pr
   // 注册在 health 之后：hook 对全路由生效（health/metrics 自身不计数）。
   registerHttpTrafficMetrics(app);
 
+  // 认证底座（Task 2 registerAuth）：decorate currentUser + requireAuth/requireGlobalAdmin。
+  // 必须注册在**所有挂 requireAuth 的写路由**（start/decisions/retry/transition/artifacts）
+  // 以及 registerOrgRoutes 之前 —— 这些路由在定义时即引用 app.requireAuth（preHandler），
+  // 未装饰会 TypeError；org-routes 的 /auth/me 与 reassign 端点同样依赖 request.currentUser。
+  registerAuth(app, { org: deps.org, secret: deps.sessionSecret });
+
   app.get<{ Params: { projectId: string } }>(
     '/api/v1/projects/:projectId/pipeline',
     { schema: { params: paramsSchema('projectId') } },
@@ -195,6 +201,7 @@ export async function buildApp(deps: AppDeps, options: BuildAppOptions = {}): Pr
   app.post<{ Params: { projectId: string } }>(
     '/api/v1/projects/:projectId/start',
     {
+      preHandler: app.requireAuth,
       schema: { params: paramsSchema('projectId') },
       config: { rateLimit: { max: writeRateLimitMax } }, // 写命令严格限流
     },
@@ -204,6 +211,7 @@ export async function buildApp(deps: AppDeps, options: BuildAppOptions = {}): Pr
   app.post<{ Params: { stageId: string }; Body: SubmitDecisionInput }>(
     '/api/v1/stages/:stageId/decisions',
     {
+      preHandler: app.requireAuth,
       schema: { params: paramsSchema('stageId'), body: submitDecisionBodySchema },
       config: { rateLimit: { max: writeRateLimitMax } }, // 写命令严格限流
     },
@@ -218,6 +226,7 @@ export async function buildApp(deps: AppDeps, options: BuildAppOptions = {}): Pr
   app.post<{ Params: { stageId: string }; Body: RetryStageSignal }>(
     '/api/v1/stages/:stageId/retry',
     {
+      preHandler: app.requireAuth,
       schema: { params: paramsSchema('stageId'), body: retryStageBodySchema },
       config: { rateLimit: { max: writeRateLimitMax } }, // 写命令严格限流
     },
@@ -232,6 +241,7 @@ export async function buildApp(deps: AppDeps, options: BuildAppOptions = {}): Pr
   app.post<{ Params: { stageId: string }; Body: TransitionStageInput }>(
     '/api/v1/stages/:stageId/transition',
     {
+      preHandler: app.requireAuth,
       schema: { params: paramsSchema('stageId'), body: transitionStageBodySchema },
       config: { rateLimit: { max: writeRateLimitMax } }, // 写命令严格限流
     },
@@ -248,7 +258,7 @@ export async function buildApp(deps: AppDeps, options: BuildAppOptions = {}): Pr
 
   app.post<{ Body: ArtifactPutInput }>(
     '/api/v1/artifacts',
-    { schema: { body: artifactPutBodySchema } },
+    { preHandler: app.requireAuth, schema: { body: artifactPutBodySchema } },
     async (request) => {
       const stored = await deps.artifactStore.put(request.body);
       artifactRegistry.set(stored.artifactId, stored);
@@ -271,11 +281,6 @@ export async function buildApp(deps: AppDeps, options: BuildAppOptions = {}): Pr
   // =========================================================================
   // 组织与需求管理域（认证 / 团队 / 成员 / 需求 / 阶段分配 / 用户）
   // =========================================================================
-
-  // 认证底座（Task 2 registerAuth）：decorate currentUser + requireAuth/requireGlobalAdmin。
-  // 必须在 registerOrgRoutes 之前注册 —— org-routes 的 /auth/me 与 reassign 端点依赖
-  // request.currentUser / app.requireAuth（preHandler）。
-  registerAuth(app, { org: deps.org, secret: deps.sessionSecret });
 
   registerOrgRoutes(app, {
     org: deps.org,

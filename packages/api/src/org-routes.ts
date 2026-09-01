@@ -29,7 +29,7 @@ import {
 import type { EngineRuntime } from './compose.js';
 import { hashPassword, verifyPassword } from './password.js';
 import { signSessionToken } from './session.js';
-import { assertCanDelegateSubAdmin, assertCanReassign } from './permissions.js';
+import { assertCanDelegateSubAdmin, assertCanMaintainTeam, assertCanReassign } from './permissions.js';
 
 /** 组织域资源不存在（应用层 404，经 app.ts 统一错误映射）。 */
 class OrgNotFoundError extends Error {
@@ -337,13 +337,23 @@ export function registerOrgRoutes(app: FastifyInstance, deps: OrgRoutesDeps): vo
       functionalRole?: string;
     };
     const userId = requireString(body.userId, 'userId');
-    // 委派/回收子管理员（body 显式带 subAdmin）需先过 assertCanDelegateSubAdmin；
-    // 加成员 / 改 role 保持 requireAuth 即可 —— 新团队无 lead 时须能加第一个成员（鸡生蛋规避）。
-    if (typeof body.subAdmin === 'boolean') {
-      await assertCanDelegateSubAdmin(ctx, team.id);
+    const existingMembers = await org.members.listByTeam(team.id);
+    // 鸡生蛋例外：团队尚无任何成员时，允许建立首个成员（含首个 lead）——此时无 lead/subAdmin 可授权。
+    const isFirstMember = existingMembers.length === 0;
+
+    if (!isFirstMember) {
+      // C2：提升/移交 lead（body.role==='lead'）或委派/回收 subAdmin 均需 lead/全局管理员
+      // （assertCanDelegateSubAdmin），禁止 subAdmin 自升 lead。
+      if (typeof body.subAdmin === 'boolean' || body.role === 'lead') {
+        await assertCanDelegateSubAdmin(ctx, team.id);
+      }
+      // I1：加成员 / 改 role / 改 functionalRole / 移除 均需子管理员或全局管理员
+      // （assertCanMaintainTeam）；全局管理员兜底，lead/subAdmin 可维护名单。
+      await assertCanMaintainTeam(ctx, team.id);
     }
+
     // 借调/调整角色：同 (teamId,userId) 幂等覆盖 role
-    let member = (await org.members.listByTeam(team.id)).find((m) => m.userId === userId);
+    let member = existingMembers.find((m) => m.userId === userId);
     if (member === undefined) {
       member = { id: uuid(), teamId: team.id, userId, role: 'member', createdAt: now() };
     }
@@ -367,7 +377,11 @@ export function registerOrgRoutes(app: FastifyInstance, deps: OrgRoutesDeps): vo
     '/api/v1/teams/:id/members/:userId',
     { preHandler: app.requireAuth },
     async (request) => {
-      await org.members.remove(request.params.id, request.params.userId);
+      const team = await org.teams.get(request.params.id);
+      if (team === undefined) throw new OrgNotFoundError(`团队不存在: ${request.params.id}`);
+      // I1：移除成员需子管理员或全局管理员（assertCanMaintainTeam）。
+      await assertCanMaintainTeam({ org, currentUser: request.currentUser! }, team.id);
+      await org.members.remove(team.id, request.params.userId);
       return { ok: true };
     },
   );
@@ -878,6 +892,10 @@ export function registerOrgRoutes(app: FastifyInstance, deps: OrgRoutesDeps): vo
         comment?: string;
       };
       const approverId = requireString(body.approverId, 'approverId');
+      // I2：approverId 必须与登录身份一致 —— 禁止自报他人身份替投/伪造裁决。
+      if (approverId !== request.currentUser!.id) {
+        throw Object.assign(new Error('只能以本人身份提交审批'), { statusCode: 403 });
+      }
       const decision: ApprovalLog['decision'] =
         body.decision === 'reject' || body.decision === 'request-changes'
           ? body.decision
