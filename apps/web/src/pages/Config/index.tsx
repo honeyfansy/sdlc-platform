@@ -26,6 +26,7 @@ import {
   getTemplates,
   publishFlowTemplate,
   updateFlowTemplate,
+  updateTemplate,
   type FlowTemplate,
   type FlowTemplateNode,
   type FlowTemplateStatus,
@@ -62,12 +63,13 @@ function OrgTemplateManager() {
   const [loading, setLoading] = useState(false);
   const [createOpen, setCreateOpen] = useState(false);
   const [creating, setCreating] = useState(false);
+  const [togglingId, setTogglingId] = useState<string | null>(null);
   const [form] = Form.useForm<TemplateFormValues>();
 
   const loadTemplates = useCallback(async () => {
     setLoading(true);
     try {
-      setTemplates(await getTemplates());
+      setTemplates(await getTemplates(true));
     } catch (err) {
       message.error(getErrorMessage(err));
     } finally {
@@ -126,6 +128,19 @@ function OrgTemplateManager() {
     }
   };
 
+  const handleToggleEnabled = async (tpl: RequirementTemplate, enabled: boolean) => {
+    setTogglingId(tpl.id);
+    try {
+      await updateTemplate(tpl.id, { enabled });
+      message.success(enabled ? `已启用 ${tpl.name}` : `已停用 ${tpl.name}`);
+      await loadTemplates();
+    } catch (err) {
+      message.error(getErrorMessage(err));
+    } finally {
+      setTogglingId(null);
+    }
+  };
+
   const columns: ColumnsType<RequirementTemplate> = [
     { title: '编码', dataIndex: 'code', width: 160 },
     { title: '名称', dataIndex: 'name', ellipsis: true },
@@ -133,8 +148,16 @@ function OrgTemplateManager() {
     {
       title: '启用',
       dataIndex: 'enabled',
-      width: 80,
-      render: (v: boolean) => (v ? <Tag color="success">启用</Tag> : <Tag>停用</Tag>),
+      width: 90,
+      render: (v: boolean, tpl) => (
+        <Switch
+          checked={v}
+          loading={togglingId === tpl.id}
+          checkedChildren="启用"
+          unCheckedChildren="停用"
+          onChange={(checked) => void handleToggleEnabled(tpl, checked)}
+        />
+      ),
     },
     {
       title: '阶段（审批开关）',

@@ -214,8 +214,10 @@ export interface RequirementTemplate {
   updatedAt?: string;
 }
 
-export function getTemplates(): Promise<RequirementTemplate[]> {
-  return dlcRequest<RequirementTemplate[]>('/api/v1/templates', { method: 'GET' });
+/** GET /api/v1/templates：默认只返回启用；includeDisabled=true 返回全部（含软删除，配置台用）。 */
+export function getTemplates(includeDisabled?: boolean): Promise<RequirementTemplate[]> {
+  const qs = includeDisabled ? '?includeDisabled=true' : '';
+  return dlcRequest<RequirementTemplate[]>(`/api/v1/templates${qs}`, { method: 'GET' });
 }
 
 /** POST /api/v1/templates 请求体：新建流程模板（阶段列表 + 审批/评审开关）。 */
@@ -229,6 +231,23 @@ export interface CreateTemplateInput {
 /** POST /api/v1/templates：新建模板（org 的 RequirementTemplate；flow 模板发布流转后端就绪后另行接入）。 */
 export function createTemplate(input: CreateTemplateInput): Promise<RequirementTemplate> {
   return dlcRequest<RequirementTemplate>('/api/v1/templates', { method: 'POST', data: input });
+}
+
+/** PUT /api/v1/templates/:id 请求体：字段缺省保留原值（本任务用 enabled 切换启用/停用）。 */
+export interface UpdateTemplateInput {
+  enabled?: boolean;
+  name?: string;
+  code?: string;
+  version?: string;
+  stages?: { stageId: string; approvalRequired?: boolean; reviewRequired?: boolean }[];
+}
+
+/** PUT /api/v1/templates/:id：更新模板（全量字段覆盖、缺省保留原值；enabled 用于启用/停用）。 */
+export function updateTemplate(id: string, input: UpdateTemplateInput): Promise<RequirementTemplate> {
+  return dlcRequest<RequirementTemplate>(`/api/v1/templates/${encodeURIComponent(id)}`, {
+    method: 'PUT',
+    data: input,
+  });
 }
 
 /** POST /api/v1/auth/dingtalk/sync 响应：本次通讯录全量同步新建统计（幂等 upsert）。 */

@@ -37,6 +37,7 @@ import StageDocuments from '@/pages/StageDocuments';
 import ValidationHistory from '@/pages/ValidationHistory';
 import RequirementArtifacts from '@/pages/RequirementArtifacts';
 import ApprovalTickets from '@/pages/ApprovalTickets';
+import Approvals from '@/pages/Approvals';
 
 const LIFECYCLE_META: Record<string, { label: string; color: string }> = {
   draft: { label: '新建', color: 'default' },
@@ -229,7 +230,7 @@ export default function Requirements() {
           </Button>
           {req.lifecycle === 'active' && req.currentStage && (
             <Button size="small" onClick={() => void openApprovals(req)}>
-              审批
+              评审
             </Button>
           )}
         </Space>
@@ -373,7 +374,7 @@ export default function Requirements() {
       </Modal>
 
       <Drawer
-        title={approvalReq ? `审批 — ${approvalReq.title}` : '审批'}
+        title={approvalReq ? `评审 — ${approvalReq.title}` : '评审'}
         open={!!approvalReq}
         onClose={() => setApprovalReq(undefined)}
         width={560}
@@ -475,8 +476,13 @@ export default function Requirements() {
                 children: <ValidationHistory projectId={detailReq.projectId} />,
               },
               {
+                key: 'stage-review',
+                label: '阶段评审',
+                children: <Approvals projectId={detailReq.projectId} />,
+              },
+              {
                 key: 'approval-tickets',
-                label: '审批单',
+                label: '资产入库审批',
                 children: <ApprovalTickets requirementId={detailReq.id} />,
               },
             ]}

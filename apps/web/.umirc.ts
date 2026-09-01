@@ -41,11 +41,7 @@ export default defineConfig({
       path: '/dashboard',
       component: './Dashboard',
     },
-    {
-      name: '审批台',
-      path: '/approvals',
-      component: './Approvals',
-    },
+    // 「审批台」已并入需求详情「阶段评审」Tab（按需求查询阶段人工把关）
     {
       name: '配置台',
       path: '/config',

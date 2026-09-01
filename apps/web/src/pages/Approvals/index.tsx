@@ -1,4 +1,4 @@
-import { useCallback, useMemo, useState } from 'react';
+import { useCallback, useEffect, useMemo, useState } from 'react';
 import {
   Alert,
   App,
@@ -34,6 +34,7 @@ import {
   saveProjectId,
   saveReviewer,
 } from '@/utils/storage';
+import { loadCurrentUser } from '@/utils/auth';
 
 interface DecisionModalState {
   stageId: string;
@@ -47,15 +48,15 @@ interface RetryModalState {
 }
 
 /**
- * 审批台：人工把关（Human-in-the-Loop）。
- * 列出 needs-review 阶段 → approve / reject / request-changes（POST /stages/:id/decisions，
- * requestId 前端生成 32 位 hex）；failed/blocked 阶段 → 重跑（POST /stages/:id/retry）。
- * 提交后刷新 pipeline。
+ * 阶段评审（Human-in-the-Loop）：按需求（projectId）列 needs-review 阶段 →
+ * approve / reject / request-changes（POST /stages/:id/decisions，requestId 32 位 hex）；
+ * failed/blocked 阶段 → 重跑（POST /stages/:id/retry）。提交后刷新 pipeline。
+ * 嵌入模式（传 projectId）：锁定需求、隐藏 projectId 输入、评审人默认当前用户。
  */
-export default function Approvals() {
+export default function Approvals({ projectId: lockedProjectId }: { projectId?: string }) {
   const { message } = App.useApp();
-  const [projectId, setProjectId] = useState<string>(() => loadSavedProjectId());
-  const [reviewer, setReviewer] = useState<string>(() => loadSavedReviewer());
+  const [projectId, setProjectId] = useState<string>(() => lockedProjectId ?? loadSavedProjectId());
+  const [reviewer, setReviewer] = useState<string>(() => loadCurrentUser()?.id ?? loadSavedReviewer());
   const [pipeline, setPipeline] = useState<PipelineJson | null>(null);
   const [loadedFor, setLoadedFor] = useState<string>('');
   const [loading, setLoading] = useState(false);
@@ -94,6 +95,15 @@ export default function Approvals() {
     [],
   );
 
+  // 嵌入模式：锁定 projectId 后自动加载评审队列；独立页模式不干预手动输入
+  useEffect(() => {
+    if (lockedProjectId !== undefined && lockedProjectId.trim() !== '') {
+      setProjectId(lockedProjectId);
+      void reload(lockedProjectId);
+    }
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [lockedProjectId]);
+
   // 按规范顺序排序的阶段列表 + 三个视角的筛选
   const orderedStages = useMemo(() => {
     if (!pipeline) return [];
@@ -115,7 +125,7 @@ export default function Approvals() {
     comment?: string,
   ) => {
     if (!reviewer.trim()) {
-      message.error('请先填写审批人（reviewer）');
+      message.error('请先填写评审人（reviewer）');
       return;
     }
     setSubmitting(true);
@@ -259,20 +269,24 @@ export default function Approvals() {
 
   return (
     <Space direction="vertical" size="large" style={{ display: 'flex' }}>
-      <Card title="审批台（Human-in-the-Loop）">
+      <Card title="阶段评审">
         <Space direction="vertical" size="middle" style={{ display: 'flex' }}>
           <Space wrap>
-            <Input.Search
-              placeholder="projectId，如 demo-project"
-              value={projectId}
-              onChange={(e) => setProjectId(e.target.value)}
-              onSearch={() => void reload(projectId)}
-              enterButton="加载审批队列"
-              allowClear
-              style={{ width: 300 }}
-            />
+            {lockedProjectId === undefined ? (
+              <Input.Search
+                placeholder="projectId，如 demo-project"
+                value={projectId}
+                onChange={(e) => setProjectId(e.target.value)}
+                onSearch={() => void reload(projectId)}
+                enterButton="加载评审队列"
+                allowClear
+                style={{ width: 300 }}
+              />
+            ) : (
+              <Typography.Text type="secondary">按需求（{projectId}）加载评审队列</Typography.Text>
+            )}
             <Input
-              placeholder="审批人（reviewer）"
+              placeholder="评审人（reviewer）"
               value={reviewer}
               onChange={(e) => {
                 setReviewer(e.target.value);
@@ -286,7 +300,7 @@ export default function Approvals() {
       </Card>
 
       <Card
-        title="待审批"
+        title="待评审"
         extra={
           <Typography.Text type="secondary">
             {reviewStages.length} 个阶段待人工把关
@@ -303,10 +317,10 @@ export default function Approvals() {
               renderItem={([stageId, state]) => renderStageCard(stageId, state)}
             />
           ) : (
-            <Empty description="暂无待审批阶段（needs-review）" />
+            <Empty description="暂无待评审阶段（needs-review）" />
           )
         ) : (
-          <Empty description="输入 projectId 加载审批队列" />
+          <Empty description="输入 projectId 加载评审队列" />
         )}
       </Card>
 
@@ -331,7 +345,7 @@ export default function Approvals() {
             <Empty description="暂无失败 / 阻断阶段" />
           )
         ) : (
-          <Empty description="输入 projectId 加载审批队列" />
+          <Empty description="输入 projectId 加载评审队列" />
         )}
       </Card>
 

@@ -36,12 +36,12 @@ interface ApprovalTicketsProps {
 }
 
 /**
- * G-15 高危操作审批单（WBS 7.2/5.6）：待批队列 + 异步审批 + 审计记录。
+ * G-15 资产入库审批单（WBS 7.2/5.6）：待批队列 + 异步审批 + 审计记录。
  *
- * 高危操作（AI 产物合并/发布/删除、依赖源变更等）创建审批单 → 待批队列；
+ * 资产（需求/设计/测试用例/测试报告等）写入知识库前创建审批单 → 待批队列；
  * 审批异步进行，任一审批人裁决即定案（approve → 通过 / reject → 驳回），终态不可再裁决。
  * MVP：列表（Tab 按状态过滤）+ 创建表单 + 裁决按钮；RACI 审批角色写入（按项目/阶段自动
- * 推导审批人）与审批单 → 工作流引擎联动（裁决后自动放行/回滚高危操作）留集成阶段。
+ * 推导审批人）与审批单 → 知识库联动（裁决后自动放行入库）留集成阶段。
  *
  * 可独立使用（路由页）也可嵌入（需求详情抽屉 Tab，传入 requirementId 锁定需求）。
  */
@@ -244,7 +244,7 @@ export default function ApprovalTickets({
   return (
     <Space direction="vertical" size="large" style={{ display: 'flex' }}>
       <Card
-        title="高危操作审批单"
+        title="资产入库审批"
         extra={
           <Space>
             <Button onClick={() => void load(statusTab)} loading={loading}>
@@ -260,13 +260,13 @@ export default function ApprovalTickets({
           type="info"
           showIcon
           style={{ marginBottom: 16 }}
-          message="G-15：高危操作需审批（WBS 7.2/5.6）"
+          message="G-15：资产入库需审批（WBS 7.2/5.6）"
           description={
             <>
-              高危操作（AI 产物合并/发布/删除、依赖源变更等）创建审批单进入待批队列，审批
+              资产（需求/设计/测试用例/测试报告等）写入知识库前创建审批单进入待批队列，审批
               <b>异步</b>进行、不阻塞流程；任一审批人裁决即定案（approve → 通过 / reject →
               驳回），终态不可再裁决。整单即审计记录：发起人 / 审批人（RACI 的 A 角色）/
-              裁决结果 / 裁决时间留痕。审批单 → 工作流引擎联动（裁决后自动执行/回滚高危操作）
+              裁决结果 / 裁决时间留痕。审批单 → 知识库联动（裁决后自动放行入库）
               与 RACI 审批角色自动推导留集成阶段。
               {lockedRequirementId !== undefined && (
                 <>
@@ -293,12 +293,12 @@ export default function ApprovalTickets({
           columns={columns}
           dataSource={tickets}
           pagination={{ pageSize: 10, showSizeChanger: false }}
-          locale={{ emptyText: '暂无审批单，点击「创建审批单」发起高危操作审批' }}
+          locale={{ emptyText: '暂无审批单，点击「创建审批单」发起资产入库审批' }}
         />
       </Card>
 
       <Modal
-        title="创建高危操作审批单"
+        title="创建资产入库审批单"
         open={createOpen}
         onOk={() => void handleCreate()}
         confirmLoading={submitting}
@@ -324,10 +324,10 @@ export default function ApprovalTickets({
           </Form.Item>
           <Form.Item
             name="operation"
-            label="高危操作"
+            label="入库资产"
             rules={[{ required: true, message: '必填' }]}
           >
-            <Input placeholder="如 merge-artifact / publish-artifact / delete-artifact / change-dependency-source" />
+            <Input placeholder="如 需求文档 / 架构设计 / 测试用例 / 测试报告" />
           </Form.Item>
           <Form.Item name="risk" label="风险等级" rules={[{ required: true, message: '必填' }]}>
             <Select
@@ -343,14 +343,14 @@ export default function ApprovalTickets({
             label="操作说明"
             rules={[{ required: true, message: '必填' }]}
           >
-            <Input.TextArea rows={3} placeholder="高危操作内容与影响面说明" />
+            <Input.TextArea rows={3} placeholder="入库资产内容与说明" />
           </Form.Item>
           <Form.Item
             name="requesterId"
             label="发起人 ID"
             rules={[{ required: true, message: '必填' }]}
           >
-            <Input placeholder="发起高危操作的工程师用户 ID" />
+            <Input placeholder="发起入库的工程师用户 ID" />
           </Form.Item>
           <Form.Item
             name="approverIds"
