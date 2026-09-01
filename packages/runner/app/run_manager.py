@@ -112,13 +112,16 @@ class RunManager:
 
     def drain(self, timeout_s: float) -> None:
         deadline = time.monotonic() + timeout_s
+        drained = False
         while time.monotonic() < deadline:
             with self._lock:
                 active = sum(1 for r in self._runs.values() if r.status in ("queued", "running"))
             if active == 0:
+                drained = True
                 break
             time.sleep(0.1)
-        self._executor.shutdown(wait=True)
+        # 有界等待：in-flight 归零则 join 剩余线程；超时则不再阻塞，进程退出时回收
+        self._executor.shutdown(wait=drained)
 
     def _refresh_peak(self) -> None:
         active = sum(1 for r in self._runs.values() if r.status in ("queued", "running"))

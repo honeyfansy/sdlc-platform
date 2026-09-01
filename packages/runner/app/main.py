@@ -1,7 +1,7 @@
 from __future__ import annotations
 
 import os
-import signal
+from contextlib import asynccontextmanager
 
 from fastapi import Depends, FastAPI, Header, HTTPException
 from fastapi.responses import JSONResponse
@@ -10,10 +10,18 @@ from pydantic import BaseModel, Field
 from . import __version__
 from .run_manager import _manager
 
-app = FastAPI(title="DLC CLI Runner", version=__version__)
-
 _DEFAULT_API_KEY = "dlc-dev-key"
 _DRAIN_TIMEOUT_S = float(os.environ.get("DLC_RUNNER_DRAIN_TIMEOUT_S", "30"))
+
+
+@asynccontextmanager
+async def lifespan(app: FastAPI):
+    yield
+    # shutdown 阶段排空 in-flight run；uvicorn 优雅关停时 lifespan shutdown 必然执行，不会被覆盖
+    _manager.drain(timeout_s=_DRAIN_TIMEOUT_S)
+
+
+app = FastAPI(title="DLC CLI Runner", version=__version__, lifespan=lifespan)
 
 
 def _verify_api_key(
@@ -85,11 +93,3 @@ def cancel_run(run_id: str):
 @app.get("/v1/metrics/in-flight", dependencies=[Depends(_verify_api_key)])
 def metrics_in_flight():
     return _manager.snapshot()
-
-
-def _handle_sigterm(signum, frame):
-    _manager.drain(_DRAIN_TIMEOUT_S)
-    os._exit(0)
-
-
-signal.signal(signal.SIGTERM, _handle_sigterm)
