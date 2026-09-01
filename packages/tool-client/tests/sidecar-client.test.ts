@@ -21,6 +21,7 @@ import {
   SidecarHttpError,
   SidecarProtocolError,
 } from '../src/index.js';
+import { generateConversationId } from '../src/conversation-id.js';
 
 type MockFetch = (input: RequestInfo | URL, init?: RequestInit) => Promise<Response>;
 
@@ -83,7 +84,10 @@ describe('SidecarHttpClient.executeStage', () => {
     const { url, init } = lastCall(fetchImpl);
     expect(url).toBe('http://localhost:8000/v1/stages/run');
     expect(init.method).toBe('POST');
-    expect(init.headers).toEqual({ 'content-type': 'application/json' });
+    expect(init.headers).toEqual({
+      'content-type': 'application/json',
+      'X-DLC-Conversation-Id': generateConversationId(CTX.projectId, CTX.stageId, CTX.goalRef),
+    });
     expect(JSON.parse(String(init.body))).toEqual({ context: CTX, config: CFG });
   });
 

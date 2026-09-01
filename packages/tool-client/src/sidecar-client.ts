@@ -34,6 +34,7 @@ import type {
   StageResult,
 } from '@dlc/contracts';
 import type { ToolExecutor, ToolHealth } from '@dlc/contracts-internal';
+import { generateConversationId } from './conversation-id.js';
 
 /** 边车 HTTP 调用失败（非 2xx）：携带 status 与响应体摘要。 */
 export class SidecarHttpError extends Error {
@@ -170,11 +171,15 @@ export class SidecarHttpClient implements ToolExecutor {
 
   /** 执行一个阶段 = 一次边车 Conversation run（POST /v1/stages/run）。 */
   async executeStage(ctx: StageContext, cfg: StageConfig): Promise<StageResult> {
+    const conversationId = generateConversationId(ctx.projectId, ctx.stageId, ctx.goalRef);
     const { signal, done } = this.withTimeout();
     try {
       const res = await this.fetchImpl(`${this.baseUrl}/v1/stages/run`, {
         method: 'POST',
-        headers: { 'content-type': 'application/json' },
+        headers: {
+          'content-type': 'application/json',
+          'X-DLC-Conversation-Id': conversationId,
+        },
         body: JSON.stringify({ context: ctx, config: cfg }),
         signal,
       });
