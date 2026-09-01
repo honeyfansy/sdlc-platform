@@ -190,6 +190,11 @@ class HttpAgentExecutor(StageExecutor):
     workspace 准备 / prompt 组装 / 产物收集 / CI 构建 / git commit 由本类统一编排。
     """
 
+    # I3 基类命名参数化（Traceability）：产物 artifactId/producedBy 与失败 code 的
+    # 执行体前缀均由此派生；OpenHandsExecutor 继承默认 "openhands"（行为零变化），
+    # CliRunnerExecutor 覆盖为 "cli-runner"。
+    executor_name: str = "openhands"
+
     def __init__(
         self,
         llm_model: str | None = None,
@@ -576,13 +581,13 @@ class HttpAgentExecutor(StageExecutor):
             is_code = stage_value in _CODE_STAGES
             artifacts.append(
                 ArtifactRef(
-                    artifactId=f"openhands-{stage_value}-{digest[:12]}",
+                    artifactId=f"{self.executor_name}-{stage_value}-{digest[:12]}",
                     type=Type.CODE if is_code else Type.DOC,
                     stage=stage_value,
                     version="v1",
                     uri=str(rel),
                     checksum=digest,
-                    producedBy="sidecar:openhands-executor",
+                    producedBy=f"sidecar:{self.executor_name}-executor",
                     metaHeader=MetaHeader(
                         type="code" if is_code else "document",
                         stage=stage_value,
@@ -598,9 +603,11 @@ class HttpAgentExecutor(StageExecutor):
             )
         return artifacts
 
-    def _failure(self, reason: str, started: float, code: str = "OPENHANDS_FAILED") -> StageResult:
+    def _failure(self, reason: str, started: float, code: str | None = None) -> StageResult:
+        if code is None:
+            code = f"{self.executor_name.replace('-', '_').upper()}_FAILED"
         duration_ms = int((time.monotonic() - started) * 1000)
-        logger.warning("OpenHandsExecutor FAILED（%s）: %s", code, reason)
+        logger.warning("%s FAILED（%s）: %s", self.executor_name, code, reason)
         return StageResult(
             status=Status1.FAILED,
             artifacts=[],

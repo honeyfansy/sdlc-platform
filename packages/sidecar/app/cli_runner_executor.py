@@ -16,6 +16,7 @@ runner 端终态：finished/failed/timeout/cancelled；非 finished/completed �
 
 from __future__ import annotations
 
+import json
 import logging
 import os
 import time
@@ -39,6 +40,8 @@ class CliRunnerExecutor(HttpAgentExecutor):
     通用流程在基类 :class:`HttpAgentExecutor`；本类实现 ``_run_agent``
     （POST /v1/runs → 轮询 GET /v1/runs/{run_id} → 返回终态）。
     """
+
+    executor_name = "cli-runner"
 
     def __init__(
         self,
@@ -68,7 +71,9 @@ class CliRunnerExecutor(HttpAgentExecutor):
     ) -> str:
         body = {
             "run_id": conversation_id,
-            "working_dir": str(workspace_dir),
+            # C1：runner 容器内工作路径 = /workspace/{conversation_id}
+            # （host ./openhands-workspace 挂到 runner 容器 /workspace，与 OpenHandsExecutor 对齐）。
+            "working_dir": f"/workspace/{conversation_id}",
             "llm": {
                 "model": self.llm_model,
                 "base_url": self.llm_base_url,
@@ -105,7 +110,11 @@ class CliRunnerExecutor(HttpAgentExecutor):
                 raise OpenHandsError(
                     f"查询 run 失败 HTTP {resp.status_code}: {resp.text[:200]}"
                 )
-            status = resp.json().get("status")
+            try:
+                data = resp.json()
+            except (ValueError, json.JSONDecodeError) as exc:
+                raise OpenHandsError(f"查询 run 响应非 JSON: {exc}") from exc
+            status = data.get("status")
             if status in ("finished", "failed", "timeout", "cancelled"):
                 return status
             time.sleep(_POLL_INTERVAL_S)

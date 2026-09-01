@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import json
 from pathlib import Path
 
 import httpx
@@ -19,8 +20,12 @@ def test_factory_maps_claude_code():
 
 
 def test_run_agent_polls_to_finished():
+    captured: dict = {}
+
     def handler(request: httpx.Request) -> httpx.Response:
         if request.method == "POST" and request.url.path == "/v1/runs":
+            captured["body"] = json.loads(request.content)
+            captured["headers"] = request.headers
             return httpx.Response(201, json={"run_id": "rid", "status": "queued"})
         if request.method == "GET" and request.url.path == "/v1/runs/rid":
             return httpx.Response(200, json={"run_id": "rid", "status": "finished"})
@@ -36,11 +41,34 @@ def test_run_agent_polls_to_finished():
     )
     status = ex._run_agent("rid", "prompt", Path("/tmp/rid"))
     assert status == "finished"
+    # C1：runner 容器内工作路径 = /workspace/{conversation_id}（host ./openhands-workspace 挂 /workspace）
+    assert captured["body"]["working_dir"] == "/workspace/rid"
+    assert captured["headers"].get("X-DLC-Conversation-Id") == "rid"
 
 
 def test_run_agent_non_2xx_raises():
     def handler(request: httpx.Request) -> httpx.Response:
         return httpx.Response(500, json={"detail": "boom"})
+
+    client = httpx.Client(transport=httpx.MockTransport(handler))
+    ex = CliRunnerExecutor(
+        runner_base="http://runner",
+        runner_api_key="test-key",
+        llm_retries=0,
+        retry_base_delay_s=0.0,
+        client=client,
+    )
+    with pytest.raises(OpenHandsError):
+        ex._run_agent("rid", "prompt", Path("/tmp/rid"))
+
+
+def test_wait_non_json_raises_openhands_error():
+    def handler(request: httpx.Request) -> httpx.Response:
+        if request.method == "POST" and request.url.path == "/v1/runs":
+            return httpx.Response(201, json={"run_id": "rid", "status": "queued"})
+        if request.method == "GET" and request.url.path == "/v1/runs/rid":
+            return httpx.Response(200, text="not-json")
+        return httpx.Response(404, json={"detail": "not found"})
 
     client = httpx.Client(transport=httpx.MockTransport(handler))
     ex = CliRunnerExecutor(
