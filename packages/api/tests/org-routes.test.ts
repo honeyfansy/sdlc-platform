@@ -25,7 +25,7 @@ describe('org 审批闭环', () => {
         url: '/api/v1/auth/register',
         payload: { username, password: 'pass123', name: username },
       });
-      return (r.json() as { id: string }).id;
+      return (r.json() as { user: { id: string }; token: string }).user.id;
     };
     u1 = await register('zhangsan');
     u2 = await register('lisi');

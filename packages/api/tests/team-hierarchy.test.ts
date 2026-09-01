@@ -25,7 +25,7 @@ describe('团队多层级 + 模板继承', () => {
       url: '/api/v1/auth/register',
       payload: { username: 'wangwu', password: 'pass123', name: '王五' },
     });
-    u1 = (reg.json() as { id: string }).id;
+    u1 = (reg.json() as { user: { id: string }; token: string }).user.id;
 
     // 自建 org 模板（code=lite），供团队挂载 / 建需求选择
     await app.inject({

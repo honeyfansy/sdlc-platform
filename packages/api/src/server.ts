@@ -40,11 +40,18 @@ const databaseUrl = process.env.DATABASE_URL ?? DEFAULT_DATABASE_URL;
 const temporalAddress = process.env.DLC_TEMPORAL_ADDRESS ?? 'localhost:7233';
 const temporalTaskQueue = process.env.DLC_TEMPORAL_TASK_QUEUE || 'dlc-task-queue';
 const temporalNamespace = process.env.DLC_TEMPORAL_NAMESPACE;
+// 会话签名密钥：生产强制显式注入（缺省即抛错退出，防默认密钥泄密）；开发缺省用占位密钥。
+const sessionSecret = process.env.DLC_SESSION_SECRET ?? 'dev-secret-change-me';
+if (process.env.NODE_ENV === 'production' && !process.env.DLC_SESSION_SECRET) {
+  console.error('[@dlc/api] 生产环境必须设置 DLC_SESSION_SECRET 环境变量');
+  process.exit(1);
+}
 
 const runtime = await assemble({
   ...(sidecarBaseUrl ? { sidecarBaseUrl } : {}),
   databaseUrl,
   gateManualStages: true, // 阶段 2 门控调度：manual 阶段等上传文档 + transitionStage 手动流转
+  sessionSecret,
   ...(temporalAddress !== ''
     ? {
         temporal: {

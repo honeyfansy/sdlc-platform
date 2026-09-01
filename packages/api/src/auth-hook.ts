@@ -8,6 +8,12 @@ declare module 'fastify' {
   interface FastifyRequest {
     currentUser: PublicUser | undefined;
   }
+  // Task 2 只 decorate 了 requireAuth/requireGlobalAdmin（app.decorate），未声明实例方法类型；
+  // 补上声明，否则 org-routes 里 app.requireAuth（preHandler）会 TS 报错。
+  interface FastifyInstance {
+    requireAuth: (request: FastifyRequest) => Promise<void>;
+    requireGlobalAdmin: (request: FastifyRequest) => Promise<void>;
+  }
 }
 
 export interface AuthDeps {

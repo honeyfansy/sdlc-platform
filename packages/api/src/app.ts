@@ -64,6 +64,7 @@ import { registerKnowledgeRoutes } from './knowledge-routes.js';
 import { registerApprovalRoutes } from './approval-routes.js';
 import { registerStageDocumentRoutes } from './stage-document-routes.js';
 import { registerLearningRoutes } from './learning-routes.js';
+import { registerAuth } from './auth-hook.js';
 
 /** 路由注入的装配结果（来自 compose.assemble()）。 */
 export interface AppDeps {
@@ -84,6 +85,8 @@ export interface AppDeps {
   auditRepository?: AuditRepository;
   /** flow 流程模板仓储（FlowTemplate CRUD + 发布数据源，见 org-routes.ts）。 */
   templateRepository: TemplateRepository;
+  /** 会话签名密钥（registerAuth 签发/校验 token；来自 assemble().sessionSecret）。 */
+  sessionSecret: string;
 }
 
 export interface BuildAppOptions {
@@ -269,11 +272,17 @@ export async function buildApp(deps: AppDeps, options: BuildAppOptions = {}): Pr
   // 组织与需求管理域（认证 / 团队 / 成员 / 需求 / 阶段分配 / 用户）
   // =========================================================================
 
+  // 认证底座（Task 2 registerAuth）：decorate currentUser + requireAuth/requireGlobalAdmin。
+  // 必须在 registerOrgRoutes 之前注册 —— org-routes 的 /auth/me 与 reassign 端点依赖
+  // request.currentUser / app.requireAuth（preHandler）。
+  registerAuth(app, { org: deps.org, secret: deps.sessionSecret });
+
   registerOrgRoutes(app, {
     org: deps.org,
     flowEngine: deps.flowEngine,
     templateRepository: deps.templateRepository,
     configService: deps.configService,
+    sessionSecret: deps.sessionSecret,
   });
   registerDingtalkRoutes(app, { org: deps.org });
   registerDingtalkSyncRoutes(app, { org: deps.org });

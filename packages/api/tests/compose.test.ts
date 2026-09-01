@@ -124,7 +124,9 @@ describe('A2 用户数据源 bootstrap（种子用户）', () => {
       payload: { username: 'admin', password: 'admin123' },
     });
     expect(login.statusCode).toBe(200);
-    expect((login.json() as { username: string }).username).toBe('admin');
+    const loginBody = login.json() as { user: { username: string }; token: string };
+    expect(loginBody.user.username).toBe('admin');
+    expect(loginBody.token).toBeTruthy();
   });
 });
 

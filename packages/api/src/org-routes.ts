@@ -19,6 +19,7 @@ import {
   resolveTeamTemplate,
   type ApprovalLog,
   type OrgRepository,
+  type ReassignmentAudit,
   type Requirement,
   type RequirementTemplate,
   type StageAssignment,
@@ -27,6 +28,8 @@ import {
 } from '@dlc/org';
 import type { EngineRuntime } from './compose.js';
 import { hashPassword, verifyPassword } from './password.js';
+import { signSessionToken } from './session.js';
+import { assertCanReassign } from './permissions.js';
 
 /** 组织域资源不存在（应用层 404，经 app.ts 统一错误映射）。 */
 class OrgNotFoundError extends Error {
@@ -54,12 +57,6 @@ function now(): string {
   return new Date().toISOString();
 }
 
-/** 当前用户 id（MVP 伪会话：读 X-User-Id header；钉钉接入后换 session）。 */
-function currentUserId(request: { headers: Record<string, unknown> }): string | undefined {
-  const v = request.headers['x-user-id'];
-  return typeof v === 'string' && v.trim() !== '' ? v : undefined;
-}
-
 /** 请求体最小字段断言，避免 undefined 穿透。 */
 function requireString(value: unknown, field: string): string {
   if (typeof value !== 'string' || value.trim() === '') {
@@ -78,7 +75,7 @@ interface FlowTemplateBody {
   changelog?: string;
 }
 
-/** 契约 StageNode.libraryRef 取值（10 预置阶段，F-1000a 团队只组装不新建）。 */
+/** 契约 StageNode.libraryRef 取值（9 预置阶段，F-1000a 团队只组装不新建）。 */
 const FLOW_LIBRARY_REFS = new Set([
   'prepare',
   'requirement',
@@ -89,7 +86,6 @@ const FLOW_LIBRARY_REFS = new Set([
   'code-review',
   'test',
   'document',
-  'cicd',
 ]);
 
 /**
@@ -174,11 +170,13 @@ export interface OrgRoutesDeps {
   templateRepository: TemplateRepository;
   /** 配置服务（publish：draft→in-review→active 版本化发布流转，F-1004/F-1005）。 */
   configService: ConfigService;
+  /** 会话签名密钥（登录/注册签发 token；来自 assemble().sessionSecret）。 */
+  sessionSecret: string;
 }
 
 /** 注册组织与需求管理路由（在 buildApp 内调用）。 */
 export function registerOrgRoutes(app: FastifyInstance, deps: OrgRoutesDeps): void {
-  const { org, flowEngine, templateRepository, configService } = deps;
+  const { org, flowEngine, templateRepository, configService, sessionSecret } = deps;
 
   // =========================================================================
   // 认证（本地登录兜底 + 钉钉-ready）
@@ -206,7 +204,7 @@ export function registerOrgRoutes(app: FastifyInstance, deps: OrgRoutesDeps): vo
     };
     await org.users.save(user);
     const { passwordHash: _ph, ...safe } = user;
-    return safe;
+    return { user: safe, token: signSessionToken(safe.id, sessionSecret) };
   });
 
   app.post('/api/v1/auth/login', async (request) => {
@@ -221,16 +219,11 @@ export function registerOrgRoutes(app: FastifyInstance, deps: OrgRoutesDeps): vo
       throw Object.assign(new Error('账号已停用'), { statusCode: 401 });
     }
     const { passwordHash: _ph, ...safe } = user;
-    return safe;
+    return { user: safe, token: signSessionToken(safe.id, sessionSecret) };
   });
 
-  app.get('/api/v1/auth/me', async (request) => {
-    const userId = currentUserId(request as unknown as { headers: Record<string, unknown> });
-    if (userId === undefined) throw Object.assign(new Error('未登录'), { statusCode: 401 });
-    const user = await org.users.get(userId);
-    if (user === undefined) throw new OrgNotFoundError(`用户不存在: ${userId}`);
-    const { passwordHash: _ph, ...safe } = user;
-    return safe;
+  app.get('/api/v1/auth/me', { preHandler: app.requireAuth }, async (request) => {
+    return request.currentUser;
   });
 
   // =========================================================================
@@ -663,6 +656,10 @@ export function registerOrgRoutes(app: FastifyInstance, deps: OrgRoutesDeps): vo
     async (request) => {
       const req = await org.requirements.get(request.params.id);
       if (req === undefined) throw new OrgNotFoundError(`需求不存在: ${request.params.id}`);
+      // 整段调整分配仅限新建（draft）需求；启动后请用换人端点（Task 4）。
+      if (req.lifecycle !== 'draft') {
+        throw Object.assign(new Error('仅新建（draft）需求可整段调整分配；启动后请用换人端点'), { statusCode: 409 });
+      }
       const body = (request.body ?? {}) as { stageAssignments?: StageAssignmentInput[] };
       for (const input of body.stageAssignments ?? []) {
         const stageId = requireString(input.stageId, 'stageAssignments[].stageId');
@@ -687,6 +684,79 @@ export function registerOrgRoutes(app: FastifyInstance, deps: OrgRoutesDeps): vo
         await org.stageAssignments.save(assignment);
       }
       return org.stageAssignments.listByRequirement(req.id);
+    },
+  );
+
+  // 换人端点（Task 4）：需求启动后单点换负责人/审批人，挂 requireAuth + 权限 guard + 审计。
+  app.post<{ Params: { id: string } }>(
+    '/api/v1/requirements/:id/stage-assignments/reassign',
+    { preHandler: app.requireAuth },
+    async (request) => {
+      const req = await org.requirements.get(request.params.id);
+      if (req === undefined) throw new OrgNotFoundError(`需求不存在: ${request.params.id}`);
+      await assertCanReassign({ org, currentUser: request.currentUser! }, req);
+      const body = (request.body ?? {}) as {
+        stageId?: string;
+        target?: 'owner' | 'approver';
+        fromUserId?: string;
+        toUserId?: string;
+        reason?: string;
+      };
+      const stageId = requireString(body.stageId, 'stageId');
+      const target = body.target === 'approver' ? 'approver' : 'owner';
+      const fromUserId = requireString(body.fromUserId, 'fromUserId');
+      const toUserId = requireString(body.toUserId, 'toUserId');
+      const reason = requireString(body.reason, 'reason');
+      if (fromUserId === toUserId) {
+        throw Object.assign(new Error('新旧不能为同一人'), { statusCode: 400 });
+      }
+      const assignment = (await org.stageAssignments.listByRequirement(req.id)).find(
+        (a) => a.stageId === stageId,
+      );
+      if (assignment === undefined) throw new OrgNotFoundError(`阶段不存在: ${stageId}`);
+      const list = target === 'owner' ? assignment.ownerIds : assignment.approverIds;
+      if (!list.includes(fromUserId)) {
+        throw Object.assign(new Error('旧人不在名单中'), { statusCode: 409 });
+      }
+      if (list.includes(toUserId)) {
+        throw Object.assign(new Error('新人已在名单中'), { statusCode: 409 });
+      }
+      if (target === 'approver' && assignment.approverIds.length === 0) {
+        throw Object.assign(new Error('该阶段未设审批人，请换负责人或先设置审批人'), { statusCode: 409 });
+      }
+      if (req.teamId !== undefined) {
+        const members = await org.members.listByTeam(req.teamId);
+        if (!members.some((m) => m.userId === toUserId)) {
+          throw Object.assign(new Error('接替者必须是团队成员'), { statusCode: 422 });
+        }
+      }
+      const nextIds =
+        target === 'owner'
+          ? [...assignment.ownerIds.filter((id) => id !== fromUserId), toUserId]
+          : [...assignment.approverIds.filter((id) => id !== fromUserId), toUserId];
+      const next: StageAssignment = {
+        ...assignment,
+        ...(target === 'owner' ? { ownerIds: nextIds } : { approverIds: nextIds }),
+        updatedAt: now(),
+      };
+      await org.stageAssignments.save(next);
+      const audit: ReassignmentAudit = {
+        id: uuid(),
+        requirementId: req.id,
+        stageId,
+        target,
+        operatorId: request.currentUser!.id,
+        fromUserId,
+        toUserId,
+        reason,
+        createdAt: now(),
+      };
+      try {
+        await org.reassignmentAudits.save(audit);
+      } catch (err) {
+        console.error('[org] 换人审计写失败（名单已落库，旁路）:', err);
+      }
+      return { assignment: next, reassignment: audit };
     },
   );
 

@@ -186,6 +186,9 @@ export interface AssembleOptions {
     /** namespace（缺省 'default'，与 @dlc/worker server.ts 一致）。 */
     namespace?: string;
   };
+  /** 会话签名密钥（HMAC-SHA256，session.ts signSessionToken/verifySessionToken）。
+   *  生产由 server.ts 读 DLC_SESSION_SECRET 注入；测试可注入固定值保证 token 确定性。 */
+  sessionSecret?: string;
 }
 
 /** assemble() 返回的装配结果（供路由注入 / 测试断言）。 */
@@ -219,6 +222,8 @@ export interface ComposedRuntime {
    * prevHooks/postHooks 的阶段在 transitionStage/runStage 前后真正执行门禁校验。
    */
   hookRuntime: HookRuntime;
+  /** 会话签名密钥（注册 auth 用；server.ts 读 env 注入，测试可注入固定值）。 */
+  sessionSecret: string;
 }
 
 /**
@@ -229,8 +234,8 @@ export interface ComposedRuntime {
  * 本种子仅在 users.list 为空时注入，避免覆盖任何已同步/已注册的用户。
  * 注意：演示用户名避开测试用名（zhangsan/lisi/wangwu），防止与注册用例冲突。
  */
-const SEED_USERS: ReadonlyArray<{ username: string; password: string; name: string }> = [
-  { username: 'admin', password: 'admin123', name: '系统管理员' },
+const SEED_USERS: ReadonlyArray<{ username: string; password: string; name: string; isGlobalAdmin?: boolean }> = [
+  { username: 'admin', password: 'admin123', name: '系统管理员', isGlobalAdmin: true },
   { username: 'demo.pm', password: 'demo123', name: '产品负责人' },
   { username: 'demo.arch', password: 'demo123', name: '架构师' },
   { username: 'demo.dev', password: 'demo123', name: '开发工程师' },
@@ -249,6 +254,7 @@ async function seedDefaultUsers(org: OrgRepository): Promise<void> {
       name: seed.name,
       authSource: 'local',
       status: 'active',
+      ...(seed.isGlobalAdmin === true ? { isGlobalAdmin: true } : {}),
       createdAt: now,
       updatedAt: now,
     };
@@ -349,7 +355,7 @@ export async function assemble(options: AssembleOptions = {}): Promise<ComposedR
 
   // ---- C1：阶段 schema 源（给 AI 的结构化定义，默认一套 + 负责人可覆盖）----
   // MVP 用 orc-config 内置默认定义（7 个核心阶段各一套）；未内置默认定义的阶段
-  // （test-prep/test-case/cicd）→ undefined，引擎旁路不阻断。
+  // （test-prep/test-case）→ undefined，引擎旁路不阻断。
   // TODO(C1 覆盖)：「负责人可覆盖」的数据源 —— 未来从模板快照（随模板版本锁定的
   //   StageSchemaDefinition）或 org 侧读负责人自定义定义，覆盖时优先于默认定义返回；
   //   当前统一回落 orc-config 的 getDefaultStageSchema。
@@ -408,6 +414,10 @@ export async function assemble(options: AssembleOptions = {}): Promise<ComposedR
     resolveTemplate: options.resolveTemplate ?? defaultResolveTemplate,
   };
 
+  // 会话签名密钥：生产由 server.ts 读 DLC_SESSION_SECRET 注入（缺省抛错退出），
+  // 测试/内存模式缺省用开发占位密钥保证登录/注册能签发 token。
+  const sessionSecret = options.sessionSecret ?? 'dev-secret-change-me';
+
   // #3 Temporal 统一：Temporal 模式（真实 Temporal client 启 workflow，断点续跑/生产部署）
   // 与内存模式（FlowEngineImpl，测试/开发）二选一；不传 temporal → 回退 FlowEngineImpl（向后兼容）。
   let flowEngine: EngineRuntime;
@@ -437,5 +447,6 @@ export async function assemble(options: AssembleOptions = {}): Promise<ComposedR
     knowledgeLibrary,
     validationHistory,
     hookRuntime,
+    sessionSecret,
   };
 }
