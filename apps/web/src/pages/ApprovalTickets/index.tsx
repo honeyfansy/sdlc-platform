@@ -84,8 +84,8 @@ export default function ApprovalTickets({
     void load(statusTab);
   }, [load, statusTab]);
 
-  const riskTag = (risk: ApprovalTicket['risk']) =>
-    risk === 'critical' ? <Tag color="red">critical</Tag> : <Tag color="orange">high</Tag>;
+  const importanceTag = (level: ApprovalTicket['risk']) =>
+    level === 'critical' ? <Tag color="red">关键</Tag> : <Tag color="orange">高</Tag>;
 
   const statusTag = (status: ApprovalTicketStatus) =>
     status === 'pending' ? (
@@ -103,7 +103,7 @@ export default function ApprovalTickets({
       ? [{ title: '需求', dataIndex: 'requirementId', key: 'requirementId', ellipsis: true, width: 140 }]
       : []),
     { title: '操作', dataIndex: 'operation', key: 'operation', width: 180 },
-    { title: '风险', dataIndex: 'risk', key: 'risk', width: 90, render: riskTag },
+    { title: '重要性', dataIndex: 'risk', key: 'risk', width: 90, render: importanceTag },
     { title: '状态', dataIndex: 'status', key: 'status', width: 90, render: statusTag },
     { title: '发起人', dataIndex: 'requesterId', key: 'requesterId', width: 130, ellipsis: true },
     {
@@ -329,12 +329,12 @@ export default function ApprovalTickets({
           >
             <Input placeholder="如 需求文档 / 架构设计 / 测试用例 / 测试报告" />
           </Form.Item>
-          <Form.Item name="risk" label="风险等级" rules={[{ required: true, message: '必填' }]}>
+          <Form.Item name="risk" label="资产重要性" rules={[{ required: true, message: '必填' }]}>
             <Select
-              placeholder="选择风险等级"
+              placeholder="选择资产重要性"
               options={[
-                { value: 'high', label: 'high（高风险）' },
-                { value: 'critical', label: 'critical（致命风险）' },
+                { value: 'high', label: '高' },
+                { value: 'critical', label: '关键' },
               ]}
             />
           </Form.Item>
@@ -374,7 +374,7 @@ export default function ApprovalTickets({
           type="warning"
           showIcon
           style={{ marginBottom: 16 }}
-          message={`操作：${deciding?.operation ?? ''}（${deciding?.risk ?? ''}）`}
+          message={`操作：${deciding?.operation ?? ''}（${deciding?.risk === 'critical' ? '关键' : '高'}）`}
           description={deciding?.description}
         />
         <Form form={decideForm} layout="vertical">
