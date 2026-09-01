@@ -60,6 +60,7 @@ export function registerStageDocumentRoutes(
 
   app.post<{ Params: { requirementId: string; stageId: string } }>(
     '/api/v1/requirements/:requirementId/stages/:stageId/documents',
+    { preHandler: app.requireAuth },
     async (request) => {
       const { requirementId, stageId } = request.params;
       const body = (request.body ?? {}) as {

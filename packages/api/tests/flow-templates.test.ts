@@ -7,6 +7,7 @@ import { afterAll, beforeAll, describe, expect, it } from 'vitest';
 import type { FastifyInstance } from 'fastify';
 import type { FlowTemplate, StageNode } from '@dlc/contracts';
 import { assemble, buildApp, MockToolExecutor, type ComposedRuntime } from '../src/index.js';
+import { authHeader, registerUser } from './helpers.js';
 
 /** 平台合法拓扑（8 节点：7 必做 + test-strategy 可选；与 orc-config canonicalTemplate 一致） */
 function validNodes(): StageNode[] {
@@ -77,10 +78,12 @@ const enc = (id: string): string => encodeURIComponent(id);
 describe('flow 流程模板 CRUD + 发布流转', () => {
   let app: FastifyInstance;
   let runtime: ComposedRuntime;
+  let token = '';
 
   beforeAll(async () => {
     runtime = await assemble({ toolExecutor: new MockToolExecutor() });
     app = await buildApp(runtime);
+    token = (await registerUser(app, 'flow-admin')).token;
   });
 
   afterAll(async () => {
@@ -91,6 +94,7 @@ describe('flow 流程模板 CRUD + 发布流转', () => {
     const created = await app.inject({
       method: 'POST',
       url: '/api/v1/flow-templates',
+      headers: authHeader(token),
       payload: {
         id: 'team/qa',
         version: 'v1.0.0',
@@ -122,6 +126,7 @@ describe('flow 流程模板 CRUD + 发布流转', () => {
     const created = await app.inject({
       method: 'POST',
       url: '/api/v1/flow-templates',
+      headers: authHeader(token),
       payload: { name: '自动 id', nodes: validNodes() },
     });
     expect(created.statusCode).toBe(200);
@@ -135,6 +140,7 @@ describe('flow 流程模板 CRUD + 发布流转', () => {
     const dup = await app.inject({
       method: 'POST',
       url: '/api/v1/flow-templates',
+      headers: authHeader(token),
       payload: { id: 'team/qa', version: 'v1.0.0', name: '重复', nodes: validNodes() },
     });
     expect(dup.statusCode).toBe(409);
@@ -142,6 +148,7 @@ describe('flow 流程模板 CRUD + 发布流转', () => {
     const badLib = await app.inject({
       method: 'POST',
       url: '/api/v1/flow-templates',
+      headers: authHeader(token),
       payload: {
         name: '坏库引用',
         nodes: [{ stageId: 'x', libraryRef: 'not-a-stage', dependsOn: [] }],
@@ -152,6 +159,7 @@ describe('flow 流程模板 CRUD + 发布流转', () => {
     const noNodes = await app.inject({
       method: 'POST',
       url: '/api/v1/flow-templates',
+      headers: authHeader(token),
       payload: { name: '空节点', nodes: [] },
     });
     expect(noNodes.statusCode).toBe(400);
@@ -161,6 +169,7 @@ describe('flow 流程模板 CRUD + 发布流转', () => {
     const upd = await app.inject({
       method: 'PUT',
       url: `/api/v1/flow-templates/${enc('team/qa')}`,
+      headers: authHeader(token),
       payload: { version: 'v1.0.0', name: 'QA 流程 v2', nodes: validNodes() },
     });
     expect(upd.statusCode).toBe(200);
@@ -171,6 +180,7 @@ describe('flow 流程模板 CRUD + 发布流转', () => {
     const noVersion = await app.inject({
       method: 'PUT',
       url: `/api/v1/flow-templates/${enc('team/qa')}`,
+      headers: authHeader(token),
       payload: { name: 'x' },
     });
     expect(noVersion.statusCode).toBe(400);
@@ -178,6 +188,7 @@ describe('flow 流程模板 CRUD + 发布流转', () => {
     const missing = await app.inject({
       method: 'PUT',
       url: `/api/v1/flow-templates/${enc('team/ghost')}`,
+      headers: authHeader(token),
       payload: { version: 'v1.0.0', name: 'x' },
     });
     expect(missing.statusCode).toBe(404);
@@ -187,6 +198,7 @@ describe('flow 流程模板 CRUD + 发布流转', () => {
     const r1 = await app.inject({
       method: 'POST',
       url: `/api/v1/flow-templates/${enc('team/qa')}/publish`,
+      headers: authHeader(token),
       payload: { version: 'v1.0.0' },
     });
     expect(r1.statusCode).toBe(200);
@@ -195,6 +207,7 @@ describe('flow 流程模板 CRUD + 发布流转', () => {
     const r2 = await app.inject({
       method: 'POST',
       url: `/api/v1/flow-templates/${enc('team/qa')}/publish`,
+      headers: authHeader(token),
       payload: { version: 'v1.0.0' },
     });
     expect(r2.statusCode).toBe(200);
@@ -203,6 +216,7 @@ describe('flow 流程模板 CRUD + 发布流转', () => {
     const again = await app.inject({
       method: 'POST',
       url: `/api/v1/flow-templates/${enc('team/qa')}/publish`,
+      headers: authHeader(token),
       payload: { version: 'v1.0.0' },
     });
     expect(again.statusCode).toBe(409); // INVALID_TRANSITION：active 不可重复发布
@@ -213,16 +227,19 @@ describe('flow 流程模板 CRUD + 发布流转', () => {
     await app.inject({
       method: 'POST',
       url: '/api/v1/flow-templates',
+      headers: authHeader(token),
       payload: { id: 'team/qa', version: 'v2.0.0', name: 'QA v2', nodes: validNodes() },
     });
     await app.inject({
       method: 'POST',
       url: `/api/v1/flow-templates/${enc('team/qa')}/publish`,
+      headers: authHeader(token),
       payload: { version: 'v2.0.0' },
     });
     const r2 = await app.inject({
       method: 'POST',
       url: `/api/v1/flow-templates/${enc('team/qa')}/publish`,
+      headers: authHeader(token),
       payload: { version: 'v2.0.0' },
     });
     expect(r2.statusCode).toBe(200);
@@ -241,6 +258,7 @@ describe('flow 流程模板 CRUD + 发布流转', () => {
     const cyclic = await app.inject({
       method: 'POST',
       url: '/api/v1/flow-templates',
+      headers: authHeader(token),
       payload: {
         id: 'team/cycle',
         version: 'v1.0.0',
@@ -257,6 +275,7 @@ describe('flow 流程模板 CRUD + 发布流转', () => {
     const toReview = await app.inject({
       method: 'POST',
       url: `/api/v1/flow-templates/${enc('team/cycle')}/publish`,
+      headers: authHeader(token),
       payload: { version: 'v1.0.0' },
     });
     expect(toReview.statusCode).toBe(200);
@@ -265,6 +284,7 @@ describe('flow 流程模板 CRUD + 发布流转', () => {
     const toActive = await app.inject({
       method: 'POST',
       url: `/api/v1/flow-templates/${enc('team/cycle')}/publish`,
+      headers: authHeader(token),
       payload: { version: 'v1.0.0' },
     });
     expect(toActive.statusCode).toBe(422);
@@ -278,6 +298,7 @@ describe('flow 流程模板 CRUD + 发布流转', () => {
     const missing = await app.inject({
       method: 'POST',
       url: `/api/v1/flow-templates/${enc('team/ghost')}/publish`,
+      headers: authHeader(token),
       payload: { version: 'v1.0.0' },
     });
     expect(missing.statusCode).toBe(404);
@@ -285,6 +306,7 @@ describe('flow 流程模板 CRUD + 发布流转', () => {
     const noVersion = await app.inject({
       method: 'POST',
       url: `/api/v1/flow-templates/${enc('team/qa')}/publish`,
+      headers: authHeader(token),
       payload: {},
     });
     expect(noVersion.statusCode).toBe(400);
@@ -294,6 +316,7 @@ describe('flow 流程模板 CRUD + 发布流转', () => {
     const delOne = await app.inject({
       method: 'DELETE',
       url: `/api/v1/flow-templates/${enc('team/cycle')}?version=v1.0.0`,
+      headers: authHeader(token),
     });
     expect(delOne.statusCode).toBe(200);
     expect((delOne.json() as { deleted: number }).deleted).toBe(1);
@@ -302,14 +325,14 @@ describe('flow 流程模板 CRUD + 发布流转', () => {
     expect((gone.json() as FlowTemplate[])).toHaveLength(0);
 
     // 全部删除（无 version）：team/qa 现存 v1.0.0(superseded) + v2.0.0(active)
-    const delAll = await app.inject({ method: 'DELETE', url: `/api/v1/flow-templates/${enc('team/qa')}` });
+    const delAll = await app.inject({ method: 'DELETE', url: `/api/v1/flow-templates/${enc('team/qa')}`, headers: authHeader(token) });
     expect(delAll.statusCode).toBe(200);
     expect((delAll.json() as { deleted: number }).deleted).toBe(2);
     const allGone = await app.inject({ method: 'GET', url: '/api/v1/flow-templates?id=team/qa' });
     expect((allGone.json() as FlowTemplate[])).toHaveLength(0);
 
     // 不存在 → 404
-    const missing = await app.inject({ method: 'DELETE', url: `/api/v1/flow-templates/${enc('team/qa')}` });
+    const missing = await app.inject({ method: 'DELETE', url: `/api/v1/flow-templates/${enc('team/qa')}`, headers: authHeader(token) });
     expect(missing.statusCode).toBe(404);
   });
 });

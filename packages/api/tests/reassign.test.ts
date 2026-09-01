@@ -63,14 +63,15 @@ describe('换人端点', () => {
     const t = await app.inject({
       method: 'POST',
       url: '/api/v1/teams',
+      headers: auth(lead),
       payload: { code: 't1', name: '换人测试团队' },
     });
     teamId = (t.json() as { id: string }).id;
 
-    await app.inject({ method: 'PUT', url: `/api/v1/teams/${teamId}/members`, payload: { userId: lead.id, role: 'lead' } });
-    await app.inject({ method: 'PUT', url: `/api/v1/teams/${teamId}/members`, payload: { userId: memberA.id, role: 'member' } });
-    await app.inject({ method: 'PUT', url: `/api/v1/teams/${teamId}/members`, payload: { userId: memberB.id, role: 'member' } });
-    await app.inject({ method: 'PUT', url: `/api/v1/teams/${teamId}/members`, payload: { userId: memberC.id, role: 'member' } });
+    await app.inject({ method: 'PUT', url: `/api/v1/teams/${teamId}/members`, headers: auth(lead), payload: { userId: lead.id, role: 'lead' } });
+    await app.inject({ method: 'PUT', url: `/api/v1/teams/${teamId}/members`, headers: auth(lead), payload: { userId: memberA.id, role: 'member' } });
+    await app.inject({ method: 'PUT', url: `/api/v1/teams/${teamId}/members`, headers: auth(lead), payload: { userId: memberB.id, role: 'member' } });
+    await app.inject({ method: 'PUT', url: `/api/v1/teams/${teamId}/members`, headers: auth(lead), payload: { userId: memberC.id, role: 'member' } });
   });
 
   afterAll(async () => {
@@ -85,6 +86,7 @@ describe('换人端点', () => {
     const r = await app.inject({
       method: 'POST',
       url: '/api/v1/requirements',
+      headers: auth(lead),
       payload: { title, teamId, ownerId, stageAssignments },
     });
     expect(r.statusCode).toBe(200);
@@ -255,6 +257,7 @@ describe('换人端点', () => {
     const ap1 = await app.inject({
       method: 'POST',
       url: `/api/v1/requirements/${reqId}/stages/test/approvals`,
+      headers: auth(memberA),
       payload: { approverId: memberA.id, decision: 'approve' },
     });
     expect((ap1.json() as { allApproved: boolean; pending: string[] }).pending).toEqual([memberB.id]);
@@ -281,6 +284,7 @@ describe('换人端点', () => {
     const ap2 = await app.inject({
       method: 'POST',
       url: `/api/v1/requirements/${reqId}/stages/test/approvals`,
+      headers: auth(memberB),
       payload: { approverId: memberB.id, decision: 'approve' },
     });
     expect((ap2.json() as { allApproved: boolean; pending: string[] }).pending).toEqual([memberC.id]);
@@ -295,6 +299,7 @@ describe('换人端点', () => {
     const r = await app.inject({
       method: 'PUT',
       url: `/api/v1/requirements/${reqId}/stage-assignments`,
+      headers: auth(lead),
       payload: { stageAssignments: [{ stageId: 'develop', ownerIds: [memberB.id] }] },
     });
     expect(r.statusCode).toBe(409);

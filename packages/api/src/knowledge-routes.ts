@@ -79,7 +79,7 @@ export function registerKnowledgeRoutes(app: FastifyInstance, deps: KnowledgeRou
     return knowledgeLibrary.search(q);
   });
 
-  app.post('/api/v1/knowledge', async (request) => {
+  app.post('/api/v1/knowledge', { preHandler: app.requireAuth }, async (request) => {
     const body = (request.body ?? {}) as {
       id?: unknown;
       title?: unknown;
@@ -123,7 +123,7 @@ export function registerKnowledgeRoutes(app: FastifyInstance, deps: KnowledgeRou
   // AI 写回（三语义：add 新增 / update 覆盖 / merge 合并；永不物理删除）
   // =========================================================================
 
-  app.post('/api/v1/knowledge/write-back', async (request) => {
+  app.post('/api/v1/knowledge/write-back', { preHandler: app.requireAuth }, async (request) => {
     const body = (request.body ?? {}) as {
       entryId?: unknown;
       action?: unknown;
@@ -181,7 +181,7 @@ export function registerKnowledgeRoutes(app: FastifyInstance, deps: KnowledgeRou
 
   app.get('/api/v1/knowledge/import-queue', async () => knowledgeLibrary.importQueue());
 
-  app.post('/api/v1/knowledge/import', async (request) => {
+  app.post('/api/v1/knowledge/import', { preHandler: app.requireAuth }, async (request) => {
     const body = (request.body ?? {}) as { items?: unknown };
     if (!Array.isArray(body.items) || body.items.length === 0) {
       throw Object.assign(new Error('items 必填（至少一项）'), { statusCode: 400 });
@@ -211,7 +211,7 @@ export function registerKnowledgeRoutes(app: FastifyInstance, deps: KnowledgeRou
     return knowledgeLibrary.submitImport(items);
   });
 
-  app.post('/api/v1/knowledge/import/approve', async (request) => {
+  app.post('/api/v1/knowledge/import/approve', { preHandler: app.requireAuth }, async (request) => {
     const body = (request.body ?? {}) as { ids?: unknown };
     const ids = Array.isArray(body.ids) ? body.ids.map(String) : [];
     if (ids.length === 0) {
@@ -226,7 +226,7 @@ export function registerKnowledgeRoutes(app: FastifyInstance, deps: KnowledgeRou
   // F1 doc 归档桥接：doc 阶段归档产物 → 知识库条目（复用知识库路由）
   // =========================================================================
 
-  app.post('/api/v1/knowledge/archive', async (request) => {
+  app.post('/api/v1/knowledge/archive', { preHandler: app.requireAuth }, async (request) => {
     const body = (request.body ?? {}) as {
       space?: unknown;
       projectId?: unknown;

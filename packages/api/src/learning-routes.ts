@@ -86,7 +86,7 @@ export function registerLearningRoutes(app: FastifyInstance, deps: LearningRoute
   // 缺口⑲：人 review 决策（approve=经验入库 / reject=记录已驳回；改规则接线留 TODO）
   // =========================================================================
 
-  app.post('/api/v1/learning/optimizations', async (request) => {
+  app.post('/api/v1/learning/optimizations', { preHandler: app.requireAuth }, async (request) => {
     const body = (request.body ?? {}) as {
       requirementId?: unknown;
       decision?: unknown;

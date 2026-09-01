@@ -2,6 +2,8 @@
  * @dlc/api 测试共享工具（确定性 StageResult / requestId / ArtifactRef）。
  */
 import { createHash } from 'node:crypto';
+import { expect } from 'vitest';
+import type { FastifyInstance } from 'fastify';
 import type { ArtifactRef, HumanGateDecision, StageResult } from '@dlc/contracts';
 
 /** 确定性失败结果（retryStage 前置：阶段落 failed）。 */
@@ -77,4 +79,27 @@ export function decisionBody(
 /** sha256 hex（与 ArtifactStoreImpl.put 实算一致）。 */
 export function sha256(content: string): string {
   return createHash('sha256').update(content, 'utf8').digest('hex');
+}
+
+/**
+ * 注册本地用户并返回 { id, token }（Task 5：写路由挂 requireAuth 后，
+ * 测试写请求需带 `Authorization: Bearer <token>` 头；register 已返回 {user,token}，直接复用）。
+ */
+export async function registerUser(
+  app: FastifyInstance,
+  username: string,
+): Promise<{ id: string; token: string }> {
+  const r = await app.inject({
+    method: 'POST',
+    url: '/api/v1/auth/register',
+    payload: { username, password: 'pass123', name: username },
+  });
+  expect(r.statusCode).toBe(200);
+  const body = r.json() as { user: { id: string }; token: string };
+  return { id: body.user.id, token: body.token };
+}
+
+/** Bearer 认证头（requireAuth 读 request.headers['authorization']）。 */
+export function authHeader(token: string): { authorization: string } {
+  return { authorization: `Bearer ${token}` };
 }

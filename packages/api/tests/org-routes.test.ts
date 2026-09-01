@@ -6,12 +6,14 @@ import { afterAll, beforeAll, describe, expect, it } from 'vitest';
 import type { FastifyInstance } from 'fastify';
 import type { FlowTemplate } from '@dlc/contracts';
 import { assemble, buildApp, MockToolExecutor, type ComposedRuntime } from '../src/index.js';
+import { authHeader, registerUser } from './helpers.js';
 
 describe('org 审批闭环', () => {
   let app: FastifyInstance;
   let runtime: ComposedRuntime;
   let u1 = '';
   let u2 = '';
+  let token = '';
   let teamId = '';
   let reqId = '';
 
@@ -19,20 +21,16 @@ describe('org 审批闭环', () => {
     runtime = await assemble({ toolExecutor: new MockToolExecutor() });
     app = await buildApp(runtime);
 
-    const register = async (username: string): Promise<string> => {
-      const r = await app.inject({
-        method: 'POST',
-        url: '/api/v1/auth/register',
-        payload: { username, password: 'pass123', name: username },
-      });
-      return (r.json() as { user: { id: string }; token: string }).user.id;
-    };
-    u1 = await register('zhangsan');
-    u2 = await register('lisi');
+    const a1 = await registerUser(app, 'zhangsan');
+    const a2 = await registerUser(app, 'lisi');
+    u1 = a1.id;
+    u2 = a2.id;
+    token = a1.token;
 
     const t = await app.inject({
       method: 'POST',
       url: '/api/v1/teams',
+      headers: authHeader(token),
       payload: { code: 'flight', name: '机票团队' },
     });
     teamId = (t.json() as { id: string }).id;
@@ -40,17 +38,20 @@ describe('org 审批闭环', () => {
     await app.inject({
       method: 'PUT',
       url: `/api/v1/teams/${teamId}/members`,
+      headers: authHeader(token),
       payload: { userId: u1, role: 'lead' },
     });
     await app.inject({
       method: 'PUT',
       url: `/api/v1/teams/${teamId}/members`,
+      headers: authHeader(token),
       payload: { userId: u2, role: 'member' },
     });
 
     const r = await app.inject({
       method: 'POST',
       url: '/api/v1/requirements',
+      headers: authHeader(token),
       payload: {
         title: '审批测试需求',
         teamId,
@@ -69,7 +70,11 @@ describe('org 审批闭环', () => {
   });
 
   it('启动 → prepare needs-review；双审批人全票通过才流转到 requirement', async () => {
-    const start = await app.inject({ method: 'POST', url: `/api/v1/requirements/${reqId}/start` });
+    const start = await app.inject({
+      method: 'POST',
+      url: `/api/v1/requirements/${reqId}/start`,
+      headers: authHeader(token),
+    });
     expect(start.statusCode).toBe(200);
 
     // 审批状态：prepare 双审批人，均未通过
@@ -84,6 +89,7 @@ describe('org 审批闭环', () => {
     const ap1 = await app.inject({
       method: 'POST',
       url: `/api/v1/requirements/${reqId}/stages/prepare/approvals`,
+      headers: authHeader(token),
       payload: { approverId: u1, decision: 'approve' },
     });
     const r1 = ap1.json() as { allApproved: boolean; pending: string[] };
@@ -94,6 +100,7 @@ describe('org 审批闭环', () => {
     const stranger = await app.inject({
       method: 'POST',
       url: `/api/v1/requirements/${reqId}/stages/prepare/approvals`,
+      headers: authHeader(token),
       payload: { approverId: 'nobody', decision: 'approve' },
     });
     expect(stranger.statusCode).toBe(403);
@@ -102,6 +109,7 @@ describe('org 审批闭环', () => {
     const ap2 = await app.inject({
       method: 'POST',
       url: `/api/v1/requirements/${reqId}/stages/prepare/approvals`,
+      headers: authHeader(token),
       payload: { approverId: u2, decision: 'approve' },
     });
     const r2 = ap2.json() as { allApproved: boolean; advanced: boolean };
@@ -119,6 +127,7 @@ describe('org 审批闭环', () => {
     const tpl = await app.inject({
       method: 'POST',
       url: '/api/v1/templates',
+      headers: authHeader(token),
       payload: {
         code: 'lite',
         name: '精简流程',
@@ -138,6 +147,7 @@ describe('org 审批闭环', () => {
     const req = await app.inject({
       method: 'POST',
       url: '/api/v1/requirements',
+      headers: authHeader(token),
       payload: {
         title: '模板需求',
         teamId,
@@ -157,6 +167,7 @@ describe('org 审批闭环', () => {
     const created = await app.inject({
       method: 'POST',
       url: '/api/v1/templates',
+      headers: authHeader(token),
       payload: { code: 'crud', name: 'CRUD 模板', stages: [{ stageId: 'prepare' }] },
     });
     expect(created.statusCode).toBe(200);
@@ -167,6 +178,7 @@ describe('org 审批闭环', () => {
     const upd = await app.inject({
       method: 'PUT',
       url: `/api/v1/templates/${tpl.id}`,
+      headers: authHeader(token),
       payload: { name: 'CRUD 模板 v2', stages: [{ stageId: 'prepare' }, { stageId: 'develop', reviewRequired: true }] },
     });
     expect(upd.statusCode).toBe(200);
@@ -177,11 +189,20 @@ describe('org 审批闭环', () => {
     expect(updated.stages.find((s) => s.stageId === 'develop')?.reviewRequired).toBe(true);
 
     // PUT 不存在 → 404
-    const missing = await app.inject({ method: 'PUT', url: '/api/v1/templates/ghost', payload: { name: 'x' } });
+    const missing = await app.inject({
+      method: 'PUT',
+      url: '/api/v1/templates/ghost',
+      headers: authHeader(token),
+      payload: { name: 'x' },
+    });
     expect(missing.statusCode).toBe(404);
 
     // DELETE 软删除 → list(true) 不再返回
-    const del = await app.inject({ method: 'DELETE', url: `/api/v1/templates/${tpl.id}` });
+    const del = await app.inject({
+      method: 'DELETE',
+      url: `/api/v1/templates/${tpl.id}`,
+      headers: authHeader(token),
+    });
     expect(del.statusCode).toBe(200);
     expect((del.json() as { ok: boolean; disabled: boolean }).disabled).toBe(true);
     const list = await app.inject({ method: 'GET', url: '/api/v1/templates' });
@@ -192,7 +213,11 @@ describe('org 审批闭环', () => {
     expect((allList.json() as { code: string }[]).map((t) => t.code)).toContain('crud');
 
     // DELETE 不存在 → 404
-    const delMissing = await app.inject({ method: 'DELETE', url: '/api/v1/templates/ghost' });
+    const delMissing = await app.inject({
+      method: 'DELETE',
+      url: '/api/v1/templates/ghost',
+      headers: authHeader(token),
+    });
     expect(delMissing.statusCode).toBe(404);
 
     // GET /flow-templates 只读列表：默认模板在列；?id= 过滤
@@ -204,13 +229,13 @@ describe('org 审批闭环', () => {
     expect((filtered.json() as { id: string }[]).every((t) => t.id === 'dlc/default-flow')).toBe(true);
   });
 
-  it('缺口①：建需求选非默认模板 → start 后 pipeline 阶段集合 = 模板阶段集合（非默认 9 阶段）', async () => {
-    // 1) 向流程模板仓库注册非默认 FlowTemplate（8 阶段：7 必做 + test-strategy，无 cicd；
-    //    F-1005 要求必做阶段齐备，故非默认模板 = 默认模板去掉可选 cicd 的结构）
+  it('缺口①：建需求选非默认模板 → start 后 pipeline 阶段集合 = 模板阶段集合（与默认模板不同）', async () => {
+    // 1) 向流程模板仓库注册非默认 FlowTemplate（8 阶段：7 必做 + test-strategy，无 code-review 小循环；
+    //    F-1005 要求必做阶段齐备，故非默认模板 = 默认模板去掉 code-review 的结构）
     const customFlow: FlowTemplate = {
       id: 'dlc/slim',
       version: 'v1.0.0',
-      name: '精简流程（无 CI/CD）',
+      name: '精简流程',
       scope: 'team',
       status: 'active',
       nodes: [
@@ -279,9 +304,10 @@ describe('org 审批闭环', () => {
     const tpl = await app.inject({
       method: 'POST',
       url: '/api/v1/templates',
+      headers: authHeader(token),
       payload: {
         code: 'slim',
-        name: '精简流程（无 CI/CD）',
+        name: '精简流程',
         version: 'v1.0.0',
         stages: customFlow.nodes.map((n) => ({ stageId: n.stageId })),
       },
@@ -292,6 +318,7 @@ describe('org 审批闭环', () => {
     const req = await app.inject({
       method: 'POST',
       url: '/api/v1/requirements',
+      headers: authHeader(token),
       payload: {
         title: '选非默认模板的需求',
         teamId,
@@ -303,10 +330,11 @@ describe('org 审批闭环', () => {
     const reqBody = req.json() as { id: string; templateRefId: string };
     expect(reqBody.templateRefId).toBe('dlc/slim');
 
-    // 3) start → pipeline 阶段集合 = 自定义模板节点集合（8 阶段，无默认 9 阶段的 cicd）
+    // 3) start → pipeline 阶段集合 = 自定义模板节点集合（8 阶段，与默认模板 9 阶段不同）
     const start = await app.inject({
       method: 'POST',
       url: `/api/v1/requirements/${reqBody.id}/start`,
+      headers: authHeader(token),
     });
     expect(start.statusCode).toBe(200);
 
@@ -318,7 +346,6 @@ describe('org 审批闭环', () => {
     const pipeline = pipe.json() as { templateRef: { id: string; version: string }; stages: Record<string, { status: string }> };
     expect(pipeline.templateRef).toEqual({ id: 'dlc/slim', version: 'v1.0.0' });
     expect(Object.keys(pipeline.stages).sort()).toEqual(customFlow.nodes.map((n) => n.stageId).sort());
-    expect(Object.keys(pipeline.stages)).not.toContain('cicd');
     expect(Object.keys(pipeline.stages)).toContain('test-strategy');
   });
 });

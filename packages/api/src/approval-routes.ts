@@ -122,7 +122,7 @@ export function registerApprovalRoutes(app: FastifyInstance, deps: ApprovalRoute
   // 创建审批单（高危操作发起 → 进入待批队列）
   // =========================================================================
 
-  app.post('/api/v1/approval-tickets', async (request) => {
+  app.post('/api/v1/approval-tickets', { preHandler: app.requireAuth }, async (request) => {
     const body = (request.body ?? {}) as {
       requirementId?: unknown;
       operation?: unknown;
@@ -180,7 +180,10 @@ export function registerApprovalRoutes(app: FastifyInstance, deps: ApprovalRoute
   // 异步审批裁决（approve / reject + comment；仅 pending 可裁决）
   // =========================================================================
 
-  app.post<{ Params: { id: string } }>('/api/v1/approval-tickets/:id/decide', async (request) => {
+  app.post<{ Params: { id: string } }>(
+    '/api/v1/approval-tickets/:id/decide',
+    { preHandler: app.requireAuth },
+    async (request) => {
     const id = request.params.id;
     // 预检存在性 → 404（与 prompt-routes 同款；decide 内部状态机冲突单独映射 409）
     if ((await org.approvalTickets.get(id)) === undefined) {

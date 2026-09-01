@@ -253,7 +253,7 @@ export function registerOrgRoutes(app: FastifyInstance, deps: OrgRoutesDeps): vo
     return roots.map(withChildren);
   });
 
-  app.post('/api/v1/teams', async (request) => {
+  app.post('/api/v1/teams', { preHandler: app.requireAuth }, async (request) => {
     const body = (request.body ?? {}) as {
       code?: string;
       name?: string;
@@ -326,7 +326,7 @@ export function registerOrgRoutes(app: FastifyInstance, deps: OrgRoutesDeps): vo
     return members.map((m) => ({ ...m, user: users.find((u) => u.id === m.userId) }));
   });
 
-  app.put<{ Params: { id: string } }>('/api/v1/teams/:id/members', async (request) => {
+  app.put<{ Params: { id: string } }>('/api/v1/teams/:id/members', { preHandler: app.requireAuth }, async (request) => {
     const team = await org.teams.get(request.params.id);
     if (team === undefined) throw new OrgNotFoundError(`团队不存在: ${request.params.id}`);
     const body = (request.body ?? {}) as { userId?: string; role?: 'lead' | 'member' };
@@ -345,6 +345,7 @@ export function registerOrgRoutes(app: FastifyInstance, deps: OrgRoutesDeps): vo
 
   app.delete<{ Params: { id: string; userId: string } }>(
     '/api/v1/teams/:id/members/:userId',
+    { preHandler: app.requireAuth },
     async (request) => {
       await org.members.remove(request.params.id, request.params.userId);
       return { ok: true };
@@ -374,7 +375,7 @@ export function registerOrgRoutes(app: FastifyInstance, deps: OrgRoutesDeps): vo
     return org.templates.list(enabledOnly);
   });
 
-  app.post('/api/v1/templates', async (request) => {
+  app.post('/api/v1/templates', { preHandler: app.requireAuth }, async (request) => {
     const body = (request.body ?? {}) as {
       code?: string;
       name?: string;
@@ -406,7 +407,7 @@ export function registerOrgRoutes(app: FastifyInstance, deps: OrgRoutesDeps): vo
     return template;
   });
 
-  app.put<{ Params: { id: string } }>('/api/v1/templates/:id', async (request) => {
+  app.put<{ Params: { id: string } }>('/api/v1/templates/:id', { preHandler: app.requireAuth }, async (request) => {
     const existing = await org.templates.get(request.params.id);
     if (existing === undefined) throw new OrgNotFoundError(`模板不存在: ${request.params.id}`);
     const body = (request.body ?? {}) as {
@@ -441,7 +442,7 @@ export function registerOrgRoutes(app: FastifyInstance, deps: OrgRoutesDeps): vo
     return template;
   });
 
-  app.delete<{ Params: { id: string } }>('/api/v1/templates/:id', async (request) => {
+  app.delete<{ Params: { id: string } }>('/api/v1/templates/:id', { preHandler: app.requireAuth }, async (request) => {
     const existing = await org.templates.get(request.params.id);
     if (existing === undefined) throw new OrgNotFoundError(`模板不存在: ${request.params.id}`);
     // MVP 软删除：TemplateRepository（@dlc/org）无 remove（契约冻结），置 enabled=false 后 save；
@@ -468,7 +469,7 @@ export function registerOrgRoutes(app: FastifyInstance, deps: OrgRoutesDeps): vo
     return templateRepository.list(request.query.id);
   });
 
-  app.post<{ Body: FlowTemplateBody }>('/api/v1/flow-templates', async (request) => {
+  app.post<{ Body: FlowTemplateBody }>('/api/v1/flow-templates', { preHandler: app.requireAuth }, async (request) => {
     const body = request.body ?? {};
     const name = requireString(body.name, 'name');
     const nodes = parseFlowNodes(body.nodes);
@@ -494,6 +495,7 @@ export function registerOrgRoutes(app: FastifyInstance, deps: OrgRoutesDeps): vo
 
   app.put<{ Params: { id: string }; Body: FlowTemplateBody }>(
     '/api/v1/flow-templates/:id',
+    { preHandler: app.requireAuth },
     async (request) => {
       const id = request.params.id;
       const body = request.body ?? {};
@@ -519,6 +521,7 @@ export function registerOrgRoutes(app: FastifyInstance, deps: OrgRoutesDeps): vo
 
   app.delete<{ Params: { id: string }; Querystring: { version?: string } }>(
     '/api/v1/flow-templates/:id',
+    { preHandler: app.requireAuth },
     async (request) => {
       const id = request.params.id;
       const version = request.query.version?.trim();
@@ -538,6 +541,7 @@ export function registerOrgRoutes(app: FastifyInstance, deps: OrgRoutesDeps): vo
 
   app.post<{ Params: { id: string }; Body: { version?: string } }>(
     '/api/v1/flow-templates/:id/publish',
+    { preHandler: app.requireAuth },
     async (request) => {
       const id = request.params.id;
       const body = (request.body ?? {}) as { version?: string };
@@ -564,7 +568,7 @@ export function registerOrgRoutes(app: FastifyInstance, deps: OrgRoutesDeps): vo
     return org.requirements.list({ teamId: request.query.teamId });
   });
 
-  app.post('/api/v1/requirements', async (request) => {
+  app.post('/api/v1/requirements', { preHandler: app.requireAuth }, async (request) => {
     const body = (request.body ?? {}) as CreateRequirementBody;
     const title = requireString(body.title, 'title');
     // 团队可选：创建时只选模板、不选团队的需求可省略 teamId（需求可无团队）
@@ -653,6 +657,7 @@ export function registerOrgRoutes(app: FastifyInstance, deps: OrgRoutesDeps): vo
 
   app.put<{ Params: { id: string } }>(
     '/api/v1/requirements/:id/stage-assignments',
+    { preHandler: app.requireAuth },
     async (request) => {
       const req = await org.requirements.get(request.params.id);
       if (req === undefined) throw new OrgNotFoundError(`需求不存在: ${request.params.id}`);
@@ -760,7 +765,7 @@ export function registerOrgRoutes(app: FastifyInstance, deps: OrgRoutesDeps): vo
     },
   );
 
-  app.post<{ Params: { id: string } }>('/api/v1/requirements/:id/start', async (request) => {
+  app.post<{ Params: { id: string } }>('/api/v1/requirements/:id/start', { preHandler: app.requireAuth }, async (request) => {
     const req = await org.requirements.get(request.params.id);
     if (req === undefined) throw new OrgNotFoundError(`需求不存在: ${request.params.id}`);
     // 缺口①兜底：start 前确保需求已有 templateRefId/templateRefVersion（历史数据 / 绕过路由
@@ -810,6 +815,7 @@ export function registerOrgRoutes(app: FastifyInstance, deps: OrgRoutesDeps): vo
 
   app.post<{ Params: { id: string; stageId: string } }>(
     '/api/v1/requirements/:id/stages/:stageId/approvals',
+    { preHandler: app.requireAuth },
     async (request) => {
       const req = await org.requirements.get(request.params.id);
       if (req === undefined) throw new OrgNotFoundError(`需求不存在: ${request.params.id}`);

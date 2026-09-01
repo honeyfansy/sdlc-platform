@@ -52,7 +52,7 @@ export function registerPromptRoutes(app: FastifyInstance, deps: PromptRoutesDep
     return t;
   });
 
-  app.post('/api/v1/prompts', async (request) => {
+  app.post('/api/v1/prompts', { preHandler: app.requireAuth }, async (request) => {
     const body = (request.body ?? {}) as {
       id?: unknown;
       name?: unknown;

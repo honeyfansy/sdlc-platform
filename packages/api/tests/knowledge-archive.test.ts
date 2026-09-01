@@ -9,6 +9,7 @@
 import { describe, expect, it } from 'vitest';
 import type { FastifyInstance } from 'fastify';
 import { assemble, buildApp, type ComposedRuntime } from '../src/index.js';
+import { authHeader, registerUser } from './helpers.js';
 
 interface ArchiveFile {
   path: string;
@@ -21,18 +22,20 @@ function archivePayload(space: string, files: ArchiveFile[]): unknown {
 }
 
 describe('F1 document 归档 → 知识库桥接（POST /api/v1/knowledge/archive）', () => {
-  async function setup(): Promise<{ app: FastifyInstance; runtime: ComposedRuntime }> {
+  async function setup(): Promise<{ app: FastifyInstance; runtime: ComposedRuntime; token: string }> {
     const runtime = await assemble();
-    return { app: await buildApp(runtime), runtime };
+    const app = await buildApp(runtime);
+    const { token } = await registerUser(app, 'archiver');
+    return { app, runtime, token };
   }
 
   it('归档清单 → 每条写入知识库条目（type=doc-archive，space 隔离，来源可检索）', async () => {
-    const { app } = await setup();
+    const { app, token } = await setup();
     const payload = archivePayload('flight', [
       { path: 'archive/adr-001.md', title: 'ADR-001 订单域拆分', content: '# ADR-001\n拆分为独立服务。' },
       { path: 'archive/tech-spec.md', title: '技术规格', content: '# 技术规格\nAPI 契约见附录。' },
     ]);
-    const res = await app.inject({ method: 'POST', url: '/api/v1/knowledge/archive', payload });
+    const res = await app.inject({ method: 'POST', url: '/api/v1/knowledge/archive', headers: authHeader(token), payload });
     expect(res.statusCode).toBe(200);
     const body = res.json() as { archived: number; space: string; projectId: string; entries: { id: string; type: string; sourceRef: string }[] };
     expect(body.archived).toBe(2);
@@ -55,12 +58,12 @@ describe('F1 document 归档 → 知识库桥接（POST /api/v1/knowledge/archiv
   });
 
   it('重复归档同清单 → 幂等（条目数不变）', async () => {
-    const { app } = await setup();
+    const { app, token } = await setup();
     const payload = archivePayload('hotel', [
       { path: 'archive/guide.md', title: '入住指南', content: '# 入住指南\n14:00 后入住。' },
     ]);
-    await app.inject({ method: 'POST', url: '/api/v1/knowledge/archive', payload });
-    const again = await app.inject({ method: 'POST', url: '/api/v1/knowledge/archive', payload });
+    await app.inject({ method: 'POST', url: '/api/v1/knowledge/archive', headers: authHeader(token), payload });
+    const again = await app.inject({ method: 'POST', url: '/api/v1/knowledge/archive', headers: authHeader(token), payload });
     expect(again.statusCode).toBe(200);
     expect((again.json() as { archived: number }).archived).toBe(1);
 
@@ -69,10 +72,11 @@ describe('F1 document 归档 → 知识库桥接（POST /api/v1/knowledge/archiv
   });
 
   it('校验失败：files 为空 / 缺 space / 缺 path|content → 400', async () => {
-    const { app } = await setup();
+    const { app, token } = await setup();
     const noFiles = await app.inject({
       method: 'POST',
       url: '/api/v1/knowledge/archive',
+      headers: authHeader(token),
       payload: { space: 's' },
     });
     expect(noFiles.statusCode).toBe(400);
@@ -80,6 +84,7 @@ describe('F1 document 归档 → 知识库桥接（POST /api/v1/knowledge/archiv
     const noSpace = await app.inject({
       method: 'POST',
       url: '/api/v1/knowledge/archive',
+      headers: authHeader(token),
       payload: { files: [{ path: 'a.md', content: 'x' }] },
     });
     expect(noSpace.statusCode).toBe(400);
@@ -87,6 +92,7 @@ describe('F1 document 归档 → 知识库桥接（POST /api/v1/knowledge/archiv
     const noPath = await app.inject({
       method: 'POST',
       url: '/api/v1/knowledge/archive',
+      headers: authHeader(token),
       payload: { space: 's', files: [{ content: 'x' }] },
     });
     expect(noPath.statusCode).toBe(400);
@@ -94,6 +100,7 @@ describe('F1 document 归档 → 知识库桥接（POST /api/v1/knowledge/archiv
     const noContent = await app.inject({
       method: 'POST',
       url: '/api/v1/knowledge/archive',
+      headers: authHeader(token),
       payload: { space: 's', files: [{ path: 'a.md' }] },
     });
     expect(noContent.statusCode).toBe(400);
