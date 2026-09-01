@@ -158,7 +158,7 @@ class MockExecutor(StageExecutor):
     ) -> list[ArtifactRef]:
         short = digest[:12]
         stage_value = context.stageId.value
-        is_code = stage_value in ("dev", "test", "cicd")
+        is_code = stage_value in ("develop", "test")
         return [
             ArtifactRef(
                 artifactId=f"mock-{stage_value}-{short}",
@@ -169,7 +169,7 @@ class MockExecutor(StageExecutor):
                 checksum=digest,  # sha256 hexdigest = 64 个 [a-f0-9]，满足 checksum pattern
                 producedBy="sidecar:mock-executor",
                 metaHeader=MetaHeader(
-                    type="code" if is_code else "doc",
+                    type="code" if is_code else "document",
                     stage=stage_value,
                     generated_at=self._generated_at(digest),
                     contractVersion="0.1.0",

@@ -38,7 +38,7 @@ _FAIL_CMD = (
 _MARKER_CMD = f"{sys.executable} -c \"open('build_marker.txt', 'w').write('built')\""
 
 
-def _context(stage: str = "dev", **kw) -> StageContext:
+def _context(stage: str = "develop", **kw) -> StageContext:
     return StageContext(
         projectId="proj-x", stageId=stage, stageInputs=[], goalRef="GR-1",
         traceId=TRACE_ID, **kw,
@@ -144,7 +144,7 @@ def _make_remote_repo(tmp_path: Path, name: str = "remote-repo") -> Path:
 def test_resolve_build_command_from_arch_document():
     context = _context(
         documents=[
-            {"stageId": "arch", "title": "架构设计", "content": _arch_json(buildCommand=_OK_CMD)}
+            {"stageId": "architecture", "title": "架构设计", "content": _arch_json(buildCommand=_OK_CMD)}
         ]
     )
     assert resolve_build_command(context) == _OK_CMD
@@ -154,7 +154,7 @@ def test_resolve_build_command_skips_non_arch_doc_then_env(monkeypatch):
     monkeypatch.setenv("DLC_BUILD_COMMAND", _FAIL_CMD)
     # 需求文档（stageId=req）不是架构文档 → 跳过；回退 env
     context = _context(
-        documents=[{"stageId": "req", "title": "需求", "content": _arch_json(buildCommand=_OK_CMD)}]
+        documents=[{"stageId": "requirement", "title": "需求", "content": _arch_json(buildCommand=_OK_CMD)}]
     )
     assert resolve_build_command(context) == _FAIL_CMD
 
@@ -163,7 +163,7 @@ def test_resolve_build_command_arch_doc_without_build_command_then_env(monkeypat
     monkeypatch.setenv("DLC_BUILD_COMMAND", _FAIL_CMD)
     # 架构文档但没有 buildCommand（可选字段）→ 跳过；回退 env
     context = _context(
-        documents=[{"stageId": "arch", "title": "架构设计", "content": _arch_json()}]
+        documents=[{"stageId": "architecture", "title": "架构设计", "content": _arch_json()}]
     )
     assert resolve_build_command(context) == _FAIL_CMD
 
@@ -220,7 +220,7 @@ def test_execute_build_success_runs_in_workspace(tmp_path, monkeypatch):
         (ws / "ai_output.py").write_text("print('ai')\n", encoding="utf-8")
 
     exe = _executor(_happy_client(on_status_get=_agent_writes_artifact), tmp_path)
-    result = exe.execute(_context("dev"), _config(), CONVERSATION_ID)
+    result = exe.execute(_context("develop"), _config(), CONVERSATION_ID)
 
     assert result.status == Status1.SUCCESS
     assert any(a.uri == "ai_output.py" for a in result.artifacts)
@@ -240,7 +240,7 @@ def test_execute_build_failure_returns_ci_build_failed(tmp_path, monkeypatch):
         (ws / "ai_output.py").write_text("print('ai')\n", encoding="utf-8")
 
     exe = _executor(_happy_client(on_status_get=_agent_writes_artifact), tmp_path)
-    result = exe.execute(_context("dev"), _config(), CONVERSATION_ID)
+    result = exe.execute(_context("develop"), _config(), CONVERSATION_ID)
 
     assert result.status == Status1.FAILED
     assert result.failure.code == "CI_BUILD_FAILED"
@@ -266,7 +266,7 @@ def test_execute_no_build_command_skips_build(tmp_path, monkeypatch):
 
     monkeypatch.setattr("app.openhands_executor.run_build", _spy_run_build)
     exe = _executor(_happy_client(on_status_get=_agent_writes_artifact), tmp_path)
-    result = exe.execute(_context("dev"), _config(), CONVERSATION_ID)
+    result = exe.execute(_context("develop"), _config(), CONVERSATION_ID)
 
     assert result.status == Status1.SUCCESS
     assert calls == [], "无 buildCommand 时不应执行构建"
@@ -282,7 +282,7 @@ def test_execute_non_code_stage_skips_build_even_with_command(tmp_path, monkeypa
         (ws / "doc.md").write_text("# 需求\n", encoding="utf-8")
 
     exe = _executor(_happy_client(on_status_get=_agent_writes_artifact), tmp_path)
-    result = exe.execute(_context("req"), _config(), CONVERSATION_ID)
+    result = exe.execute(_context("requirement"), _config(), CONVERSATION_ID)
 
     assert result.status == Status1.SUCCESS
     assert any(a.uri == "doc.md" for a in result.artifacts)
@@ -300,10 +300,10 @@ def test_execute_build_command_from_arch_document(tmp_path, monkeypatch):
     remote = _make_remote_repo(tmp_path)
     ws = tmp_path / "work" / CONVERSATION_ID
     context = _context(
-        "dev",
+        "develop",
         documents=[
             {
-                "stageId": "arch",
+                "stageId": "architecture",
                 "title": "架构设计",
                 "content": _arch_json(repo=str(remote), branch="main", buildCommand=_MARKER_CMD),
             }
@@ -335,7 +335,7 @@ def test_execute_build_runs_in_sandbox_when_readonly(tmp_path, monkeypatch):
         _happy_client(on_status_get=_agent_writes_artifact), tmp_path,
         read_only=True, sandbox_root=sandbox,
     )
-    result = exe.execute(_context("dev"), _config(), CONVERSATION_ID)
+    result = exe.execute(_context("develop"), _config(), CONVERSATION_ID)
 
     assert result.status == Status1.SUCCESS
     assert (sandbox_ws / "build_marker.txt").exists(), "构建应在沙箱目录执行"

@@ -28,13 +28,13 @@ def _artifact(artifact_id: str = "art-1", meta: dict | None = None, **extra) -> 
     artifact = {
         "artifactId": artifact_id,
         "type": "doc",
-        "stage": "req",
+        "stage": "requirement",
         "version": "v1",
         "uri": "mock://artifacts/req/art-1",
         "checksum": "0" * 64,
         "metaHeader": {
             "type": "doc",
-            "stage": "req",
+            "stage": "requirement",
             "generated_at": "2025-06-01T00:00:00Z",
             "contractVersion": "v1",
             "based_on": {"projectId": "proj-a"},
@@ -46,7 +46,7 @@ def _artifact(artifact_id: str = "art-1", meta: dict | None = None, **extra) -> 
     return artifact
 
 
-def _payload(artifacts: list[dict], stage_id: str = "req", meta_header=None) -> dict:
+def _payload(artifacts: list[dict], stage_id: str = "requirement", meta_header=None) -> dict:
     payload: dict = {"stageId": stage_id, "artifacts": artifacts}
     if meta_header is not None:
         payload["metaHeader"] = meta_header
@@ -99,7 +99,7 @@ def test_l1_all_valid_artifacts_pass():
     assert body["passed"] is True
     assert body["violations"] == []
     assert "通过" in body["report"]
-    assert body["report"].startswith("L1 门禁：stage=req")
+    assert body["report"].startswith("L1 门禁：stage=requirement")
 
 
 def test_l1_empty_artifacts_pass():
@@ -212,11 +212,11 @@ def test_l1_artifacts_wrong_type_422():
 
 def test_pr_report_ok_markdown_contains_expected_sections():
     artifacts = [_artifact("art-1"), _artifact("art-2")]
-    r = client.post("/v1/gate/pr-report", json=_payload(artifacts, meta_header={"flow": "req"}))
+    r = client.post("/v1/gate/pr-report", json=_payload(artifacts, meta_header={"flow": "requirement"}))
     assert r.status_code == 200
     md = r.json()["markdown"]
     assert "AI 预检报告" in md
-    assert "`req`" in md          # stageId
+    assert "`requirement`" in md          # stageId
     assert "**产物数**: 2" in md
     assert "✅ 通过" in md
     assert "可作人工 PR 评审参考" in md
@@ -246,20 +246,20 @@ def test_pr_report_deterministic():
 
 
 def test_run_l1_check_unit():
-    passed, violations = run_l1_check("req", [_artifact()])
+    passed, violations = run_l1_check("requirement", [_artifact()])
     assert passed is True
     assert violations == []
 
     meta = _artifact()["metaHeader"]
     meta["contractVersion"] = "v2"
-    passed, violations = run_l1_check("req", [_artifact(meta=meta)])
+    passed, violations = run_l1_check("requirement", [_artifact(meta=meta)])
     assert passed is False
     assert len(violations) == 1
     assert "不兼容" in violations[0]
 
 
 def test_build_pr_report_unit_empty_ok():
-    md = build_pr_report("req", [])
+    md = build_pr_report("requirement", [])
     assert "AI 预检报告" in md
     assert "**产物数**: 0" in md
     assert "- （无）" in md

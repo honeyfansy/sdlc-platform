@@ -4,7 +4,7 @@
 - workspace 准备（``_ensure_workspace``，含 git clone / checkout branch）
 - 沙箱只读（``_ensure_sandbox`` / ``_assert_within_root`` / 只读 chmod helper）
 - 产物收集（``_collect_artifacts``）
-- CI 构建（dev/test/cicd 阶段按架构 schema buildCommand 执行构建）
+- CI 构建（develop/test 阶段按架构 schema buildCommand 执行构建）
 - git commit 收尾（``commit_workspace``，doc 阶段归档 message）
 - prompt 组装（``_build_prompt`` / ``_archive_requirement_block``）
 - ``_failure`` 折叠为契约 FAILED（retryable）
@@ -43,7 +43,7 @@ git 集成（缺口⑧，见 ``app/git_workspace.py``）：**clone → checkout 
   **commit 失败只记日志不抛**（旁路，不阻断产物收集）；
 - 沙箱只读（readOnly）兼容：readOnly 模式**不 clone 不 commit**。
 
-CI 构建融入（缺口⑯，见 ``app/ci_build.py``）：dev/test（及 cicd，即 _CODE_STAGES）
+CI 构建融入（缺口⑯，见 ``app/ci_build.py``）：develop/test（即 _CODE_STAGES）
 阶段在 AI 产物生成后按架构 schema（ArchitectureSchema.buildCommand）执行构建，
 失败（非零退出码）→ 契约 FAILED（failure.code='CI_BUILD_FAILED'）。
 
@@ -102,19 +102,18 @@ _TRUTHY = {"1", "true", "yes", "on"}
 # stageId → 一句中文阶段任务（给 agent 的指令）。
 _STAGE_TASKS = {
     "prepare": "准备/范围界定：起草项目 Backlog、假设清单与风险登记。",
-    "req": "需求分析：将业务简报转化为结构化需求文档，并给出可验证的验收标准。",
-    "arch": "架构设计：给出总体架构方案与关键 ADR（架构决策记录）。",
-    "test-prep": "测试策略：制定测试策略、测试范围与入口/出口标准。",
+    "requirement": "需求分析：将业务简报转化为结构化需求文档，并给出可验证的验收标准。",
+    "architecture": "架构设计：给出总体架构方案与关键 ADR（架构决策记录）。",
+    "test-strategy": "测试策略：制定测试策略、测试范围与入口/出口标准。",
     "test-case": "测试用例：为需求与设计编写测试用例集（含预期结果）。",
-    "dev": "代码实现：按需求与架构实现代码（附关键实现说明）。",
+    "develop": "代码实现：按需求与架构实现代码（附关键实现说明）。",
     "test": "测试执行：执行测试并产出测试结果报告（通过/失败/覆盖率）。",
-    "cicd": "CI/CD：编写或诊断 CI/CD 流水线配置。",
     # 缺口⑮：文档阶段 = 整理归档（非编写新文档）——把前置阶段需归档的产物文档
-    # （准备/需求/架构设计/用例/验收报告）整理成归档清单；代码不归档（dev 已提交 git）。
-    "doc": "文档归档：把前置阶段需归档的产物文档（准备、需求、架构/设计、用例、验收报告）整理成归档清单（archive/ 目录 + ARCHIVE.md 清单）；代码不归档（代码已在 dev 阶段提交 git）。",
+    # （准备/需求/架构设计/用例/验收报告）整理成归档清单；代码不归档（develop 已提交 git）。
+    "document": "文档归档：把前置阶段需归档的产物文档（准备、需求、架构/设计、用例、验收报告）整理成归档清单（archive/ 目录 + ARCHIVE.md 清单）；代码不归档（代码已在 develop 阶段提交 git）。",
 }
 _FALLBACK_TASK = "阶段产物生成：按 SDLC 阶段语义在 workspace 中完成实际工作。"
-_CODE_STAGES = ("dev", "test", "cicd")
+_CODE_STAGES = ("develop", "test")
 
 # 缺口⑮：doc 阶段归档提交的 commit message（归档文件随 doc 阶段提交）。
 _ARCHIVE_COMMIT_MSG = "docs(archive): 阶段文档归档"
@@ -317,7 +316,7 @@ class HttpAgentExecutor(StageExecutor):
             conversation_id,
             sandbox_root=self.sandbox_root if sandbox_dir is not None else None,
         )
-        # 缺口⑯：CI 构建融入 dev/test 阶段（_CODE_STAGES = dev/test/cicd）——
+        # 缺口⑯：CI 构建融入 develop/test 阶段（_CODE_STAGES = develop/test）——
         # AI 产物生成后按架构 schema buildCommand 执行构建，在**产物所在目录**执行
         # （非 readOnly 为 workspace，readOnly 为沙箱目录，产物与代码同处）。
         # 构建失败（非零退出码）→ 契约 FAILED（code='CI_BUILD_FAILED'，reason 含 stderr
@@ -343,7 +342,7 @@ class HttpAgentExecutor(StageExecutor):
         # MVP 只落地本地归档目录 + git commit，知识库提交留待 api 层。
         if repo and not self.read_only:
             commit_message = (
-                _ARCHIVE_COMMIT_MSG if context.stageId.value == "doc" else None
+                _ARCHIVE_COMMIT_MSG if context.stageId.value == "document" else None
             )
             # D2：commit 作者 = 架构/设计阶段负责人（username@pkfare.com）——从
             # context.author（若 schema 有）或环境 DLC_COMMIT_AUTHOR_NAME 推导；
@@ -457,7 +456,7 @@ class HttpAgentExecutor(StageExecutor):
         # 缺口⑮：doc 阶段（整理归档，非编写新文档）注入「归档要求」：
         # 把前置阶段需归档的产物文档（准备/需求/架构设计/用例/验收报告）整理成
         # 归档清单（archive/ + ARCHIVE.md），不改动/删除上游文档；代码不归档。
-        if stage_value == "doc":
+        if stage_value == "document":
             prompt += self._archive_requirement_block()
         # G-16 沙箱只读：注入「工作区只读，产物写入请走沙箱目录」约束。
         if sandbox_dir is not None:
@@ -585,7 +584,7 @@ class HttpAgentExecutor(StageExecutor):
                     checksum=digest,
                     producedBy="sidecar:openhands-executor",
                     metaHeader=MetaHeader(
-                        type="code" if is_code else "doc",
+                        type="code" if is_code else "document",
                         stage=stage_value,
                         generated_at=datetime.now(timezone.utc),
                         contractVersion="0.1.0",

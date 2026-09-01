@@ -23,7 +23,7 @@ def _valid_payload(**overrides):
     payload = {
         "context": {
             "projectId": "proj-a",
-            "stageId": "req",
+            "stageId": "requirement",
             "stageInputs": [],
             "goalRef": "GR-001",
             "traceId": TRACE_ID,

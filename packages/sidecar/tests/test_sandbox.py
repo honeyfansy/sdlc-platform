@@ -67,7 +67,7 @@ class _FakeClient:
         return self.post(url, json=kwargs.get("json"), headers=kwargs.get("headers"))
 
 
-def _context(stage: str = "dev") -> StageContext:
+def _context(stage: str = "develop") -> StageContext:
     return StageContext(
         projectId="proj-x", stageId=stage, stageInputs=[], goalRef="GR-1", traceId=TRACE_ID
     )
@@ -116,7 +116,7 @@ def test_read_only_collects_artifacts_from_sandbox_only(tmp_path):
     sb.mkdir(parents=True, exist_ok=True)
     (sb / "output.md").write_text("# sandbox artifact", encoding="utf-8")
 
-    result = exe.execute(_context("req"), _config(), CONVERSATION_ID)
+    result = exe.execute(_context("requirement"), _config(), CONVERSATION_ID)
 
     assert result.status == Status1.SUCCESS
     assert [a.uri for a in result.artifacts] == ["output.md"]  # 只收沙箱产物
@@ -155,7 +155,7 @@ def test_read_only_workspace_os_readonly(tmp_path):
     ws.mkdir(parents=True, exist_ok=True)
     (ws / "existing.md").write_text("pre-existing", encoding="utf-8")
 
-    result = exe.execute(_context("req"), _config(), CONVERSATION_ID)
+    result = exe.execute(_context("requirement"), _config(), CONVERSATION_ID)
     assert result.status == Status1.SUCCESS
 
     # workspace 既有文件：覆盖写抛错（chmod 后不可写）
@@ -179,7 +179,7 @@ def test_read_only_sandbox_root_stays_writable(tmp_path):
     ws.mkdir(parents=True, exist_ok=True)
     (ws / "a.md").write_text("a", encoding="utf-8")
 
-    result = exe.execute(_context("req"), _config(), CONVERSATION_ID)
+    result = exe.execute(_context("requirement"), _config(), CONVERSATION_ID)
     assert result.status == Status1.SUCCESS
 
     # 沙箱根自身（tmp_path/sandbox）仍可写
@@ -198,7 +198,7 @@ def test_not_read_only_workspace_stays_writable(tmp_path):
     ws.mkdir(parents=True, exist_ok=True)
     (ws / "a.md").write_text("a", encoding="utf-8")
 
-    result = exe.execute(_context("req"), _config(), CONVERSATION_ID)
+    result = exe.execute(_context("requirement"), _config(), CONVERSATION_ID)
     assert result.status == Status1.SUCCESS
     (ws / "b.md").write_text("b", encoding="utf-8")  # 仍可写
     assert (ws / "b.md").exists()
@@ -212,11 +212,11 @@ def test_non_read_only_recovers_stale_readonly_workspace(tmp_path):
 
     # 第一次：readOnly 运行 → workspace 树 chmod 只读
     ro = _executor(_finished_client(), tmp_path, read_only=True)
-    assert ro.execute(_context("req"), _config(), CONVERSATION_ID).status == Status1.SUCCESS
+    assert ro.execute(_context("requirement"), _config(), CONVERSATION_ID).status == Status1.SUCCESS
 
     # 第二次：非 readOnly 运行同一 conversation → 恢复写位，写产物不被阻断
     rw = _executor(_finished_client(), tmp_path)
-    assert rw.execute(_context("req"), _config(), CONVERSATION_ID).status == Status1.SUCCESS
+    assert rw.execute(_context("requirement"), _config(), CONVERSATION_ID).status == Status1.SUCCESS
     (ws / "b.md").write_text("b", encoding="utf-8")
     assert (ws / "b.md").exists()
 
@@ -234,7 +234,7 @@ def test_not_read_only_preserves_original_behavior(tmp_path):
     ws.mkdir(parents=True, exist_ok=True)
     (ws / "main.py").write_text("print('hi')\n", encoding="utf-8")
 
-    result = exe.execute(_context("dev"), _config(), CONVERSATION_ID)
+    result = exe.execute(_context("develop"), _config(), CONVERSATION_ID)
 
     assert result.status == Status1.SUCCESS
     assert [a.uri for a in result.artifacts] == ["main.py"]
@@ -262,7 +262,7 @@ def test_read_only_env_var_enables(monkeypatch, tmp_path):
     sb = tmp_path / "sandbox" / CONVERSATION_ID
     sb.mkdir(parents=True, exist_ok=True)
     (sb / "out.md").write_text("x", encoding="utf-8")
-    result = exe.execute(_context("req"), _config(), CONVERSATION_ID)
+    result = exe.execute(_context("requirement"), _config(), CONVERSATION_ID)
     assert [a.uri for a in result.artifacts] == ["out.md"]
 
 
@@ -286,7 +286,7 @@ def test_constructor_param_overrides_env(monkeypatch, tmp_path):
 def test_read_only_prompt_injects_constraint(tmp_path):
     exe = _executor(_finished_client(), tmp_path, read_only=True)
     sb = tmp_path / "sandbox" / CONVERSATION_ID
-    prompt = exe._build_prompt(_context("req"), sandbox_dir=sb)
+    prompt = exe._build_prompt(_context("requirement"), sandbox_dir=sb)
     assert "沙箱只读约束（G-16）" in prompt
     assert "工作区为只读" in prompt
     assert str(sb) in prompt  # 产物写入请走沙箱目录
@@ -295,7 +295,7 @@ def test_read_only_prompt_injects_constraint(tmp_path):
 
 def test_not_read_only_prompt_has_no_sandbox_constraint(tmp_path):
     exe = _executor(_finished_client(), tmp_path)
-    prompt = exe._build_prompt(_context("req"))
+    prompt = exe._build_prompt(_context("requirement"))
     assert "沙箱只读约束" not in prompt
 
 

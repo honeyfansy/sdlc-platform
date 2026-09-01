@@ -1,0 +1,54 @@
+{
+  "contractVersion": "3.0.0",
+  "schema": "artifact-ref.schema.json",
+  "capturedAt": "2026-09-01T06:18:47.313Z",
+  "signature": {
+    "type": "object",
+    "required": [
+      "artifactId",
+      "checksum",
+      "metaHeader",
+      "stage",
+      "type",
+      "uri",
+      "version"
+    ],
+    "additionalProperties": false,
+    "properties": {
+      "artifactId": {
+        "type": "string"
+      },
+      "type": {
+        "type": "string",
+        "enum": [
+          "arch-doc",
+          "code",
+          "doc",
+          "req-doc",
+          "test-case",
+          "test-strategy"
+        ]
+      },
+      "stage": {
+        "type": "string"
+      },
+      "version": {
+        "type": "string",
+        "pattern": "^v[0-9]+$"
+      },
+      "uri": {
+        "type": "string"
+      },
+      "checksum": {
+        "type": "string",
+        "pattern": "^[a-fA-F0-9]{64}$"
+      },
+      "producedBy": {
+        "type": "string"
+      },
+      "metaHeader": {
+        "ref": "meta-header.schema.json"
+      }
+    }
+  }
+}

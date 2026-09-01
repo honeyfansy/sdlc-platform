@@ -73,7 +73,7 @@ def _make_remote_repo(tmp_path: Path, name: str = "remote-repo") -> Path:
     return remote
 
 
-def _context(stage: str = "dev", **kw) -> StageContext:
+def _context(stage: str = "develop", **kw) -> StageContext:
     return StageContext(
         projectId="proj-x", stageId=stage, stageInputs=[], goalRef="GR-1",
         traceId=TRACE_ID, **kw,
@@ -155,9 +155,9 @@ def test_clone_checkout_commit_flow(tmp_path):
 
     # agent 写产物后 commit
     (dest / "ai_output.py").write_text("print('ai')\n", encoding="utf-8")
-    assert commit_workspace(dest, "dev") is True
+    assert commit_workspace(dest, "develop") is True
 
-    assert _git(["log", "-1", "--pretty=%s"], dest) == "feat(dev): AI 产物"
+    assert _git(["log", "-1", "--pretty=%s"], dest) == "feat(develop): AI 产物"
     assert "ai_output.py" in _git(["ls-files"], dest).splitlines()
 
 
@@ -186,7 +186,7 @@ def test_clone_failure_raises_git_error(tmp_path):
 
 
 def test_commit_non_git_dir_returns_false(tmp_path):
-    assert commit_workspace(tmp_path, "dev") is False
+    assert commit_workspace(tmp_path, "develop") is False
 
 
 def test_commit_no_changes_returns_false(tmp_path):
@@ -194,7 +194,7 @@ def test_commit_no_changes_returns_false(tmp_path):
     dest = tmp_path / "ws-empty"
     clone_workspace(str(remote), None, dest)
     # 无任何新产物 → nothing to commit，旁路返回 False（不抛）
-    assert commit_workspace(dest, "dev") is False
+    assert commit_workspace(dest, "develop") is False
 
 
 # ----------------------------------------------------------------------
@@ -212,7 +212,7 @@ def test_resolve_repo_branch_from_arch_document():
         }
     )
     context = _context(
-        documents=[{"stageId": "arch", "title": "架构设计", "content": arch_json}]
+        documents=[{"stageId": "architecture", "title": "架构设计", "content": arch_json}]
     )
     assert resolve_repo_branch(context) == ("https://example.com/dlc/app.git", "feature/ai-dev")
 
@@ -222,7 +222,7 @@ def test_resolve_repo_branch_skips_non_arch_doc_then_env(monkeypatch):
     monkeypatch.setenv("DLC_GIT_REPO", "https://example.com/env/repo.git")
     monkeypatch.setenv("DLC_GIT_BRANCH", "env-branch")
     context = _context(
-        documents=[{"stageId": "req", "title": "需求", "content": json.dumps({"repo": "x"})}]
+        documents=[{"stageId": "requirement", "title": "需求", "content": json.dumps({"repo": "x"})}]
     )
     assert resolve_repo_branch(context) == ("https://example.com/env/repo.git", "env-branch")
 
@@ -232,7 +232,7 @@ def test_resolve_repo_branch_skips_non_json_arch_doc_then_env(monkeypatch):
     monkeypatch.setenv("DLC_GIT_REPO", "https://example.com/env/repo.git")
     monkeypatch.setenv("DLC_GIT_BRANCH", "env-branch")
     context = _context(
-        documents=[{"stageId": "arch", "title": "架构设计", "content": "# 架构\n无 JSON"}]
+        documents=[{"stageId": "architecture", "title": "架构设计", "content": "# 架构\n无 JSON"}]
     )
     assert resolve_repo_branch(context) == ("https://example.com/env/repo.git", "env-branch")
 
@@ -404,7 +404,7 @@ def test_commit_workspace_with_author(tmp_path):
     clone_workspace(str(remote), None, dest)
     (dest / "out.py").write_text("print(1)\n", encoding="utf-8")
 
-    assert commit_workspace(dest, "dev", author=("zhangweixin", "zhangweixin@pkfare.com")) is True
+    assert commit_workspace(dest, "develop", author=("zhangweixin", "zhangweixin@pkfare.com")) is True
     assert _git(["log", "-1", "--pretty=%an"], dest) == "zhangweixin"
     assert _git(["log", "-1", "--pretty=%ae"], dest) == "zhangweixin@pkfare.com"
 
@@ -418,7 +418,7 @@ def test_commit_workspace_author_overrides_stale_local_config(tmp_path):
     _git(["config", "user.email", "someone-else@local"], dest)
     (dest / "out.py").write_text("print(1)\n", encoding="utf-8")
 
-    assert commit_workspace(dest, "dev", author=("zhangweixin", "zhangweixin@pkfare.com")) is True
+    assert commit_workspace(dest, "develop", author=("zhangweixin", "zhangweixin@pkfare.com")) is True
     assert _git(["log", "-1", "--pretty=%an"], dest) == "zhangweixin"
     assert _git(["log", "-1", "--pretty=%ae"], dest) == "zhangweixin@pkfare.com"
 
@@ -436,7 +436,7 @@ def test_commit_workspace_author_none_keeps_fallback(tmp_path, monkeypatch):
     clone_workspace(str(remote), None, dest)
     (dest / "out.py").write_text("print(1)\n", encoding="utf-8")
 
-    assert commit_workspace(dest, "dev") is True
+    assert commit_workspace(dest, "develop") is True
     assert _git(["log", "-1", "--pretty=%an"], dest) == "DLC AI Agent"
     assert _git(["log", "-1", "--pretty=%ae"], dest) == "dlc-agent@local"
 
@@ -488,14 +488,14 @@ def test_execute_clones_then_commits_artifact(tmp_path, monkeypatch):
         (ws / "ai_output.py").write_text("print('ai')\n", encoding="utf-8")
 
     exe = _executor(_happy_client(on_status_get=_agent_writes_artifact), tmp_path)
-    result = exe.execute(_context("dev"), _config(), CONVERSATION_ID)
+    result = exe.execute(_context("develop"), _config(), CONVERSATION_ID)
 
     assert result.status == Status1.SUCCESS
     assert (ws / ".git").exists(), "写代码前应已 clone 仓库"
     assert _git(["rev-parse", "--abbrev-ref", "HEAD"], ws) == "feature/ai-dev"
     assert any(a.uri == "ai_output.py" for a in result.artifacts)
     # 产物已真实 commit 到分支
-    assert _git(["log", "-1", "--pretty=%s"], ws) == "feat(dev): AI 产物"
+    assert _git(["log", "-1", "--pretty=%s"], ws) == "feat(develop): AI 产物"
     assert "ai_output.py" in _git(["ls-files"], ws).splitlines()
 
 
@@ -516,7 +516,7 @@ def test_execute_readonly_skips_clone_and_commit(tmp_path, monkeypatch):
         _happy_client(on_status_get=_agent_writes_artifact), tmp_path,
         read_only=True, sandbox_root=sandbox,
     )
-    result = exe.execute(_context("req"), _config(), CONVERSATION_ID)
+    result = exe.execute(_context("requirement"), _config(), CONVERSATION_ID)
 
     assert result.status == Status1.SUCCESS
     assert not (ws / ".git").exists(), "readOnly 模式不 clone"
@@ -530,7 +530,7 @@ def test_execute_clone_failure_folds_to_failed(tmp_path, monkeypatch):
     monkeypatch.setenv("DLC_GIT_BRANCH", "feature/ai-dev")
 
     exe = _executor(_happy_client(), tmp_path)
-    result = exe.execute(_context("dev"), _config(), CONVERSATION_ID)
+    result = exe.execute(_context("develop"), _config(), CONVERSATION_ID)
 
     assert result.status == Status1.FAILED
     assert "git clone" in (result.failure.reason or "")
@@ -549,7 +549,7 @@ def test_execute_ssh_auth_configured_does_not_break_clone(tmp_path, monkeypatch)
 
     ws = tmp_path / "work" / CONVERSATION_ID
     exe = _executor(_happy_client(), tmp_path)
-    result = exe.execute(_context("dev"), _config(), CONVERSATION_ID)
+    result = exe.execute(_context("develop"), _config(), CONVERSATION_ID)
 
     assert result.status == Status1.SUCCESS
     assert (ws / ".git").exists(), "写代码前应已 clone 仓库"
@@ -563,7 +563,7 @@ def test_execute_clone_missing_ssh_key_folds_to_failed(tmp_path, monkeypatch):
     monkeypatch.setenv("DLC_TEAM_ID", "team-a")
 
     exe = _executor(_happy_client(), tmp_path)
-    result = exe.execute(_context("dev"), _config(), CONVERSATION_ID)
+    result = exe.execute(_context("develop"), _config(), CONVERSATION_ID)
 
     assert result.status == Status1.FAILED
     assert "SSH key" in (result.failure.reason or "")
@@ -582,7 +582,7 @@ def test_execute_commit_uses_author_from_env(tmp_path, monkeypatch):
         (ws / "ai_output.py").write_text("print('ai')\n", encoding="utf-8")
 
     exe = _executor(_happy_client(on_status_get=_agent_writes_artifact), tmp_path)
-    result = exe.execute(_context("dev"), _config(), CONVERSATION_ID)
+    result = exe.execute(_context("develop"), _config(), CONVERSATION_ID)
 
     assert result.status == Status1.SUCCESS
     assert _git(["log", "-1", "--pretty=%an"], ws) == "zhangweixin"
@@ -607,7 +607,7 @@ def test_execute_commit_author_fallback_default(tmp_path, monkeypatch):
         (ws / "ai_output.py").write_text("print('ai')\n", encoding="utf-8")
 
     exe = _executor(_happy_client(on_status_get=_agent_writes_artifact), tmp_path)
-    result = exe.execute(_context("dev"), _config(), CONVERSATION_ID)
+    result = exe.execute(_context("develop"), _config(), CONVERSATION_ID)
 
     assert result.status == Status1.SUCCESS
     assert _git(["log", "-1", "--pretty=%an"], ws) == "DLC AI Agent"

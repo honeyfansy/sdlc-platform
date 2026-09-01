@@ -69,7 +69,7 @@ class _FakeClient:
         return self.request("GET", url, headers=headers)
 
 
-def _context(stage: str = "dev") -> StageContext:
+def _context(stage: str = "develop") -> StageContext:
     return StageContext(
         projectId="proj-x", stageId=stage, stageInputs=[], goalRef="GR-1", traceId=TRACE_ID
     )
@@ -111,7 +111,7 @@ def test_execute_success_collects_artifact(tmp_path):
     content = b"print('hello')\n"
     (ws / "main.py").write_bytes(content)
 
-    result = exe.execute(_context("dev"), _config(), CONVERSATION_ID)
+    result = exe.execute(_context("develop"), _config(), CONVERSATION_ID)
 
     assert result.status == Status1.SUCCESS
     assert len(result.artifacts) == 1
@@ -133,7 +133,7 @@ def test_execute_skips_dotgit(tmp_path):
     (ws / ".git" / "config").write_text("git config", encoding="utf-8")
     (ws / "doc.md").write_text("# doc", encoding="utf-8")
 
-    result = exe.execute(_context("req"), _config(), CONVERSATION_ID)
+    result = exe.execute(_context("requirement"), _config(), CONVERSATION_ID)
     # 只收 doc.md，忽略 .git/config
     assert len(result.artifacts) == 1
     assert result.artifacts[0].type == Type.DOC  # req → doc
@@ -205,7 +205,7 @@ def test_create_429_then_success_retries(tmp_path):
     ws.mkdir(parents=True, exist_ok=True)
     (ws / "main.py").write_bytes(b"print('hi')\n")
 
-    result = exe.execute(_context("dev"), _config(), CONVERSATION_ID)
+    result = exe.execute(_context("develop"), _config(), CONVERSATION_ID)
     assert result.status == Status1.SUCCESS
     creates = [c for c in client.calls if c["method"] == "POST" and c["url"].endswith("/api/conversations")]
     assert len(creates) == 2  # 429 → 重试 → 201

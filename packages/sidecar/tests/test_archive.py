@@ -1,7 +1,7 @@
 """缺口⑮ 文档阶段 = 整理归档测试（doc 阶段不产出文档，只整理归档并提交）。
 
 分层：
-- ``_STAGE_TASKS['doc']``：doc 阶段任务 = 归档整理（非「编写阶段文档」）
+- ``_STAGE_TASKS['document']``：doc 阶段任务 = 归档整理（非「编写阶段文档」）
 - ``OpenHandsExecutor._build_prompt``：doc 阶段注入「归档要求」（archive/ + ARCHIVE.md、
   不改动/删除上游文档、代码不归档）；非 doc 阶段不注入
 - OpenHandsExecutor.execute 全链路：mock 上游产物文档 → doc 阶段 agent 整理归档清单
@@ -34,7 +34,7 @@ _GIT_SKIP = pytest.mark.skipif(
 )
 
 
-def _context(stage: str = "doc", **kw) -> StageContext:
+def _context(stage: str = "document", **kw) -> StageContext:
     inputs = kw.pop("stageInputs", [])  # 允许测试覆盖 stageInputs（上游产物列表）
     return StageContext(
         projectId="proj-x", stageId=stage, stageInputs=inputs, goalRef="GR-1",
@@ -66,7 +66,7 @@ def _executor(client=None, tmp_path=None, **kw) -> OpenHandsExecutor:
 
 
 def test_doc_stage_task_is_archive():
-    task = _STAGE_TASKS["doc"]
+    task = _STAGE_TASKS["document"]
     assert "归档" in task
     assert "整理" in task
     assert "编写" not in task  # 文档阶段不是产出文档
@@ -82,7 +82,7 @@ def test_doc_stage_task_is_archive():
 
 def test_doc_prompt_contains_archive_requirements():
     exe = _executor()
-    prompt = exe._build_prompt(_context("doc"))
+    prompt = exe._build_prompt(_context("document"))
 
     assert "【归档要求（缺口⑮）】" in prompt
     assert "整理归档" in prompt
@@ -94,7 +94,7 @@ def test_doc_prompt_contains_archive_requirements():
 
 def test_doc_prompt_lists_archivable_stage_docs():
     exe = _executor()
-    prompt = exe._build_prompt(_context("doc"))
+    prompt = exe._build_prompt(_context("document"))
 
     # 归档对象 = 准备/需求/架构设计/用例/验收报告（前置阶段产物文档）
     for name in ("准备", "需求", "架构/设计", "用例", "验收报告"):
@@ -103,7 +103,7 @@ def test_doc_prompt_lists_archivable_stage_docs():
 
 def test_non_doc_prompt_has_no_archive_requirements():
     exe = _executor()
-    prompt = exe._build_prompt(_context("req"))
+    prompt = exe._build_prompt(_context("requirement"))
 
     assert "【归档要求" not in prompt
     assert "ARCHIVE.md" not in prompt
@@ -112,16 +112,16 @@ def test_non_doc_prompt_has_no_archive_requirements():
 def test_doc_prompt_with_stage_inputs_keeps_upstream_section():
     """doc 阶段 prompt 在上游产物列表基础上注入归档要求（上游产物段仍在）。"""
     upstream = [
-        {"artifactId": "a1", "type": "req-doc", "stage": "req", "version": "v1",
+        {"artifactId": "a1", "type": "req-doc", "stage": "requirement", "version": "v1",
          "uri": "requirements.md", "checksum": "0" * 64, "producedBy": "x",
-         "metaHeader": {"type": "doc", "stage": "req", "generated_at": "2026-01-01T00:00:00Z",
+         "metaHeader": {"type": "doc", "stage": "requirement", "generated_at": "2026-01-01T00:00:00Z",
                         "contractVersion": "0.1.0", "based_on": {}}},
     ]
     exe = _executor()
-    prompt = exe._build_prompt(_context("doc", stageInputs=upstream))
+    prompt = exe._build_prompt(_context("document", stageInputs=upstream))
 
     assert "【上游产物】" in prompt
-    assert "req@v1" in prompt
+    assert "requirement@v1" in prompt
     assert "【归档要求（缺口⑮）】" in prompt
 
 
@@ -205,7 +205,7 @@ def test_execute_doc_collects_archive_manifest(tmp_path, monkeypatch):
         )
 
     exe = _executor(_happy_client(on_status_get=_agent_archives), tmp_path)
-    result = exe.execute(_context("doc"), _config(), CONVERSATION_ID)
+    result = exe.execute(_context("document"), _config(), CONVERSATION_ID)
 
     assert result.status == Status1.SUCCESS
     uris = {a.uri for a in result.artifacts}
@@ -238,7 +238,7 @@ def test_commit_workspace_archive_message(tmp_path):
     (dest / "archive").mkdir()
     (dest / "archive" / "ARCHIVE.md").write_text("# 归档清单\n", encoding="utf-8")
 
-    assert commit_workspace(dest, "doc", message=_ARCHIVE_COMMIT_MSG) is True
+    assert commit_workspace(dest, "document", message=_ARCHIVE_COMMIT_MSG) is True
     log = subprocess.run(
         ["git", "-C", str(dest), "log", "-1", "--pretty=%s"],
         capture_output=True, text=True, check=True,
@@ -266,12 +266,12 @@ def test_commit_workspace_default_message_unchanged(tmp_path):
     clone_workspace(str(remote), None, dest)
     (dest / "out.md").write_text("# out\n", encoding="utf-8")
 
-    assert commit_workspace(dest, "doc") is True
+    assert commit_workspace(dest, "document") is True
     log = subprocess.run(
         ["git", "-C", str(dest), "log", "-1", "--pretty=%s"],
         capture_output=True, text=True, check=True,
     ).stdout.strip()
-    assert log == "feat(doc): AI 产物"
+    assert log == "feat(document): AI 产物"
 
 
 @_GIT_SKIP
@@ -298,7 +298,7 @@ def test_execute_doc_commits_archive_message(tmp_path, monkeypatch):
         (archive_dir / "ARCHIVE.md").write_text("# 归档清单\n- requirements.md\n", encoding="utf-8")
 
     exe = _executor(_happy_client(on_status_get=_agent_archives), tmp_path)
-    result = exe.execute(_context("doc"), _config(), CONVERSATION_ID)
+    result = exe.execute(_context("document"), _config(), CONVERSATION_ID)
 
     assert result.status == Status1.SUCCESS
     assert any(a.uri == "archive/ARCHIVE.md" for a in result.artifacts)

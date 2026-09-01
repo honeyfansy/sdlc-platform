@@ -36,7 +36,7 @@ def _valid_payload(**overrides):
     payload = {
         "context": {
             "projectId": "proj-a",
-            "stageId": "req",
+            "stageId": "requirement",
             "stageInputs": [],
             "goalRef": "GR-001",
             "traceId": TRACE_ID,
@@ -82,7 +82,7 @@ def test_run_success_deterministic_conversation_id():
     assert b1["metrics"]["tokens"] >= 0
     assert b1["metrics"]["durationMs"] >= 0
     artifact = b1["artifacts"][0]
-    assert artifact["stage"] == "req"
+    assert artifact["stage"] == "requirement"
     assert len(artifact["checksum"]) == 64  # sha256 hexdigest
     assert artifact["metaHeader"]["based_on"]["conversationId"] == b1["conversationId"]
 
@@ -91,7 +91,7 @@ def test_run_conversation_id_matches_uuid5_derivation():
     """conversation_id == uuid5(namespace, f"{projectId}/{stageId}/{goalRef or ''}")。"""
     payload = _valid_payload()
     body = client.post("/v1/stages/run", json=payload).json()
-    expected = generate_conversation_id("proj-a", "req", "GR-001")
+    expected = generate_conversation_id("proj-a", "requirement", "GR-001")
     assert body["conversationId"] == expected
 
 
@@ -222,22 +222,22 @@ def test_health_model_template_missing(monkeypatch):
 
 def test_confirm_ack_with_body():
     r = client.post(
-        "/v1/stages/req/confirm",
+        "/v1/stages/requirement/confirm",
         json={"action": "approve", "actor": "qa-01"},
     )
     assert r.status_code == 200
     body = r.json()
     assert body["acknowledged"] is True
-    assert body["stageId"] == "req"
+    assert body["stageId"] == "requirement"
     assert body["policy"] == "mvp-stub"
     assert body["timestamp"]
 
 
 def test_confirm_ack_without_body():
-    r = client.post("/v1/stages/dev/confirm")
+    r = client.post("/v1/stages/develop/confirm")
     assert r.status_code == 200
     assert r.json()["acknowledged"] is True
-    assert r.json()["stageId"] == "dev"
+    assert r.json()["stageId"] == "develop"
 
 
 # --------------------------------------------------------------------------
@@ -330,12 +330,12 @@ def test_executor_factory_openhands(monkeypatch):
 
 
 def test_conversation_id_deterministic_unit():
-    a = generate_conversation_id("p", "req", "GR-1")
-    b = generate_conversation_id("p", "req", "GR-1")
+    a = generate_conversation_id("p", "requirement", "GR-1")
+    b = generate_conversation_id("p", "requirement", "GR-1")
     assert a == b
-    assert generate_conversation_id("p", "req", "GR-1") != generate_conversation_id(
-        "p", "req", "GR-2"
+    assert generate_conversation_id("p", "requirement", "GR-1") != generate_conversation_id(
+        "p", "requirement", "GR-2"
     )
-    assert generate_conversation_id("p", "req", None) == generate_conversation_id(
-        "p", "req", ""
+    assert generate_conversation_id("p", "requirement", None) == generate_conversation_id(
+        "p", "requirement", ""
     )

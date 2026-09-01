@@ -1,0 +1,54 @@
+{
+  "contractVersion": "3.0.0",
+  "schema": "code-review-result.schema.json",
+  "capturedAt": "2026-09-01T06:18:47.313Z",
+  "signature": {
+    "type": "object",
+    "required": [
+      "comments",
+      "verdict"
+    ],
+    "additionalProperties": false,
+    "properties": {
+      "verdict": {
+        "type": "string",
+        "enum": [
+          "pass",
+          "reject"
+        ]
+      },
+      "comments": {
+        "type": "array",
+        "items": {
+          "type": "object",
+          "additionalProperties": false,
+          "properties": {
+            "id": {
+              "type": "string"
+            },
+            "severity": {
+              "type": "string",
+              "enum": [
+                "blocker",
+                "major",
+                "minor",
+                "nit"
+              ]
+            },
+            "location": {
+              "type": "string"
+            },
+            "message": {
+              "type": "string"
+            }
+          },
+          "required": [
+            "id",
+            "message",
+            "severity"
+          ]
+        }
+      }
+    }
+  }
+}

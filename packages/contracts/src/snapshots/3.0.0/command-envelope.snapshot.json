@@ -1,0 +1,52 @@
+{
+  "contractVersion": "3.0.0",
+  "schema": "command-envelope.schema.json",
+  "capturedAt": "2026-09-01T06:18:47.314Z",
+  "signature": {
+    "type": "object",
+    "required": [
+      "action",
+      "actor",
+      "projectId",
+      "requestId",
+      "stageId",
+      "timestamp",
+      "traceId"
+    ],
+    "additionalProperties": false,
+    "properties": {
+      "requestId": {
+        "type": "string",
+        "pattern": "^[a-fA-F0-9]{32}$"
+      },
+      "traceId": {
+        "type": "string"
+      },
+      "projectId": {
+        "type": "string"
+      },
+      "stageId": {
+        "type": "string"
+      },
+      "action": {
+        "type": "string",
+        "enum": [
+          "approve",
+          "reject",
+          "request-changes",
+          "retry-stage"
+        ]
+      },
+      "actor": {
+        "type": "string"
+      },
+      "payload": {
+        "type": "object"
+      },
+      "timestamp": {
+        "type": "string",
+        "format": "date-time"
+      }
+    }
+  }
+}

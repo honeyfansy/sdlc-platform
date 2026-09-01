@@ -1,6 +1,6 @@
 """ci_build —— OpenHandsExecutor 的 CI 构建集成（缺口⑯）。
 
-**CI（构建）融入开发/测试阶段**：dev/test（及 cicd，即 ``_CODE_STAGES``）阶段在 AI
+**CI（构建）融入开发/测试阶段**：develop/test（即 ``_CODE_STAGES``）阶段在 AI
 产物生成后，按架构 schema（``ArchitectureSchema.buildCommand``）定义的构建命令执行
 构建；构建失败（非零退出码）→ 契约 FAILED（``failure.code='CI_BUILD_FAILED'``）。
 **CD 暂不做**（缺口⑯ 只融入 CI 构建，不涉及部署）。
