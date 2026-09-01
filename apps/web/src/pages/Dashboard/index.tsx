@@ -35,6 +35,7 @@ import {
 } from '@/utils/statusMeta';
 import { getErrorMessage, getHttpStatus } from '@/utils/error';
 import { loadSavedProjectId, saveProjectId } from '@/utils/storage';
+import { stageLabel } from '@/utils/stages';
 
 /**
  * 看板：项目执行总览（契约#6 Dashboard 数据协议）。
@@ -147,7 +148,7 @@ export default function Dashboard({ projectId: lockedProjectId }: { projectId?: 
   }, [pipeline]);
 
   const stepItems = orderedStages.map(([stageId, state]) => ({
-    title: stageId,
+    title: stageLabel(stageId),
     description: <StageStatusTag status={state.status} />,
     status: STAGE_STATUS_META[state.status].stepStatus,
   }));
@@ -300,7 +301,7 @@ function StageDetail({
   ];
 
   return (
-    <Card size="small" title={stageId}>
+    <Card size="small" title={stageLabel(stageId)}>
       <Descriptions size="small" column={1} items={items} />
       {state.failure && (
         <Alert

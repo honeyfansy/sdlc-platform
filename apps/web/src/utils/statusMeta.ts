@@ -85,6 +85,7 @@ export const STAGE_DISPLAY_ORDER: readonly string[] = [
   'test-prep',
   'test-case',
   'dev',
+  'cr',
   'test',
   'doc',
   'cicd',
