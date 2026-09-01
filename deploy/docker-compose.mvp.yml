@@ -94,5 +94,40 @@ services:
       - ${OPENHANDS_WORKSPACE:-./openhands-workspace}:/workspace   # 宿主 workspace 挂载；产物落这里
     command: --backend-only           # 仅后端，不起前端 UI
 
+  # CLI 执行体 runner（claude-code / codex）：一个镜像 dlc-cli-runner:local，DLC_CLI 选驱动。
+  # 无状态（run 状态在进程内，进行中 run 不跨副本），经 HTTP 驱动 claude-code / codex CLI；
+  # 亲和键 = X-DLC-Conversation-Id（上层网关 upstream-hash-by 一致哈希固定 conversation 到副本）。
+  # 单副本起步；多副本 + Ingress 亲和见 deploy/k8s/runner-example.yaml 与 docs/CLI执行体Runner-运维要求.md。
+  claude-code-runner:
+    image: dlc-cli-runner:local
+    container_name: dlc-claude-code-runner
+    restart: always
+    # 无状态可水平扩（亲和路由下）；单副本起步，避免无脑扩打爆 LLM 上游（运维要求 §4）
+    deploy:
+      replicas: 1
+    environment:
+      DLC_CLI: claude
+      DLC_RUNNER_MAX_RUNS: ${DLC_RUNNER_MAX_RUNS:-8}
+      DLC_RUNNER_API_KEY: ${DLC_RUNNER_API_KEY:-dlc-dev-key}
+    ports:
+      - "${CLAUDE_RUNNER_PORT:-8001}:8000"   # REST API；sidecar 经此 POST /v1/runs
+    volumes:
+      - ${DLC_OPENHANDS_WORKSPACE:-./openhands-workspace}:/workspace   # 与 sidecar 共享同一宿主 workspace；产物落这里
+
+  codex-runner:
+    image: dlc-cli-runner:local
+    container_name: dlc-codex-runner
+    restart: always
+    deploy:
+      replicas: 1
+    environment:
+      DLC_CLI: codex
+      DLC_RUNNER_MAX_RUNS: ${DLC_RUNNER_MAX_RUNS:-8}
+      DLC_RUNNER_API_KEY: ${DLC_RUNNER_API_KEY:-dlc-dev-key}
+    ports:
+      - "${CODEX_RUNNER_PORT:-8002}:8000"
+    volumes:
+      - ${DLC_OPENHANDS_WORKSPACE:-./openhands-workspace}:/workspace
+
 volumes:
   dlc_postgres_data:

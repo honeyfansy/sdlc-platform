@@ -1,0 +1,201 @@
+# ============================================================================
+# CLI 执行体 runner —— K8s 参考 manifest（Deployment + Service + Ingress）
+#
+# 一个镜像 dlc-cli-runner:local，用 DLC_CLI 选驱动，部署成两个独立服务：
+#   - claude-code-runner：DLC_CLI=claude
+#   - codex-runner：      DLC_CLI=codex
+#
+# 亲和路由：ingress-nginx 的 `upstream-hash-by: "$http_x_dlc_conversation_id"` 把同一
+#   conversation 的请求一致哈希固定到同一副本（幂等/续跑锚点，避免同 conversation 并发互踩）。
+#   此为社区版（非 plus）ingress-nginx 能力；若换 Traefik/其他网关需另行等价实现。
+#
+# 运维要求（详见 docs/CLI执行体Runner-运维要求.md）：
+#   1. 无状态可水平扩缩（run 状态在进程内，扩副本即扩吞吐）
+#   2. 亲和键 = X-DLC-Conversation-Id（upstream-hash-by 一致哈希）
+#   3. 缩容优雅排空（等 in-flight run 完成，见 terminationGracePeriodSeconds）
+#   4. 不能无脑扩 runner 打爆 LLM 上游（封顶 + 配额）
+#
+# 用法：kubectl apply -f runner-example.yaml（按环境改 namespace / image / host / PVC）
+# 前置：命名空间 dlc；PVC dlc-workspace（NFS/EFS，多副本读写共享，等价 compose 宿主共享卷）
+# ============================================================================
+
+# ----------------------------------------------------------------------------
+# claude-code-runner
+# ----------------------------------------------------------------------------
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: claude-code-runner
+  namespace: dlc
+spec:
+  replicas: 2                     # 无状态可水平扩；封顶由配额/HPA 约束（运维要求 §4）
+  selector:
+    matchLabels:
+      app: claude-code-runner
+  template:
+    metadata:
+      labels:
+        app: claude-code-runner
+    spec:
+      # 缩容优雅排空：grace 时长 >= 最长 run 超时（600s），等 in-flight run 完成再退（运维要求 §3）。
+      # 前置：runner 需实现 SIGTERM 优雅关停（停止接新请求 + 等在跑 run 收尾）——见运维要求文档。
+      terminationGracePeriodSeconds: 600
+      containers:
+        - name: runner
+          image: dlc-cli-runner:local
+          env:
+            - name: DLC_CLI
+              value: claude
+            - name: DLC_RUNNER_MAX_RUNS
+              value: "8"                 # 单副本并发上限；超了排队，压爆炸半径
+            - name: DLC_RUNNER_API_KEY
+              value: dlc-dev-key         # 🔒 生产改为 valueFrom.secretKeyRef
+          resources:
+            requests:
+              cpu: "1"
+              memory: 2Gi
+            limits:
+              cpu: "4"                   # claude-code / codex CLI 子进程较吃 CPU
+              memory: 8Gi
+          readinessProbe:                # 排空期间 Readiness 摘除，不再进新请求
+            httpGet:
+              path: /v1/health
+              port: 8000
+            initialDelaySeconds: 5
+            periodSeconds: 10
+          livenessProbe:
+            httpGet:
+              path: /v1/health
+              port: 8000
+            initialDelaySeconds: 30
+            periodSeconds: 30
+          volumeMounts:
+            - name: workspace
+              mountPath: /workspace      # 与 sidecar 共享同一卷；产物落这里
+      volumes:
+        - name: workspace
+          persistentVolumeClaim:
+            claimName: dlc-workspace
+---
+apiVersion: v1
+kind: Service
+metadata:
+  name: claude-code-runner
+  namespace: dlc
+spec:
+  selector:
+    app: claude-code-runner
+  ports:
+    - port: 8000
+      targetPort: 8000
+---
+apiVersion: networking.k8s.io/v1
+kind: Ingress
+metadata:
+  name: claude-code-runner-affinity
+  namespace: dlc
+  annotations:
+    # 一致哈希：同一 X-DLC-Conversation-Id 固定到同一副本（幂等/续跑/防并发互踩）
+    nginx.ingress.kubernetes.io/upstream-hash-by: "$http_x_dlc_conversation_id"
+spec:
+  ingressClassName: nginx
+  rules:
+    - host: claude-code-runner.internal
+      http:
+        paths:
+          - path: /
+            pathType: Prefix
+            backend:
+              service:
+                name: claude-code-runner
+                port:
+                  number: 8000
+---
+# ----------------------------------------------------------------------------
+# codex-runner（同 claude-code-runner，仅 DLC_CLI / 服务名 / host 不同）
+# ----------------------------------------------------------------------------
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: codex-runner
+  namespace: dlc
+spec:
+  replicas: 2
+  selector:
+    matchLabels:
+      app: codex-runner
+  template:
+    metadata:
+      labels:
+        app: codex-runner
+    spec:
+      terminationGracePeriodSeconds: 600
+      containers:
+        - name: runner
+          image: dlc-cli-runner:local
+          env:
+            - name: DLC_CLI
+              value: codex
+            - name: DLC_RUNNER_MAX_RUNS
+              value: "8"
+            - name: DLC_RUNNER_API_KEY
+              value: dlc-dev-key         # 🔒 生产改为 valueFrom.secretKeyRef
+          resources:
+            requests:
+              cpu: "1"
+              memory: 2Gi
+            limits:
+              cpu: "4"
+              memory: 8Gi
+          readinessProbe:
+            httpGet:
+              path: /v1/health
+              port: 8000
+            initialDelaySeconds: 5
+            periodSeconds: 10
+          livenessProbe:
+            httpGet:
+              path: /v1/health
+              port: 8000
+            initialDelaySeconds: 30
+            periodSeconds: 30
+          volumeMounts:
+            - name: workspace
+              mountPath: /workspace
+      volumes:
+        - name: workspace
+          persistentVolumeClaim:
+            claimName: dlc-workspace
+---
+apiVersion: v1
+kind: Service
+metadata:
+  name: codex-runner
+  namespace: dlc
+spec:
+  selector:
+    app: codex-runner
+  ports:
+    - port: 8000
+      targetPort: 8000
+---
+apiVersion: networking.k8s.io/v1
+kind: Ingress
+metadata:
+  name: codex-runner-affinity
+  namespace: dlc
+  annotations:
+    nginx.ingress.kubernetes.io/upstream-hash-by: "$http_x_dlc_conversation_id"
+spec:
+  ingressClassName: nginx
+  rules:
+    - host: codex-runner.internal
+      http:
+        paths:
+          - path: /
+            pathType: Prefix
+            backend:
+              service:
+                name: codex-runner
+                port:
+                  number: 8000
