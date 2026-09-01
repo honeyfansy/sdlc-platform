@@ -32,9 +32,15 @@ def _preexec(limits: ProcessLimits) -> None:
     import resource
     if limits.memory_mb:
         mb = limits.memory_mb * 1024 * 1024
-        resource.setrlimit(resource.RLIMIT_AS, (mb, mb))
+        try:
+            resource.setrlimit(resource.RLIMIT_AS, (mb, mb))
+        except (ValueError, OSError):
+            pass
     if limits.cpu_s:
-        resource.setrlimit(resource.RLIMIT_CPU, (limits.cpu_s, limits.cpu_s))
+        try:
+            resource.setrlimit(resource.RLIMIT_CPU, (limits.cpu_s, limits.cpu_s))
+        except (ValueError, OSError):
+            pass
 
 
 def run_command(
