@@ -29,7 +29,7 @@ import {
 import type { EngineRuntime } from './compose.js';
 import { hashPassword, verifyPassword } from './password.js';
 import { signSessionToken } from './session.js';
-import { assertCanReassign } from './permissions.js';
+import { assertCanDelegateSubAdmin, assertCanReassign } from './permissions.js';
 
 /** 组织域资源不存在（应用层 404，经 app.ts 统一错误映射）。 */
 class OrgNotFoundError extends Error {
@@ -329,15 +329,34 @@ export function registerOrgRoutes(app: FastifyInstance, deps: OrgRoutesDeps): vo
   app.put<{ Params: { id: string } }>('/api/v1/teams/:id/members', { preHandler: app.requireAuth }, async (request) => {
     const team = await org.teams.get(request.params.id);
     if (team === undefined) throw new OrgNotFoundError(`团队不存在: ${request.params.id}`);
-    const body = (request.body ?? {}) as { userId?: string; role?: 'lead' | 'member' };
+    const ctx = { org, currentUser: request.currentUser! };
+    const body = (request.body ?? {}) as {
+      userId?: string;
+      role?: 'lead' | 'member';
+      subAdmin?: boolean;
+      functionalRole?: string;
+    };
     const userId = requireString(body.userId, 'userId');
     const role = body.role === 'lead' ? 'lead' : 'member';
+    // 委派/回收子管理员（body 显式带 subAdmin）需先过 assertCanDelegateSubAdmin；
+    // 加成员 / 改 role 保持 requireAuth 即可 —— 新团队无 lead 时须能加第一个成员（鸡生蛋规避）。
+    if (typeof body.subAdmin === 'boolean') {
+      await assertCanDelegateSubAdmin(ctx, team.id);
+    }
     // 借调/调整角色：同 (teamId,userId) 幂等覆盖 role
     let member = (await org.members.listByTeam(team.id)).find((m) => m.userId === userId);
     if (member === undefined) {
       member = { id: uuid(), teamId: team.id, userId, role, createdAt: now() };
     } else {
       member = { ...member, role };
+    }
+    if (typeof body.subAdmin === 'boolean') {
+      member = { ...member, subAdmin: body.subAdmin };
+    }
+    if (typeof body.functionalRole === 'string') {
+      const functionalRole = body.functionalRole.trim();
+      // 空串表示清空：不写 functionalRole 字段（undefined 语义）
+      member = { ...member, ...(functionalRole === '' ? { functionalRole: undefined } : { functionalRole }) };
     }
     await org.members.save(member);
     return member;
@@ -364,6 +383,25 @@ export function registerOrgRoutes(app: FastifyInstance, deps: OrgRoutesDeps): vo
     const ids = new Set(members.map((m) => m.userId));
     return all.filter((u) => ids.has(u.id));
   });
+
+  // 用户状态变更（Task 7a）：MVP 仅全局管理员可禁用/恢复用户（preHandler requireGlobalAdmin）。
+  app.patch<{ Params: { id: string } }>(
+    '/api/v1/users/:id',
+    { preHandler: app.requireGlobalAdmin },
+    async (request) => {
+      const user = await org.users.get(request.params.id);
+      if (user === undefined) throw new OrgNotFoundError(`用户不存在: ${request.params.id}`);
+      const body = (request.body ?? {}) as { status?: string };
+      const status = body.status;
+      if (status !== 'active' && status !== 'disabled') {
+        throw Object.assign(new Error('status 仅支持 active / disabled'), { statusCode: 400 });
+      }
+      const updated: User = { ...user, status, updatedAt: now() };
+      await org.users.save(updated);
+      const { passwordHash: _ph, ...safe } = updated;
+      return safe;
+    },
+  );
 
   // =========================================================================
   // 流程模板（可定制：阶段 + 审批开关，不含人）

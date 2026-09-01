@@ -1,10 +1,14 @@
 /**
- * @dlc/api — 换人权限 guard（api 层权限底座，Task 4）。
+ * @dlc/api — 换人 + 团队维护权限 guard（api 层权限底座，Task 4 / Task 7a）。
  *
  * 换人（POST /requirements/:id/stage-assignments/reassign）的准入判定：
  *   - 终态（done/cancelled/archived）先锁死（409），先于权限判定 —— 终态不可换人；
  *   - 通过者：全局管理员兜底 或 需求负责人 或（需求有团队时）团队负责人（lead）。
- * 只读判定，不写库；403 = 无权换人。
+ * 团队维护（成员名单 / 子管理员委派）的准入判定：
+ *   - isTeamLead / isTeamSubAdmin 判定当前用户在该团队的角色；
+ *   - assertCanMaintainTeam 断言成员名单维护权（全局管理员 或 子管理员）；
+ *   - assertCanDelegateSubAdmin 断言委派子管理员权（全局管理员 或 lead）。
+ * 只读判定，不写库；403 = 无权。
  */
 import type { OrgRepository, TeamMember, User } from '@dlc/org';
 import { isGlobalAdmin } from '@dlc/org';
@@ -40,4 +44,42 @@ export async function assertCanReassign(
     if (member?.role === 'lead') return;
   }
   throw Object.assign(new Error('无权换人：仅需求负责人 / 团队负责人 / 全局管理员可操作'), { statusCode: 403 });
+}
+
+/** 当前用户是否该团队负责人（role==='lead'）。 */
+export async function isTeamLead(ctx: PermissionContext, teamId: string): Promise<boolean> {
+  const member = await currentTeamMember(ctx, teamId);
+  return member?.role === 'lead';
+}
+
+/** 当前用户是否该团队子管理员：全局管理员兜底 或（lead 隐式 / subAdmin 显式）。 */
+export async function isTeamSubAdmin(ctx: PermissionContext, teamId: string): Promise<boolean> {
+  if (isGlobalAdmin(ctx.currentUser)) return true;
+  const member = await currentTeamMember(ctx, teamId);
+  return member !== undefined && (member.role === 'lead' || member.subAdmin === true);
+}
+
+/**
+ * 断言成员名单维护权：全局管理员兜底 或 子管理员；无权 → 403。
+ * 返回当前用户的成员记录（可能 undefined —— 全局管理员不在该团队时无成员记录，仅用于判定）。
+ */
+export async function assertCanMaintainTeam(
+  ctx: PermissionContext,
+  teamId: string,
+): Promise<TeamMember | undefined> {
+  const member = await currentTeamMember(ctx, teamId);
+  const can =
+    isGlobalAdmin(ctx.currentUser) ||
+    (member !== undefined && (member.role === 'lead' || member.subAdmin === true));
+  if (!can) {
+    throw Object.assign(new Error('无权维护该团队成员名单'), { statusCode: 403 });
+  }
+  return member;
+}
+
+/** 断言委派子管理员权：全局管理员兜底 或 团队负责人（lead）；无权 → 403。 */
+export async function assertCanDelegateSubAdmin(ctx: PermissionContext, teamId: string): Promise<void> {
+  if (!isGlobalAdmin(ctx.currentUser) && !(await isTeamLead(ctx, teamId))) {
+    throw Object.assign(new Error('无权委派子管理员：仅团队负责人 / 全局管理员可操作'), { statusCode: 403 });
+  }
 }
