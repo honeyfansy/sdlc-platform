@@ -193,6 +193,41 @@ export function updateStageAssignments(
   );
 }
 
+/** POST .../stage-assignments/reassign 请求体：单点换人（一次只换一个人）。 */
+export interface ReassignStageAssignmentInput {
+  stageId: string;
+  target: 'owner' | 'approver';
+  /** 当前名单里要被换掉的单个人 */
+  fromUserId: string;
+  /** 单个接替者 */
+  toUserId: string;
+  reason: string;
+}
+
+/** 换人审计记录（对齐 @dlc/org ReassignmentAudit；append-only）。 */
+export interface ReassignmentAudit {
+  id: string;
+  requirementId: string;
+  stageId: string;
+  target: 'owner' | 'approver';
+  operatorId: string;
+  fromUserId: string;
+  toUserId: string;
+  reason: string;
+  createdAt: string;
+}
+
+/** 单点换人（需求启动后换负责人/审批人；403 无权 / 409 终态或旧人不在名单 / 422 接替者非团队成员）。 */
+export function reassignRequirement(
+  id: string,
+  input: ReassignStageAssignmentInput,
+): Promise<{ assignment: StageAssignment; reassignment: ReassignmentAudit }> {
+  return dlcRequest<{ assignment: StageAssignment; reassignment: ReassignmentAudit }>(
+    `/api/v1/requirements/${encodeURIComponent(id)}/stage-assignments/reassign`,
+    { method: 'POST', data: input },
+  );
+}
+
 export function startRequirement(id: string): Promise<{ workflowId: string; alreadyRunning: boolean }> {
   return dlcRequest<{ workflowId: string; alreadyRunning: boolean }>(
     `/api/v1/requirements/${encodeURIComponent(id)}/start`,

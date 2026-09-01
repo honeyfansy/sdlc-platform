@@ -20,6 +20,7 @@ import {
   createRequirement,
   getApprovals,
   getRequirements,
+  getTeamMembers,
   getTemplates,
   getUsers,
   startRequirement,
@@ -28,6 +29,7 @@ import {
   type RequirementTemplate,
   type StageApprovalStatus,
   type StageAssignmentInput,
+  type TeamMember,
   type User,
 } from '@/services/org';
 import { loadCurrentUser } from '@/utils/auth';
@@ -38,6 +40,7 @@ import RequirementArtifacts from '@/pages/RequirementArtifacts';
 import ApprovalTickets from '@/pages/ApprovalTickets';
 import Approvals from '@/pages/Approvals';
 import Dashboard from '@/pages/Dashboard';
+import ReassignTab from './ReassignTab';
 
 const LIFECYCLE_META: Record<string, { label: string; color: string }> = {
   draft: { label: '新建', color: 'default' },
@@ -76,6 +79,8 @@ export default function Requirements() {
   const [approvalComment, setApprovalComment] = useState('');
   /** 需求详情抽屉：当前打开详情的需求（undefined = 关闭）。 */
   const [detailReq, setDetailReq] = useState<Requirement>();
+  /** 当前打开详情需求的团队成员（换人权限判定用；无团队 = 空数组）。 */
+  const [teamMembers, setTeamMembers] = useState<TeamMember[]>([]);
 
   useEffect(() => {
     getTemplates()
@@ -106,6 +111,27 @@ export default function Requirements() {
     void loadRequirements();
     void loadUsers();
   }, [loadRequirements, loadUsers]);
+
+  // 打开详情抽屉后，按需求团队拉团队成员（无团队则空数组）
+  useEffect(() => {
+    if (detailReq?.teamId) {
+      getTeamMembers(detailReq.teamId)
+        .then(setTeamMembers)
+        .catch(() => setTeamMembers([]));
+    } else {
+      setTeamMembers([]);
+    }
+  }, [detailReq?.teamId]);
+
+  /** 换人成功后：刷新需求列表 +（若评审抽屉已打开）刷新审批 pending。 */
+  const handleReassigned = useCallback(() => {
+    void loadRequirements();
+    if (approvalReq) {
+      getApprovals(approvalReq.id)
+        .then(setApprovals)
+        .catch(() => setApprovals([]));
+    }
+  }, [loadRequirements, approvalReq]);
 
   const memberOptions = useMemo(
     () => users.map((u) => ({ label: u.name, value: u.id })),
@@ -459,6 +485,19 @@ export default function Requirements() {
                 key: 'dashboard',
                 label: '看板',
                 children: <Dashboard projectId={detailReq.projectId} />,
+              },
+              {
+                key: 'assignment',
+                label: '人员分工',
+                children: (
+                  <ReassignTab
+                    requirementId={detailReq.id}
+                    currentUser={currentUser}
+                    teamMembers={teamMembers}
+                    users={users}
+                    onReassigned={handleReassigned}
+                  />
+                ),
               },
               {
                 key: 'stage-docs',
