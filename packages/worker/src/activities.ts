@@ -60,7 +60,7 @@ export function getActivityDeps(): ActivityDeps {
 /**
  * 阶段执行单元：边车执行 → 门禁 → 人工把关登记 → 返回 StageResult（含 gateReport）。
  *
- * workflow 侧经 `proxyActivities` 调用（startToCloseTimeout 10m，不自动重试）。
+ * workflow 侧经 `proxyActivities` 调用（startToCloseTimeout 30m，不自动重试）。
  */
 export async function executeStageActivity(
   ctx: StageContext,

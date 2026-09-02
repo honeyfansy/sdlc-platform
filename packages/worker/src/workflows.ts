@@ -174,7 +174,7 @@ export interface PauseStageSignalInput {
 
 /** 活动代理配置：阶段执行一次到关（不自动重试 —— 业务失败走显式 retry-stage 信号，QC-05）。 */
 const { executeStageActivity } = proxyActivities<typeof activities>({
-  startToCloseTimeout: '10 minutes',
+  startToCloseTimeout: '30 minutes',
   retry: { maximumAttempts: 1, initialInterval: '1 second', backoffCoefficient: 1 },
 });
 

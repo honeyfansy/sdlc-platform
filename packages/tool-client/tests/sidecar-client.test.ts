@@ -74,7 +74,7 @@ function lastCall(fetchImpl: ReturnType<typeof vi.fn<MockFetch>>) {
 }
 
 describe('SidecarHttpClient.executeStage', () => {
-  it('POST {baseUrl}/v1/stages/run，body = {context, config}，Content-Type application/json', async () => {
+  it('POST {baseUrl}/v1/stages/run，body = {context, config}，headers 含 content-type + X-DLC-Conversation-Id', async () => {
     const fetchImpl = vi.fn<MockFetch>(async () => jsonResponse(OK_RESULT));
     const client = new SidecarHttpClient('http://localhost:8000', { fetchImpl });
 
