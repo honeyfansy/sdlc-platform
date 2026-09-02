@@ -1,4 +1,3 @@
-import subprocess
 from app.process import ProcessLimits, ProcessTimeout, run_command
 
 def test_normal_exit_code():
@@ -24,3 +23,11 @@ def test_output_truncation():
         ["python3", "-c", "print('x' * (2 * 1024 * 1024))"], cwd="/tmp", env=None, limits=limits
     )
     assert len(r.stdout) <= 1024
+
+def test_stderr_truncation():
+    limits = ProcessLimits(max_output_bytes=1024)
+    r = run_command(
+        ["python3", "-c", "import sys; print('x' * (2 * 1024 * 1024), file=sys.stderr)"],
+        cwd="/tmp", env=None, limits=limits,
+    )
+    assert len(r.stderr) <= 1024

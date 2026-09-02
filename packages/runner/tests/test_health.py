@@ -3,7 +3,8 @@ from app.main import app
 
 client = TestClient(app)
 
-def test_health_ok():
+def test_health_ok(monkeypatch):
+    monkeypatch.delenv("DLC_CLI", raising=False)
     resp = client.get("/v1/health")
     assert resp.status_code == 200
     body = resp.json()

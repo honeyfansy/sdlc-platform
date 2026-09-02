@@ -11,7 +11,7 @@ from . import __version__
 from .run_manager import _manager
 
 _DEFAULT_API_KEY = "dlc-dev-key"
-_DRAIN_TIMEOUT_S = float(os.environ.get("DLC_RUNNER_DRAIN_TIMEOUT_S", "30"))
+_DRAIN_TIMEOUT_S = float(os.environ.get("DLC_RUNNER_DRAIN_TIMEOUT_S", os.environ.get("DLC_RUN_TIMEOUT_S", "1800")))
 
 
 @asynccontextmanager
