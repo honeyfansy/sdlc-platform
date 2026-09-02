@@ -24,6 +24,10 @@
 | D1 | 运行模型 | **容器化**（复用 OpenHands Agent Server 模式：sidecar 只发 HTTP，隔离交给容器） |
 | D2 | 容器拓扑 | **长驻 runner 服务**（每个执行体类型一个容器，HTTP API；非每 run 一个临时容器） |
 | D3 | 首批范围 | **Claude Code + Codex 同时做**（一个通用 runner 镜像，`DLC_CLI` 选驱动） |
+
+> **实现后记（2026-09-02）**：
+> - **Claude Code 全链路已验证可用**（真实 CLI + 网关 + 真实工具调用 + 产物）；`--output-format` 已按 CLI v2.1.252 pin 为 `json`；base_url 经 `_anthropic_base_url()` 去 `/v1` 接线；超时默认调至 1800s。
+> - **Codex 已搁置**：npm `@openai/codex` 最新稳定 0.152.1 的工具 schema 与 DeepSeek 不兼容（抓包证实 codex 发送 `namespace`(multi_agent_v1) / `custom`(apply_patch) / `tool_search` / `web_search` 等非 function 工具，DeepSeek 逐一拒绝 tools[N].type 400002）。cc-switch 的 model catalog 可去掉 multi_agent，但 apply_patch(custom) 是 codex 核心工具、禁用即挂。用户侧可工作的 codex 是 Codex.app v26.616 引擎（非 npm CLI、Linux 容器不可用）。出路：网关侧工具过滤 / 换支持 codex 工具 schema 的上游 / 等 codex-cli 兼容版本。
 | D4 | 验证方式 | **真实 CLI**（不用 mock-cli）；单测资源路径用 shell 替身（`sleep`/`exit`/写文件） |
 | D5 | 扩缩容 | **交运维既有规范**（本 spec 只保留"代码侧必须守住的单实例资源管理"，不重复造 HPA） |
 | D6 | 会话亲和 LB | **K8s nginx-ingress + `upstream-hash-by: $http_x_dlc_conversation_id`**（社区版 ingress-nginx；本地联调单副本直连，不强制本地 LB） |
