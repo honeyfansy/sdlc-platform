@@ -16,6 +16,7 @@ import type { FlowTemplate, StageNode } from '@dlc/contracts';
 import { ConfigError, type TemplateRepository } from '@dlc/orc-config';
 import {
   DEFAULT_TEMPLATE_REF,
+  isGlobalAdmin,
   resolveTeamTemplate,
   type ApprovalLog,
   type OrgRepository,
@@ -29,7 +30,12 @@ import {
 import type { EngineRuntime } from './compose.js';
 import { hashPassword, verifyPassword } from './password.js';
 import { signSessionToken } from './session.js';
-import { assertCanDelegateSubAdmin, assertCanMaintainTeam, assertCanReassign } from './permissions.js';
+import {
+  assertCanDelegateSubAdmin,
+  assertCanMaintainTeam,
+  assertCanReassign,
+  isTeamLead,
+} from './permissions.js';
 
 /** 组织域资源不存在（应用层 404，经 app.ts 统一错误映射）。 */
 class OrgNotFoundError extends Error {
@@ -253,7 +259,7 @@ export function registerOrgRoutes(app: FastifyInstance, deps: OrgRoutesDeps): vo
     return roots.map(withChildren);
   });
 
-  app.post('/api/v1/teams', { preHandler: app.requireGlobalAdmin }, async (request) => {
+  app.post('/api/v1/teams', { preHandler: app.requireAuth }, async (request) => {
     const body = (request.body ?? {}) as {
       code?: string;
       name?: string;
@@ -272,16 +278,29 @@ export function registerOrgRoutes(app: FastifyInstance, deps: OrgRoutesDeps): vo
       throw new OrgConflictError(`团队 code 已存在: ${code}`);
     }
 
-    // 多层级（最多两级）：parentId 非空 → 校验父团队存在且为一级团队（无 parentId）
-    let parentId: string | undefined;
+    // 分层权限：一级团队仅全局管理员；二级团队全局管理员或父团队 lead。
+    const ctx = { org, currentUser: request.currentUser! };
     const rawParentId = body.parentId?.trim();
-    if (rawParentId !== undefined && rawParentId !== '') {
+    const hasParent = rawParentId !== undefined && rawParentId !== '';
+    if (!hasParent) {
+      if (!isGlobalAdmin(request.currentUser)) {
+        throw Object.assign(new Error('仅全局管理员可创建一级团队'), { statusCode: 403 });
+      }
+    } else {
+      // 多层级（最多两级）：parentId 非空 → 校验父团队存在且为一级团队（无 parentId）
       const parent = await org.teams.get(rawParentId);
       if (parent === undefined) throw new OrgNotFoundError(`上级团队不存在: ${rawParentId}`);
       if (parent.parentId !== undefined && parent.parentId !== '') {
         throw Object.assign(new Error('最多两级：二级团队不能再建子团队'), { statusCode: 400 });
       }
-      parentId = parent.id;
+      if (!isGlobalAdmin(request.currentUser) && !(await isTeamLead(ctx, parent.id))) {
+        throw Object.assign(new Error('仅父团队负责人 / 全局管理员可创建子团队'), { statusCode: 403 });
+      }
+    }
+
+    let parentId: string | undefined;
+    if (hasParent) {
+      parentId = rawParentId;
     }
 
     // 模板挂载：显式 templateRefId（flow id）优先，其次 templateCode（org 模板 code → dlc/{code}）

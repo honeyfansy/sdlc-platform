@@ -226,3 +226,129 @@ describe('团队多层级 + 模板继承', () => {
     expect(r.statusCode).toBe(404);
   });
 });
+
+describe('父团队 lead 分层权限（二级团队）', () => {
+  let app: FastifyInstance;
+  let runtime: ComposedRuntime;
+  let adminToken = '';
+  let parentId = '';
+  let childId = '';
+  let plead: { id: string; token: string };
+  let parentMember: { id: string; token: string };
+  let childLead: { id: string; token: string };
+  let childMember: { id: string; token: string };
+
+  beforeAll(async () => {
+    runtime = await assemble({ toolExecutor: new MockToolExecutor() });
+    app = await buildApp(runtime);
+
+    adminToken = (await loginGlobalAdmin(app)).token;
+    plead = await registerUser(app, 'plead-user');
+    parentMember = await registerUser(app, 'parent-member-user');
+    childLead = await registerUser(app, 'child-lead-user');
+    childMember = await registerUser(app, 'child-member-user');
+
+    // 一级团队（仅全局管理员可建）
+    const p = await app.inject({
+      method: 'POST',
+      url: '/api/v1/teams',
+      headers: authHeader(adminToken),
+      payload: { code: 'pgroup', name: '父团队' },
+    });
+    expect(p.statusCode).toBe(200);
+    parentId = (p.json() as { id: string }).id;
+
+    // 管理员立父团队首个 lead（plead）
+    const setLead = await app.inject({
+      method: 'PUT',
+      url: `/api/v1/teams/${parentId}/members`,
+      headers: authHeader(adminToken),
+      payload: { userId: plead.id, role: 'lead' },
+    });
+    expect(setLead.statusCode).toBe(200);
+
+    // 父团队普通成员（非 lead）：用于验证「非父 lead 建子团队 → 403」
+    const addMember = await app.inject({
+      method: 'PUT',
+      url: `/api/v1/teams/${parentId}/members`,
+      headers: authHeader(adminToken),
+      payload: { userId: parentMember.id, role: 'member' },
+    });
+    expect(addMember.statusCode).toBe(200);
+  });
+
+  afterAll(async () => {
+    await app.close();
+  });
+
+  it('父团队 lead 建子团队 → 200', async () => {
+    const r = await app.inject({
+      method: 'POST',
+      url: '/api/v1/teams',
+      headers: authHeader(plead.token),
+      payload: { code: 'pgroup-child', name: '子团队', parentId },
+    });
+    expect(r.statusCode).toBe(200);
+    const body = r.json() as { id: string; parentId: string };
+    expect(body.parentId).toBe(parentId);
+    childId = body.id;
+  });
+
+  it('非父 lead（父团队普通成员）建子团队 → 403', async () => {
+    const r = await app.inject({
+      method: 'POST',
+      url: '/api/v1/teams',
+      headers: authHeader(parentMember.token),
+      payload: { code: 'pgroup-ghost', name: '幽灵子团队', parentId },
+    });
+    expect(r.statusCode).toBe(403);
+  });
+
+  it('父 lead 给子团队设 lead → 200', async () => {
+    const r = await app.inject({
+      method: 'PUT',
+      url: `/api/v1/teams/${childId}/members`,
+      headers: authHeader(plead.token),
+      payload: { userId: childLead.id, role: 'lead' },
+    });
+    expect(r.statusCode).toBe(200);
+    const members = await runtime.org.members.listByTeam(childId);
+    expect(members.find((m) => m.userId === childLead.id)?.role).toBe('lead');
+  });
+
+  it('父 lead 给子团队加成员 → 200', async () => {
+    const r = await app.inject({
+      method: 'PUT',
+      url: `/api/v1/teams/${childId}/members`,
+      headers: authHeader(plead.token),
+      payload: { userId: childMember.id, role: 'member' },
+    });
+    expect(r.statusCode).toBe(200);
+    const members = await runtime.org.members.listByTeam(childId);
+    expect(members.find((m) => m.userId === childMember.id)?.role).toBe('member');
+  });
+
+  it('子团队普通成员自升 lead → 403', async () => {
+    const r = await app.inject({
+      method: 'PUT',
+      url: `/api/v1/teams/${childId}/members`,
+      headers: authHeader(childMember.token),
+      payload: { userId: childMember.id, role: 'lead' },
+    });
+    expect(r.statusCode).toBe(403);
+    const members = await runtime.org.members.listByTeam(childId);
+    expect(members.find((m) => m.userId === childMember.id)?.role).toBe('member');
+  });
+
+  it('父 lead 给子团队委派 subAdmin → 200', async () => {
+    const r = await app.inject({
+      method: 'PUT',
+      url: `/api/v1/teams/${childId}/members`,
+      headers: authHeader(plead.token),
+      payload: { userId: childMember.id, subAdmin: true },
+    });
+    expect(r.statusCode).toBe(200);
+    const members = await runtime.org.members.listByTeam(childId);
+    expect(members.find((m) => m.userId === childMember.id)?.subAdmin).toBe(true);
+  });
+});

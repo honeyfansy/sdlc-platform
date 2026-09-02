@@ -179,6 +179,13 @@ export default function Teams() {
     }
   };
 
+  /** 当前用户是否该团队 lead（父 lead 可对其一级团队新建子团队）。 */
+  const isLeadOf = (teamId: string): boolean => {
+    if (!currentUser) return false;
+    const ms = membersByTeam.get(teamId) ?? [];
+    return ms.some((m) => m.userId === currentUser.id && m.role === 'lead');
+  };
+
   const columns: ColumnsType<TeamNode> = [
     { title: '编码', dataIndex: 'code', width: 140 },
     { title: '名称', dataIndex: 'name' },
@@ -209,7 +216,7 @@ export default function Teams() {
           <Button size="small" onClick={() => void openMembers(team)}>
             成员
           </Button>
-          {!team.parentId && isAdmin && (
+          {!team.parentId && (isAdmin || isLeadOf(team.id)) && (
             <Button size="small" type="dashed" onClick={() => openCreate(team.id)}>
               新建子团队
             </Button>
