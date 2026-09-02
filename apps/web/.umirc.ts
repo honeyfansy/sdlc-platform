@@ -15,10 +15,11 @@ export default defineConfig({
   },
   // 前端同源相对路径 /api/... → 转发到 @dlc/api（生产由 nginx 承担同一职责）。
   // 前端代码不再烘焙主机 IP/域名，部署地址变化无需重建前端。
+  // changeOrigin: false —— 保留原始 Host，api 据此动态推导钉钉回调地址（多主机适配）。
   proxy: {
     '/api': {
       target: apiTarget,
-      changeOrigin: true,
+      changeOrigin: false,
     },
   },
   routes: [

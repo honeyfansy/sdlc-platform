@@ -107,11 +107,29 @@ export interface DingtalkRoutesDeps {
   org: OrgRepository;
 }
 
+/**
+ * 按请求动态推导回调地址（多主机：localhost / 127.0.0.1 / 局域网 IP / 生产域名）。
+ * 优先 x-forwarded-host/proto（生产 nginx 会设置），否则回退 Host header；
+ * 都取不到才用 DLC_CALLBACK_URL（显式兜底）。
+ */
+function resolveCallbackUrl(
+  request: { headers: Record<string, unknown> },
+  fallback: string,
+): string {
+  const h = request.headers;
+  const fwdHost = typeof h['x-forwarded-host'] === 'string' ? h['x-forwarded-host'] : '';
+  const host = (fwdHost !== '' ? fwdHost : (typeof h.host === 'string' ? h.host : '')).trim();
+  const fwdProto = typeof h['x-forwarded-proto'] === 'string' ? h['x-forwarded-proto'] : '';
+  const proto = fwdProto !== '' ? fwdProto : 'http';
+  if (host === '') return fallback;
+  return `${proto}://${host}/api/v1/auth/dingtalk/callback`;
+}
+
 /** 注册钉钉登录路由（在 buildApp 内调用）。 */
 export function registerDingtalkRoutes(app: FastifyInstance, deps: DingtalkRoutesDeps): void {
   const { org } = deps;
 
-  app.get('/api/v1/auth/dingtalk/authorize', async (_request, reply) => {
+  app.get('/api/v1/auth/dingtalk/authorize', async (request, reply) => {
     const cfg = config();
     if (!cfg) {
       return reply
@@ -120,8 +138,9 @@ export function registerDingtalkRoutes(app: FastifyInstance, deps: DingtalkRoute
     }
     const state = uuid();
     states.set(state, { createdAt: Date.now() });
+    const callbackUrl = resolveCallbackUrl(request, cfg.callbackUrl);
     const url =
-      `https://login.dingtalk.com/oauth2/auth?redirect_uri=${encodeURIComponent(cfg.callbackUrl)}` +
+      `https://login.dingtalk.com/oauth2/auth?redirect_uri=${encodeURIComponent(callbackUrl)}` +
       `&response_type=code&client_id=${encodeURIComponent(cfg.appKey)}` +
       `&scope=openid&state=${state}&prompt=consent`;
     return reply.redirect(url);
