@@ -62,6 +62,38 @@ def test_run_agent_non_2xx_raises():
         ex._run_agent("rid", "prompt", Path("/tmp/rid"))
 
 
+def test_run_agent_sends_env_timeout_s(monkeypatch):
+    """DLC_RUN_TIMEOUT_S 应反映到 POST body 的 limits.timeout_s（缺省 1800）。"""
+    captured: dict = {}
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        if request.method == "POST" and request.url.path == "/v1/runs":
+            captured["body"] = json.loads(request.content)
+            run_id = captured["body"]["run_id"]
+            return httpx.Response(201, json={"run_id": run_id, "status": "queued"})
+        if request.method == "GET" and request.url.path.startswith("/v1/runs/"):
+            run_id = request.url.path.rsplit("/", 1)[-1]
+            return httpx.Response(200, json={"run_id": run_id, "status": "finished"})
+        return httpx.Response(404, json={"detail": "not found"})
+
+    client = httpx.Client(transport=httpx.MockTransport(handler))
+    ex = CliRunnerExecutor(
+        runner_base="http://runner",
+        runner_api_key="test-key",
+        llm_retries=0,
+        retry_base_delay_s=0.0,
+        client=client,
+    )
+    # 缺省：1800
+    monkeypatch.delenv("DLC_RUN_TIMEOUT_S", raising=False)
+    ex._run_agent("rid", "prompt", Path("/tmp/rid"))
+    assert captured["body"]["limits"]["timeout_s"] == 1800
+    # env 覆盖
+    monkeypatch.setenv("DLC_RUN_TIMEOUT_S", "3600")
+    ex._run_agent("rid2", "prompt", Path("/tmp/rid2"))
+    assert captured["body"]["limits"]["timeout_s"] == 3600
+
+
 def test_wait_non_json_raises_openhands_error():
     def handler(request: httpx.Request) -> httpx.Response:
         if request.method == "POST" and request.url.path == "/v1/runs":

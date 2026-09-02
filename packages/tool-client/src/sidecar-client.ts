@@ -69,8 +69,8 @@ export interface SidecarClientOptions {
 }
 
 const DEFAULT_BASE_URL = 'http://localhost:8000';
-/** 单次边车请求超时（10min）：OpenHands 完整阶段 run 远超 30s，短超时会误杀长任务。 */
-const DEFAULT_TIMEOUT_MS = 600_000;
+/** 单次边车请求超时（约 33min）：真实 agent run（含模型思考）可超 10min，600s 会误杀长任务。 */
+const DEFAULT_TIMEOUT_MS = 2_000_000;
 const TIMEOUT_ENV = 'DLC_SIDECAR_TIMEOUT_MS';
 const BODY_SUMMARY_MAX = 500;
 const STAGE_RESULT_STATUSES = ['SUCCESS', 'FAILED', 'GATE_BLOCKED', 'NEEDS_REVIEW'] as const;

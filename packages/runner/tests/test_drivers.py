@@ -1,8 +1,22 @@
 # packages/runner/tests/test_drivers.py
 import pytest
-from app.drivers import LLMConfig, get_driver
+from app.drivers import LLMConfig, _anthropic_base_url, get_driver
 
 LLM = LLMConfig(model="deepseek-v4-flash#claude", base_url="http://gw:8787", api_key="sk-test")
+
+
+def test_anthropic_base_url_strips_v1():
+    # OpenAI 风格 base（带 /v1）→ Anthropic 根（Claude Code 自行拼 /v1/messages）
+    assert _anthropic_base_url("http://gw:8787/v1") == "http://gw:8787"
+    assert _anthropic_base_url("http://gw:8787/v1/") == "http://gw:8787"
+    # 不带 /v1 → 幂等
+    assert _anthropic_base_url("http://gw:8787") == "http://gw:8787"
+
+
+def test_claude_env_base_url_stripped():
+    d = get_driver("claude")
+    env = d.build_env(LLMConfig(model="m", base_url="http://gw:8787/v1", api_key="k"))
+    assert env["ANTHROPIC_BASE_URL"] == "http://gw:8787"
 
 def test_claude_build_command():
     d = get_driver("claude")

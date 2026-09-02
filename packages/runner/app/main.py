@@ -48,9 +48,9 @@ class LLMBody(BaseModel):
 
 def _default_timeout_s() -> int:
     try:
-        return int(os.environ.get("DLC_RUN_TIMEOUT_S", "600"))
+        return int(os.environ.get("DLC_RUN_TIMEOUT_S", "1800"))
     except ValueError:
-        return 600
+        return 1800
 
 class LimitsBody(BaseModel):
     timeout_s: int = Field(default_factory=_default_timeout_s)

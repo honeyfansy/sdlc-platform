@@ -31,7 +31,18 @@ logger = logging.getLogger(__name__)
 _DEFAULT_RUNNER_BASE = "http://localhost:8001"
 _DEFAULT_RUNNER_KEY = "dlc-dev-key"
 _POLL_INTERVAL_S = 3
-_MAX_WAIT_S = 600
+# 单 run 墙钟超时（与 runner 侧一致）：真实 agent run（模型思考 + 工具循环）常超 10min，
+# 600s 太短（smoke 实测 develop 阶段 claude 写了完整项目仍超时）。
+_TIMEOUT_ENV = "DLC_RUN_TIMEOUT_S"
+_DEFAULT_TIMEOUT_S = 1800
+
+
+def _read_run_timeout_s() -> int:
+    """读 ``DLC_RUN_TIMEOUT_S``（缺省 1800s）；非法值回退默认。"""
+    try:
+        return max(int(os.environ.get(_TIMEOUT_ENV, str(_DEFAULT_TIMEOUT_S))), 60)
+    except ValueError:
+        return _DEFAULT_TIMEOUT_S
 
 
 class CliRunnerExecutor(HttpAgentExecutor):
@@ -69,6 +80,7 @@ class CliRunnerExecutor(HttpAgentExecutor):
     def _run_agent(
         self, conversation_id: str, prompt: str, workspace_dir: Path
     ) -> str:
+        timeout_s = _read_run_timeout_s()
         body = {
             "run_id": conversation_id,
             # C1：runner 容器内工作路径 = /workspace/{conversation_id}
@@ -80,7 +92,7 @@ class CliRunnerExecutor(HttpAgentExecutor):
                 "api_key": self.llm_api_key,
             },
             "prompt": prompt,
-            "limits": {"timeout_s": 600, "memory_mb": 4096},
+            "limits": {"timeout_s": timeout_s, "memory_mb": 4096},
         }
         headers = self._headers(conversation_id)
         # Phase 4：429/5xx/连接错误经 _request 指数退避重试后再判定失败。
@@ -101,7 +113,9 @@ class CliRunnerExecutor(HttpAgentExecutor):
         }
 
     def _wait(self, run_id: str, headers: dict[str, str]) -> str:
-        deadline = time.monotonic() + _MAX_WAIT_S
+        # 轮询窗口 = runner 超时 + 60s 余量：让 runner 侧超时先触发（返回 timeout 终态），
+        # sidecar 能看到终态而非自己先放弃。
+        deadline = time.monotonic() + _read_run_timeout_s() + 60
         while time.monotonic() < deadline:
             resp = self._request(
                 "GET", f"{self.runner_base}/v1/runs/{run_id}", headers=headers
