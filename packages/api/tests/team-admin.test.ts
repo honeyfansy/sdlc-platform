@@ -51,7 +51,7 @@ describe('团队维护权限与用户状态（Task 7a）', () => {
     const t = await app.inject({
       method: 'POST',
       url: '/api/v1/teams',
-      headers: auth(lead),
+      headers: auth(admin),
       payload: { code: 'maint', name: '维护测试团队' },
     });
     teamId = (t.json() as { id: string }).id;
@@ -59,7 +59,7 @@ describe('团队维护权限与用户状态（Task 7a）', () => {
     await app.inject({
       method: 'PUT',
       url: `/api/v1/teams/${teamId}/members`,
-      headers: auth(lead),
+      headers: auth(admin),
       payload: { userId: lead.id, role: 'lead' },
     });
     await app.inject({

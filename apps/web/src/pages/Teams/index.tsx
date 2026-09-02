@@ -209,7 +209,7 @@ export default function Teams() {
           <Button size="small" onClick={() => void openMembers(team)}>
             成员
           </Button>
-          {!team.parentId && (
+          {!team.parentId && isAdmin && (
             <Button size="small" type="dashed" onClick={() => openCreate(team.id)}>
               新建子团队
             </Button>
@@ -227,9 +227,11 @@ export default function Teams() {
       }
     >
       <Space style={{ marginBottom: 16 }}>
-        <Button type="primary" onClick={() => openCreate()}>
-          创建团队
-        </Button>
+        {isAdmin && (
+          <Button type="primary" onClick={() => openCreate()}>
+            创建团队
+          </Button>
+        )}
         {tree.length > 0 && (
           <Typography.Text type="secondary">树形展开/收起：一级团队下可建二级小团队</Typography.Text>
         )}

@@ -103,3 +103,18 @@ export async function registerUser(
 export function authHeader(token: string): { authorization: string } {
   return { authorization: `Bearer ${token}` };
 }
+
+/**
+ * 登录 assemble 种子全局管理员（admin / admin123，isGlobalAdmin: true），
+ * 返回 { id, token }。建团队（requireGlobalAdmin）等管理员专属操作需用该 token。
+ */
+export async function loginGlobalAdmin(app: FastifyInstance): Promise<{ id: string; token: string }> {
+  const r = await app.inject({
+    method: 'POST',
+    url: '/api/v1/auth/login',
+    payload: { username: 'admin', password: 'admin123' },
+  });
+  expect(r.statusCode).toBe(200);
+  const body = r.json() as { user: { id: string }; token: string };
+  return { id: body.user.id, token: body.token };
+}

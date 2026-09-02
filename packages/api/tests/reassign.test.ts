@@ -14,6 +14,7 @@
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
 import type { FastifyInstance } from 'fastify';
 import { assemble, buildApp, MockToolExecutor, type ComposedRuntime } from '../src/index.js';
+import { loginGlobalAdmin } from './helpers.js';
 
 interface Actor {
   id: string;
@@ -35,6 +36,7 @@ describe('换人端点', () => {
   let memberB: Actor;
   let memberC: Actor;
   let outsider: Actor;
+  let admin: Actor;
 
   const auth = (a: Actor): { authorization: string } => ({ authorization: `Bearer ${a.token}` });
 
@@ -59,16 +61,17 @@ describe('换人端点', () => {
     memberB = await register('member-b');
     memberC = await register('member-c');
     outsider = await register('outsider');
+    admin = await loginGlobalAdmin(app);
 
     const t = await app.inject({
       method: 'POST',
       url: '/api/v1/teams',
-      headers: auth(lead),
+      headers: auth(admin),
       payload: { code: 't1', name: '换人测试团队' },
     });
     teamId = (t.json() as { id: string }).id;
 
-    await app.inject({ method: 'PUT', url: `/api/v1/teams/${teamId}/members`, headers: auth(lead), payload: { userId: lead.id, role: 'lead' } });
+    await app.inject({ method: 'PUT', url: `/api/v1/teams/${teamId}/members`, headers: auth(admin), payload: { userId: lead.id, role: 'lead' } });
     await app.inject({ method: 'PUT', url: `/api/v1/teams/${teamId}/members`, headers: auth(lead), payload: { userId: memberA.id, role: 'member' } });
     await app.inject({ method: 'PUT', url: `/api/v1/teams/${teamId}/members`, headers: auth(lead), payload: { userId: memberB.id, role: 'member' } });
     await app.inject({ method: 'PUT', url: `/api/v1/teams/${teamId}/members`, headers: auth(lead), payload: { userId: memberC.id, role: 'member' } });

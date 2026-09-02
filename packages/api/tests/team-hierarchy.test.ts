@@ -6,13 +6,14 @@
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
 import type { FastifyInstance } from 'fastify';
 import { assemble, buildApp, MockToolExecutor, type ComposedRuntime } from '../src/index.js';
-import { authHeader, registerUser } from './helpers.js';
+import { authHeader, loginGlobalAdmin, registerUser } from './helpers.js';
 
 describe('团队多层级 + 模板继承', () => {
   let app: FastifyInstance;
   let runtime: ComposedRuntime;
   let u1 = '';
   let token = '';
+  let adminToken = '';
   let rootA = ''; // 一级团队（挂模板）
   let rootB = ''; // 一级团队（不挂模板）
   let childA1 = ''; // 二级：继承一级模板
@@ -25,6 +26,9 @@ describe('团队多层级 + 模板继承', () => {
     const reg = await registerUser(app, 'wangwu');
     u1 = reg.id;
     token = reg.token;
+
+    // 建团队改走全局管理员（requireGlobalAdmin）：种子 admin 登录拿 token。
+    adminToken = (await loginGlobalAdmin(app)).token;
 
     // 自建 org 模板（code=lite），供团队挂载 / 建需求选择
     await app.inject({
@@ -43,7 +47,7 @@ describe('团队多层级 + 模板继承', () => {
     const a = await app.inject({
       method: 'POST',
       url: '/api/v1/teams',
-      headers: authHeader(token),
+      headers: authHeader(adminToken),
       payload: { code: 'flight', name: '机票团队', templateCode: 'lite' },
     });
     rootA = (a.json() as { id: string }).id;
@@ -52,7 +56,7 @@ describe('团队多层级 + 模板继承', () => {
     const b = await app.inject({
       method: 'POST',
       url: '/api/v1/teams',
-      headers: authHeader(token),
+      headers: authHeader(adminToken),
       payload: { code: 'hotel', name: '酒店团队' },
     });
     rootB = (b.json() as { id: string }).id;
@@ -61,7 +65,7 @@ describe('团队多层级 + 模板继承', () => {
     const c1 = await app.inject({
       method: 'POST',
       url: '/api/v1/teams',
-      headers: authHeader(token),
+      headers: authHeader(adminToken),
       payload: { code: 'flight-inner', name: '机票核心小组', parentId: rootA },
     });
     childA1 = (c1.json() as { id: string }).id;
@@ -70,7 +74,7 @@ describe('团队多层级 + 模板继承', () => {
     const c2 = await app.inject({
       method: 'POST',
       url: '/api/v1/teams',
-      headers: authHeader(token),
+      headers: authHeader(adminToken),
       payload: {
         code: 'hotel-booking',
         name: '酒店预订小组',
@@ -104,7 +108,7 @@ describe('团队多层级 + 模板继承', () => {
     const r = await app.inject({
       method: 'POST',
       url: '/api/v1/teams',
-      headers: authHeader(token),
+      headers: authHeader(adminToken),
       payload: { code: 'flight-inner-2', name: '再下一层', parentId: childA1 },
     });
     expect(r.statusCode).toBe(400);
@@ -216,7 +220,7 @@ describe('团队多层级 + 模板继承', () => {
     const r = await app.inject({
       method: 'POST',
       url: '/api/v1/teams',
-      headers: authHeader(token),
+      headers: authHeader(adminToken),
       payload: { code: 'ghost-child', name: '幽灵子团队', parentId: 'no-such-parent' },
     });
     expect(r.statusCode).toBe(404);

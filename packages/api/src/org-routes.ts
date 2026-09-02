@@ -253,7 +253,7 @@ export function registerOrgRoutes(app: FastifyInstance, deps: OrgRoutesDeps): vo
     return roots.map(withChildren);
   });
 
-  app.post('/api/v1/teams', { preHandler: app.requireAuth }, async (request) => {
+  app.post('/api/v1/teams', { preHandler: app.requireGlobalAdmin }, async (request) => {
     const body = (request.body ?? {}) as {
       code?: string;
       name?: string;
@@ -338,17 +338,15 @@ export function registerOrgRoutes(app: FastifyInstance, deps: OrgRoutesDeps): vo
     };
     const userId = requireString(body.userId, 'userId');
     const existingMembers = await org.members.listByTeam(team.id);
-    // 鸡生蛋例外：团队尚无任何成员时，允许建立首个成员（含首个 lead）——此时无 lead/subAdmin 可授权。
-    const isFirstMember = existingMembers.length === 0;
 
-    if (!isFirstMember) {
-      // C2：提升/移交 lead（body.role==='lead'）或委派/回收 subAdmin 均需 lead/全局管理员
-      // （assertCanDelegateSubAdmin），禁止 subAdmin 自升 lead。
-      if (typeof body.subAdmin === 'boolean' || body.role === 'lead') {
-        await assertCanDelegateSubAdmin(ctx, team.id);
-      }
-      // I1：加成员 / 改 role / 改 functionalRole / 移除 均需子管理员或全局管理员
-      // （assertCanMaintainTeam）；全局管理员兜底，lead/subAdmin 可维护名单。
+    // C2：提升/移交 lead（body.role==='lead'）或委派/回收 subAdmin 均需 lead/全局管理员
+    // （assertCanDelegateSubAdmin），禁止 subAdmin 自升 lead。
+    // I1：加成员 / 改 role 为 member / 改 functionalRole 均需子管理员或全局管理员
+    // （assertCanMaintainTeam）；全局管理员兜底，lead/subAdmin 可维护名单。
+    // 两条 guard 对全局管理员均短路放行，故管理员可为新团队立第一个 lead（无需 0 成员例外）。
+    if (typeof body.subAdmin === 'boolean' || body.role === 'lead') {
+      await assertCanDelegateSubAdmin(ctx, team.id);
+    } else {
       await assertCanMaintainTeam(ctx, team.id);
     }
 

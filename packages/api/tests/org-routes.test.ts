@@ -6,7 +6,7 @@ import { afterAll, beforeAll, describe, expect, it } from 'vitest';
 import type { FastifyInstance } from 'fastify';
 import type { FlowTemplate } from '@dlc/contracts';
 import { assemble, buildApp, MockToolExecutor, type ComposedRuntime } from '../src/index.js';
-import { authHeader, registerUser } from './helpers.js';
+import { authHeader, loginGlobalAdmin, registerUser } from './helpers.js';
 
 describe('org 审批闭环', () => {
   let app: FastifyInstance;
@@ -15,6 +15,7 @@ describe('org 审批闭环', () => {
   let u2 = '';
   let token = '';
   let token2 = '';
+  let adminToken = '';
   let teamId = '';
   let reqId = '';
 
@@ -29,10 +30,13 @@ describe('org 审批闭环', () => {
     token = a1.token;
     token2 = a2.token;
 
+    // 建团队改走全局管理员（requireGlobalAdmin）：种子 admin 登录拿 token。
+    adminToken = (await loginGlobalAdmin(app)).token;
+
     const t = await app.inject({
       method: 'POST',
       url: '/api/v1/teams',
-      headers: authHeader(token),
+      headers: authHeader(adminToken),
       payload: { code: 'flight', name: '机票团队' },
     });
     teamId = (t.json() as { id: string }).id;
@@ -40,7 +44,7 @@ describe('org 审批闭环', () => {
     await app.inject({
       method: 'PUT',
       url: `/api/v1/teams/${teamId}/members`,
-      headers: authHeader(token),
+      headers: authHeader(adminToken),
       payload: { userId: u1, role: 'lead' },
     });
     await app.inject({
