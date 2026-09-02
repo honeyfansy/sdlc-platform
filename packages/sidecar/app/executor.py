@@ -45,12 +45,6 @@ logger = logging.getLogger(__name__)
 _EXECUTOR_ENV = "DLC_EXECUTOR"
 _MOCK_STATUS_ENV = "DLC_MOCK_RESULT_STATUS"
 
-# claude-code / codex 经 runner 服务执行（CliRunnerExecutor）；base 由 env 覆盖（默认容器内服务名）。
-_RUNNER_BASES = {
-    "claude-code": os.environ.get("DLC_CLAUDE_RUNNER_BASE", "http://claude-code-runner:8000"),
-    "codex": os.environ.get("DLC_CODEX_RUNNER_BASE", "http://codex-runner:8000"),
-}
-
 # Mock 确定性时间基准：generated_at 由输入摘要推导，保证同请求两次产出完全一致。
 _EPOCH = datetime(2025, 1, 1, tzinfo=timezone.utc)
 _YEAR_SECONDS = 365 * 24 * 3600
@@ -218,7 +212,17 @@ def get_executor(name: str | None = None) -> StageExecutor:
     if selected in ("claude-code", "codex"):
         from .cli_runner_executor import CliRunnerExecutor
 
-        return CliRunnerExecutor(runner_base=_RUNNER_BASES[selected])
+        # claude-code / codex 经 runner 服务执行；base 每次调用现读 env（与 DLC_EXECUTOR 一致，
+        # 运行期改 DLC_CLAUDE_RUNNER_BASE / DLC_CODEX_RUNNER_BASE 才生效），默认容器内服务名。
+        runner_base = os.environ.get(
+            "DLC_CLAUDE_RUNNER_BASE"
+            if selected == "claude-code"
+            else "DLC_CODEX_RUNNER_BASE",
+            "http://claude-code-runner:8000"
+            if selected == "claude-code"
+            else "http://codex-runner:8000",
+        )
+        return CliRunnerExecutor(runner_base=runner_base)
     if selected != "openhands":
         logger.warning("未知执行器 %r，回退 OpenHandsExecutor", selected)
     from .openhands_executor import OpenHandsExecutor

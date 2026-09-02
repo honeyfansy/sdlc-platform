@@ -307,10 +307,10 @@ class HttpAgentExecutor(StageExecutor):
         except (OpenHandsError, httpx.HTTPError) as exc:
             # 覆盖 git clone 失败（GitError → OpenHandsError）与执行体调用失败，
             # 一律折叠为契约 FAILED（不穿透路由）。
-            return self._failure(f"OpenHands 调用失败：{type(exc).__name__}: {str(exc)[:300]}", started)
+            return self._failure(f"{self.executor_name} 调用失败：{type(exc).__name__}: {str(exc)[:300]}", started)
 
         if status not in ("finished", "completed"):
-            return self._failure(f"OpenHands agent 未完成（execution_status={status}）", started)
+            return self._failure(f"{self.executor_name} agent 未完成（execution_status={status}）", started)
 
         # readOnly：只从沙箱收产物（workspace 只读，产物不得落在工作区）；
         # 非 readOnly：保持原行为，从 workspace 收。
