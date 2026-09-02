@@ -20,7 +20,7 @@ class ClaudeCodeDriver:
     def build_command(self, run_id, prompt, working_dir, llm):
         return [
             "claude", "-p", prompt,
-            "--output-format", "stream-json",
+            "--output-format", "json",
             "--max-turns", "40",
             "--permission-mode", "acceptEdits",
             "--add-dir", working_dir,
