@@ -184,6 +184,40 @@ class OpenHandsError(Exception):
     """执行体调用返回非 2xx / 响应不可解析（折叠为契约 FAILED，不穿透路由）。"""
 
 
+def _error_detail(exc: BaseException) -> str:
+    """把异常连同其 cause 链拼成可读的具体原因（failure.reason 用，外层 → 内层）。
+
+    底层错误透传：执行体调用失败常带多层包装（OpenHandsError → httpx.HTTPError →
+    底层 socket/超时错误），只取 ``str(exc)`` 会丢内层具体信息。本函数沿
+    ``__cause__``（其次 ``__context__``）逐层展开：跳过空 message 环节、逐级去重，
+    拼成 ``Type: message → Type: message → …``；没有任何可提取部分时兜底 ``repr(exc)``。
+    """
+    parts: list[str] = []
+    seen: set[str] = set()
+    cur: BaseException | None = exc
+    while cur is not None:
+        msg = str(cur).strip()
+        if msg and msg not in seen:
+            parts.append(f"{type(cur).__name__}: {msg}")
+            seen.add(msg)
+        cur = cur.__cause__ if cur.__cause__ is not None else cur.__context__
+    if not parts:
+        return repr(exc)
+    return " → ".join(parts)
+
+
+# 非成功终态 → 折叠 FAILED 时 reason 的语义化描述（code 语义不变，只增强 reason 可读性）。
+# 执行体的终态字符串自带失败语义（agent 异常 / 执行失败 / 等待超时 / 取消 / 提前停止），
+# 折叠时按终态区分描述，不再统一折叠成笼统「agent 未完成」。
+_AGENT_NON_SUCCESS_REASONS = {
+    "error": "{name} agent 异常终止（execution_status=error）",
+    "failed": "{name} agent 执行失败（execution_status=failed）",
+    "timeout": "{name} agent 等待超时（execution_status=timeout）",
+    "cancelled": "{name} agent 执行被取消（execution_status=cancelled）",
+    "stopped": "{name} agent 提前停止（execution_status=stopped）",
+}
+
+
 class HttpAgentExecutor(StageExecutor):
     """执行体无关的通用基类：经 HTTP 驱动一个 agent 完成一个阶段。
 
@@ -307,11 +341,23 @@ class HttpAgentExecutor(StageExecutor):
             status = self._run_agent(conversation_id, prompt, workspace_dir)
         except (OpenHandsError, httpx.HTTPError) as exc:
             # 覆盖 git clone 失败（GitError → OpenHandsError）与执行体调用失败，
-            # 一律折叠为契约 FAILED（不穿透路由）。
-            return self._failure(f"{self.executor_name} 调用失败：{type(exc).__name__}: {str(exc)[:300]}", started)
+            # 一律折叠为契约 FAILED（不穿透路由）。reason 经 _error_detail 递归展开
+            # cause 链，透出执行体抛出的具体信息（HTTP 状态错误 / 连接错误 /
+            # OpenHandsError 如「等待 agent 完成超时」），不折叠成笼统文案。
+            return self._failure(
+                f"{self.executor_name} 调用失败：{_error_detail(exc)[:500]}", started
+            )
 
         if status not in ("finished", "completed"):
-            return self._failure(f"{self.executor_name} agent 未完成（execution_status={status}）", started)
+            # 执行体返回非成功终态（error/failed/timeout/cancelled/stopped…）：终态本身
+            # 携带执行体的失败语义，折叠 FAILED 时按终态给出具体描述（code 仍为
+            # OPENHANDS_FAILED 等，语义不变），不统一折叠成笼统「agent 未完成」。
+            reason = _AGENT_NON_SUCCESS_REASONS.get(status)
+            if reason is None:
+                reason = f"{self.executor_name} agent 未完成（execution_status={status}）"
+            else:
+                reason = reason.format(name=self.executor_name)
+            return self._failure(reason, started)
 
         # readOnly：只从沙箱收产物（workspace 只读，产物不得落在工作区）；
         # 非 readOnly：保持原行为，从 workspace 收。

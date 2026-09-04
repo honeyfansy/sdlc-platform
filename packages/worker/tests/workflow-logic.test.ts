@@ -11,6 +11,8 @@ import {
   bumpVersion,
   createInitialState,
   crRejectLimitState,
+  errDetail,
+  failState,
   isAllTerminal,
   isCrStage,
   isGatePending,
@@ -451,5 +453,61 @@ describe('buildResumeCheckpoint（G-18 断点推导）', () => {
     expect(cp.completedStages).toEqual(['a']); // blocked 非「已完成」，留给 getPipeline 全量视图
     expect(cp.inFlightStage).toBeUndefined();
     expect(cp.needsReviewStages).toEqual([]);
+  });
+});
+
+// ===========================================================================
+// 底层错误透传：failState / errDetail 解包 cause 链，透出具体失败原因
+// ===========================================================================
+
+describe('failState / errDetail（底层错误透传）', () => {
+  const running = stage({ status: 'in-progress' });
+
+  it('普通 Error → reason 取其 message，落 failed（ACTIVITY_ERROR / retryable）', () => {
+    const s = failState(running, new Error('boom'));
+    expect(s.status).toBe('failed');
+    expect(s.failure?.code).toBe('ACTIVITY_ERROR');
+    expect(s.failure?.reason).toBe('boom');
+    expect(s.failure?.retryable).toBe(true);
+    expect(s.failure?.attempts).toBe(1);
+  });
+
+  it('Temporal ActivityFailure 包装 → 递归解包 cause 链，透出内层具体原因', () => {
+    // 模拟 undici 超时链路：ActivityFailure → Error('fetch failed') → HeadersTimeoutError
+    const headersTimeout = new Error('Headers Timeout Error');
+    headersTimeout.name = 'HeadersTimeoutError';
+    const fetchFailed = new Error('fetch failed', { cause: headersTimeout });
+    const activityFailure = new Error('Activity task failed', { cause: fetchFailed });
+
+    const s = failState(running, activityFailure);
+    // reason 从最外层一路拼到最内层，不再只留笼统的「Activity task failed」
+    expect(s.failure?.reason).toBe(
+      'Activity task failed → fetch failed → Headers Timeout Error',
+    );
+    expect(errDetail(activityFailure)).toBe(
+      'Activity task failed → fetch failed → Headers Timeout Error',
+    );
+  });
+
+  it('cause 链 message 重复 → 逐层去重', () => {
+    const leaf = new Error('same');
+    const mid = new Error('same', { cause: leaf }); // 包装层重复引用内层 message
+    const outer = new Error('same', { cause: mid });
+    expect(errDetail(outer)).toBe('same');
+  });
+
+  it('深链截断于非 Error 的 cause（不越界）', () => {
+    const inner = new Error('inner');
+    const outer = new Error('outer', { cause: inner });
+    (inner as { cause?: unknown }).cause = 'not-an-error'; // 链尾是非 Error 值
+    expect(errDetail(outer)).toBe('outer → inner');
+  });
+
+  it('空白 message 的 Error / 非 Error 值 → String 兜底', () => {
+    expect(errDetail('oops')).toBe('oops');
+    expect(errDetail(42)).toBe('42');
+    expect(errDetail(undefined)).toBe('undefined');
+    expect(errDetail(null)).toBe('null');
+    expect(errDetail(new Error(''))).toBe('Error'); // 空 message → 无 parts → String(err) 兜底
   });
 });

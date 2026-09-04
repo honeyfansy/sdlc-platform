@@ -168,7 +168,11 @@ class OpenHandsExecutor(HttpAgentExecutor):
                 "GET", f"{self.base_url}/api/conversations/{cid}", headers=self._headers()
             )
             if resp.status_code != 200:
-                raise OpenHandsError(f"查询 conversation 失败 HTTP {resp.status_code}")
+                # HTTP 状态错误：带响应体摘要抛 OpenHandsError（底层错误透传——
+                # 不吞掉服务端给的具体信息），由基类 execute 折叠 FAILED 时进 reason。
+                raise OpenHandsError(
+                    f"查询 conversation 失败 HTTP {resp.status_code}: {resp.text[:200]}"
+                )
             status = resp.json().get("execution_status", "idle")
             if status in ("finished", "completed", "stopped", "error", "idle"):
                 if status == "idle":

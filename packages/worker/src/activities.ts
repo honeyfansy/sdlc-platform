@@ -9,9 +9,11 @@
  *    （worker 启动时 `setActivityDeps`；测试注入内存 mock —— 不起真实边车/Temporal server）。
  *
  * 执行语义（与 orc-flow applyResult 对齐）：
- *  1. ToolExecutor.executeStage（边车 Conversation run）→ StageResult；
+ *  1. ToolExecutor.executeStage（边车 Conversation run）→ StageResult；工具侧 infra 抛错
+ *     （HTTP 超时/网络抖动）向上穿透本 activity，由 workflow 侧 proxyActivities retry 自动重试
+ *     （最大 3 次，见 workflows.ts / workflow-activity-proxy-options.ts）；
  *  2. GateChain.run（L1→L2→L3 责任链，gateReport 唯一汇聚点）；block → 返回 GATE_BLOCKED
- *     （与 FAILED 严格分离，QC-05；GATE_BLOCKED/FAILED 均不触发自动重试）；
+ *     （与 FAILED 严格分离，QC-05；GATE_BLOCKED/FAILED 是**返回值**，不触发 activity 重试）；
  *  3. NEEDS_REVIEW 或 StageConfig.humanGate.enabled → HITLOrchestrator.requestHumanGate 登记
  *     （Temporal Signal 零资源挂起；pipeline.json 记 needs-review + prevStatus）。
  */
@@ -60,7 +62,8 @@ export function getActivityDeps(): ActivityDeps {
 /**
  * 阶段执行单元：边车执行 → 门禁 → 人工把关登记 → 返回 StageResult（含 gateReport）。
  *
- * workflow 侧经 `proxyActivities` 调用（startToCloseTimeout 30m，不自动重试）。
+ * workflow 侧经 `proxyActivities` 调用（startToCloseTimeout 30m；activity 抛错由 retry 策略
+ * 自动重试最大 3 次 —— 见 workflow-activity-proxy-options.ts）。
  */
 export async function executeStageActivity(
   ctx: StageContext,

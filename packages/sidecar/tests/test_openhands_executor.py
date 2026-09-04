@@ -5,6 +5,7 @@ from __future__ import annotations
 import hashlib
 import json
 
+import httpx
 import pytest
 
 from app._contracts import StageConfig, StageContext, Status1, Type
@@ -156,6 +157,68 @@ def test_execute_agent_error_returns_failed(tmp_path):
     exe = _executor(client, tmp_path)
     result = exe.execute(_context(), _config(), CONVERSATION_ID)
     assert result.status == Status1.FAILED
+    assert result.failure.code == "OPENHANDS_FAILED"
+    # 终态 error = agent 异常终止：reason 按终态语义描述（不折叠成笼统「未完成」）
+    assert "异常终止" in (result.failure.reason or "")
+    assert "execution_status=error" in (result.failure.reason or "")
+
+
+def test_execute_agent_timeout_status_described_not_undone(tmp_path, monkeypatch):
+    """终态 timeout（runner 类执行体返回，非抛异常）→ reason 描述超时而非笼统「未完成」。"""
+    monkeypatch.setattr(
+        OpenHandsExecutor, "_run_agent", lambda self, cid, prompt, ws: "timeout"
+    )
+    exe = _executor(_FakeClient(), tmp_path)
+    result = exe.execute(_context(), _config(), CONVERSATION_ID)
+    assert result.status == Status1.FAILED
+    assert result.failure.code == "OPENHANDS_FAILED"
+    assert "等待超时" in (result.failure.reason or "")
+    assert "未完成" not in (result.failure.reason or "")
+
+
+def test_execute_run_agent_exception_passes_concrete_reason(tmp_path, monkeypatch):
+    """_run_agent 抛连接错误（httpx.ConnectError）→ reason 透出具体 message，不吞掉。"""
+    def _raise_connect(self, conversation_id, prompt, workspace_dir):
+        raise httpx.ConnectError("All connection attempts failed")
+
+    monkeypatch.setattr(OpenHandsExecutor, "_run_agent", _raise_connect)
+    exe = _executor(_FakeClient(), tmp_path)
+    result = exe.execute(_context(), _config(), CONVERSATION_ID)
+    assert result.status == Status1.FAILED
+    assert result.failure.code == "OPENHANDS_FAILED"
+    assert "All connection attempts failed" in (result.failure.reason or "")
+    assert result.failure.retryable is True
+
+
+def test_wait_timeout_openhands_error_carries_message(tmp_path, monkeypatch):
+    """openhands _wait 等待超时抛 OpenHandsError（带具体信息）→ 折叠 FAILED 不透传丢失。"""
+    client = _FakeClient()
+    client.set("POST", "/api/conversations", _FakeResponse(201, {"conversation_id": CONVERSATION_ID}))
+    client.set("POST", "/api/conversations/%s/run" % CONVERSATION_ID, _FakeResponse(200, {}))
+    monkeypatch.setattr("app.openhands_executor._MAX_WAIT_S", 0.0)  # deadline 即到 → 直接抛
+
+    exe = _executor(client, tmp_path)
+    result = exe.execute(_context(), _config(), CONVERSATION_ID)
+    assert result.status == Status1.FAILED
+    assert result.failure.code == "OPENHANDS_FAILED"
+    assert "等待 agent 完成超时" in (result.failure.reason or "")
+
+
+def test_wait_poll_http_error_body_in_reason(tmp_path):
+    """轮询阶段 HTTP 状态错误（重试耗尽）→ reason 带状态码与服务端响应体摘要。"""
+    client = _FakeClient()
+    client.set("POST", "/api/conversations", _FakeResponse(201, {"conversation_id": CONVERSATION_ID}))
+    client.set("POST", "/api/conversations/%s/run" % CONVERSATION_ID, _FakeResponse(200, {}))
+    # 轮询恒 500（退避重试耗尽仍 500 → OpenHandsError）
+    client.set("GET", "/api/conversations/%s" % CONVERSATION_ID, _FakeResponse(500, {"detail": "server exploded"}))
+
+    exe = _executor(client, tmp_path, llm_retries=2, retry_base_delay_s=0.0)
+    result = exe.execute(_context(), _config(), CONVERSATION_ID)
+    assert result.status == Status1.FAILED
+    assert result.failure.code == "OPENHANDS_FAILED"
+    reason = result.failure.reason or ""
+    assert "HTTP 500" in reason
+    assert "server exploded" in reason  # 服务端给的具体信息不被吞掉
 
 
 def test_execute_create_failed_returns_failed(tmp_path):

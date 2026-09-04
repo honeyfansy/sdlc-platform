@@ -403,13 +403,36 @@ export function retryState(state: StageState, reason: string | undefined): Stage
   );
 }
 
-/** Activity 抛异常落态（工具侧瞬态故障）：in-progress → failed，不自动重试。 */
+/**
+ * 递归解包 Error cause 链，拼出完整失败原因（外层 → 内层，message 去重）。
+ *
+ * 背景（底层错误透传）：Temporal 把 activity 抛的原生错误包装成 ``ActivityFailure``，
+ * 其 message 只是笼统的「Activity task failed」；真正原因在 ``error.cause``，且 cause
+ * 可嵌套多层（如 ActivityFailure → Error('fetch failed') → undici HeadersTimeoutError）。
+ * 只取外层 message 会把「Headers Timeout Error / fetch failed」等具体信息丢掉——
+ * 本函数沿 cause 逐层展开，把每层非空、不重复的 message 用 ` → ` 拼出可读原因；
+ * 无任何 Error 层可提取时兜底 ``String(err)``（保留非 Error 抛出的原始形态）。
+ */
+export function errDetail(err: unknown): string {
+  const parts: string[] = [];
+  let cur: unknown = err;
+  while (cur instanceof Error) {
+    const m = cur.message?.trim();
+    if (m && !parts.includes(m)) parts.push(m);
+    cur = (cur as { cause?: unknown }).cause;
+  }
+  if (parts.length === 0) return String(err);
+  return parts.join(' → ');
+}
+
+/** Activity 抛异常落态（工具侧瞬态故障）：in-progress → failed，不自动重试。
+ *  reason 经 errDetail 解包 cause 链，透出具体失败原因（如 undici HeadersTimeoutError），
+ *  而非 Temporal 包装后的笼统「Activity task failed」。 */
 export function failState(state: StageState, error: unknown): StageState {
-  const message = error instanceof Error ? error.message : String(error);
   return {
     ...state,
     status: 'failed',
-    failure: { code: 'ACTIVITY_ERROR', reason: message, retryable: true, attempts: 1 },
+    failure: { code: 'ACTIVITY_ERROR', reason: errDetail(error), retryable: true, attempts: 1 },
     updatedAt: workflowNow(),
   };
 }

@@ -93,6 +93,7 @@ import {
   type ResumeCheckpoint,
   type ReworkLimitsByStage,
 } from './workflow-logic.js';
+import { executeStageActivityProxyOptions } from './workflow-activity-proxy-options.js';
 export type { ResumeCheckpoint, ReworkLimitsByStage, StageReworkLimits } from './workflow-logic.js';
 
 // ---------------------------------------------------------------------------
@@ -172,11 +173,14 @@ export interface PauseStageSignalInput {
   reason?: string;
 }
 
-/** 活动代理配置：阶段执行一次到关（不自动重试 —— 业务失败走显式 retry-stage 信号，QC-05）。 */
-const { executeStageActivity } = proxyActivities<typeof activities>({
-  startToCloseTimeout: '30 minutes',
-  retry: { maximumAttempts: 1, initialInterval: '1 second', backoffCoefficient: 1 },
-});
+/**
+ * 活动代理配置（见 workflow-activity-proxy-options.ts —— 纯数据，单测可锁定）：
+ * executeStageActivity 抛错（边车 HTTP 超时/网络抖动等 infra 瞬时故障）由 Temporal **自动重试**
+ * （最大 3 次，30s → 60s 退避，封顶 5m），不再停在 failed 等人工点「重试」；
+ * GATE_BLOCKED / FAILED 是**返回值**不是抛错，不触发 activity 重试（QC-05：门禁/CR 打回仍走
+ * 显式 retry-stage Signal / autoRework 回流）。
+ */
+const { executeStageActivity } = proxyActivities<typeof activities>(executeStageActivityProxyOptions);
 
 // ---------------------------------------------------------------------------
 // Signal / Query 定义（client 侧 import 复用）
@@ -404,7 +408,8 @@ export async function sdlcPipelineWorkflow(input: PipelineWorkflowInput): Promis
     try {
       result = await executeStageActivity(ctx, cfg);
     } catch (err) {
-      // Activity 抛异常（工具侧瞬态故障）→ 阶段 failed，不自动重试；显式 retry-stage 恢复。
+      // Activity 抛异常（infra 瞬时故障）：proxyActivities retry（最大 3 次，见上方配置）已先自动
+      // 重试；仍失败（持续超时/断网）→ 阶段 failed（ACTIVITY_ERROR），显式 retry-stage 恢复。
       const current = stages[stageId];
       if (current !== undefined) {
         stages[stageId] = failState(current, err);
