@@ -15,9 +15,13 @@ export function rootContainer(container: React.ReactNode) {
 }
 
 /**
- * 运行时请求配置（umi request 插件为 axios 版，拦截器签名以生成代码为准：
- *  - requestInterceptors 单参 (config) => config（axios 风格，arity=1）；
- *  - responseInterceptors 二元组 [onFulfilled, onRejected]。
+ * 运行时请求配置（umi request 插件为 axios 版，拦截器签名以生成代码为准，
+ * 见 src/.umi/plugin-request/request.ts 的类型 IResponseInterceptorTuple[]）：
+ *  - requestInterceptors：数组元素为 axios 风格单参 (config) => config（arity=1）即可；
+ *  - responseInterceptors：数组元素是「拦截器元组」，要么是单函数（仅 onFulfilled），
+ *    要么是二元组 [onFulfilled, onRejected]。这里 401 处理是 onRejected，
+ *    必须写成嵌套一层：[[onFulfilled, onRejected]]，扁平写法会把 onRejected
+ *    误注册成 onFulfilled，成功响应也会被 Promise.reject → 前端报 [object Object]。
  * 请求注入 Authorization: Bearer；401 响应清态并跳登录。
  */
 export const request: RequestConfig = {
@@ -31,16 +35,18 @@ export const request: RequestConfig = {
     },
   ],
   responseInterceptors: [
-    (response) => response,
-    (error: any) => {
-      if (error?.response?.status === 401) {
-        clearSession();
-        if (window.location.pathname !== '/login') {
-          history.push('/login');
+    [
+      (response) => response,
+      (error: any) => {
+        if (error?.response?.status === 401) {
+          clearSession();
+          if (window.location.pathname !== '/login') {
+            history.push('/login');
+          }
         }
-      }
-      return Promise.reject(error);
-    },
+        return Promise.reject(error);
+      },
+    ],
   ],
 };
 
