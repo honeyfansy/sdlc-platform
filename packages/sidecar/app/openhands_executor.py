@@ -48,7 +48,9 @@ logger = logging.getLogger(__name__)
 _DEFAULT_AGENT_SERVER = "http://localhost:8080"
 _DEFAULT_SESSION_KEY = "dlc-dev-key"
 _POLL_INTERVAL_S = 3
-_MAX_WAIT_S = 600
+# AI 单阶段（OpenHands agent 多轮工具调用）常超 10 分钟；与 Temporal activity（30m）
+# 及 worker→sidecar 长超时（2000s）对齐，避免 agent 尚未跑完就被 _wait 掐断。
+_MAX_WAIT_S = 1800
 
 # agent 工具（真实读写文件 + bash）。注意用 Agent Server 的**注册名**（小写 file_editor/terminal），
 # 不是类名（FileEditorTool/TerminalTool 会报 "ToolDefinition is not registered"）。
