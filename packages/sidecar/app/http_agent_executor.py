@@ -89,9 +89,10 @@ from .git_workspace import (
 
 logger = logging.getLogger(__name__)
 
-# 模型名直接透传给 8787 网关（LiteLLM proxy），网关按「deepseek-v4-pro#oai」注册 deployment；
-# 不带 openai/ 前缀（带前缀会 400 Invalid model name），不带 #oai 后缀会 429 No deployments。
-_DEFAULT_LLM_MODEL = "deepseek-v4-pro#oai"  # pro：tool calling 正常；flash 会幻觉不调工具（PoC 实证）
+# 模型名带 openai/ 前缀 —— 供 agent-canvas 内部的 LiteLLM 客户端识别 provider；
+# LiteLLM 会剥掉 openai/，把 deepseek-v4-pro#oai 透传给 8787 网关（网关按此名注册 deployment）。
+# 不带 openai/ 前缀会报「LLM Provider NOT provided」；#oai 后缀不能丢（丢则 429 No deployments）。
+_DEFAULT_LLM_MODEL = "openai/deepseek-v4-pro#oai"  # pro：tool calling 正常；flash 会幻觉不调工具（PoC 实证）
 _DEFAULT_LLM_BASE_URL = "http://host.docker.internal:8787/v1"
 _DEFAULT_WORKSPACE = "openhands-workspace"
 _DEFAULT_SANDBOX_ROOT = "/tmp/dlc-sandbox"  # G-16 沙箱可写根（默认）

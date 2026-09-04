@@ -3,7 +3,7 @@
 架构（方案 B：Agent Server REST，2026-08-30 定案）：
 - Agent Server 独立容器（Docker ``agent-canvas --backend-only``），自带 Python 3.12 + 沙箱；
 - 边车（本进程）用同步 ``httpx.Client`` 调其 REST API，**不 import openhands.sdk**（边车保持 Python 3.10）；
-- LLM 走 LiteLLM 抽象（``deepseek-v4-pro#oai`` + ``base_url`` 指向 8787 网关的 OpenAI 兼容端点）；
+- LLM 走 LiteLLM 抽象（``openai/deepseek-v4-pro#oai`` + ``base_url`` 指向 8787 网关的 OpenAI 兼容端点）；
 - agent 用 FileEditorTool + TerminalTool 在 workspace 里真实读写文件（多步工具调用、事件流、hooks 门禁）。
 
 REST 流程（PoC 已实测）：
