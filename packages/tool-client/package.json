@@ -26,7 +26,8 @@
   },
   "dependencies": {
     "@dlc/contracts": "workspace:*",
-    "@dlc/contracts-internal": "workspace:*"
+    "@dlc/contracts-internal": "workspace:*",
+    "undici": "^6"
   },
   "devDependencies": {
     "typescript": "^5.9.3"

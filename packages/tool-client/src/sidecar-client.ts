@@ -24,6 +24,7 @@
  * 不阻塞进程退出）。OpenHands 单阶段 run 通常远超 30s，故默认值取 10min 而非秒级。
  */
 import { validateStageResult } from '@dlc/contracts';
+import { Agent as UndiciAgent } from 'undici';
 import type {
   ArtifactRef,
   Failure,
@@ -35,6 +36,17 @@ import type {
 } from '@dlc/contracts';
 import type { ToolExecutor, ToolHealth } from '@dlc/contracts-internal';
 import { generateConversationId } from './conversation-id.js';
+
+/**
+ * 长超时 undici dispatcher：AI 单阶段 run 常远超 5 分钟（OpenHands 多轮工具调用），
+ * 而 Node 全局 fetch 的 undici headersTimeout/bodyTimeout 默认仅 5 分钟 —— 会在 AI
+ * 尚未返回响应头时抛 HeadersTimeoutError。此处把响应头/体超时抬到与 AbortController
+ * 同量级（DEFAULT_TIMEOUT_MS），由外层 AbortController 统一兜底。
+ */
+const LONG_TIMEOUT_DISPATCHER = new UndiciAgent({
+  headersTimeout: 2_000_000,
+  bodyTimeout: 2_000_000,
+});
 
 /** 边车 HTTP 调用失败（非 2xx）：携带 status 与响应体摘要。 */
 export class SidecarHttpError extends Error {
@@ -182,7 +194,9 @@ export class SidecarHttpClient implements ToolExecutor {
         },
         body: JSON.stringify({ context: ctx, config: cfg }),
         signal,
-      });
+        // undici 扩展项：长响应头/体超时（避免 AI 长跑时 HeadersTimeoutError）
+        dispatcher: LONG_TIMEOUT_DISPATCHER,
+      } as RequestInit & { dispatcher: typeof LONG_TIMEOUT_DISPATCHER });
       if (!res.ok) {
         throw new SidecarHttpError(res.status, await readBodySummary(res));
       }
@@ -208,7 +222,8 @@ export class SidecarHttpClient implements ToolExecutor {
       const res = await this.fetchImpl(`${this.baseUrl}/v1/health`, {
         method: 'GET',
         signal,
-      });
+        dispatcher: LONG_TIMEOUT_DISPATCHER,
+      } as RequestInit & { dispatcher: typeof LONG_TIMEOUT_DISPATCHER });
       if (!res.ok) {
         throw new SidecarHttpError(res.status, await readBodySummary(res));
       }
