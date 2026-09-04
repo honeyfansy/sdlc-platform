@@ -2,6 +2,7 @@ import { useEffect, useState } from 'react';
 import { App, Form, Input, Modal, Select, Space, Tag, Typography } from 'antd';
 import { reassignRequirement, type User } from '@/services/org';
 import { getErrorMessage } from '@/utils/error';
+import { userLabel } from '@/utils/users';
 
 /**
  * 单点换人弹窗（Task 6）：
@@ -45,7 +46,7 @@ export default function ReassignModal({
 
   const nameOf = (id: string): string => {
     const u = users.find((x) => x.id === id);
-    return u?.name ?? `未知用户（${id.slice(0, 8)}…）`;
+    return u ? userLabel(u, users) : `未知用户（${id.slice(0, 8)}…）`;
   };
   const resigned = (id: string): boolean => {
     const u = users.find((x) => x.id === id);

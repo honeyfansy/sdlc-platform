@@ -33,6 +33,7 @@ import {
   type User,
 } from '@/services/org';
 import { loadCurrentUser } from '@/utils/auth';
+import { userLabel } from '@/utils/users';
 import { STAGE_IDS, stageLabel } from '@/utils/stages';
 import StageDocuments from '@/pages/StageDocuments';
 import ValidationHistory from '@/pages/ValidationHistory';
@@ -134,7 +135,7 @@ export default function Requirements() {
   }, [loadRequirements, approvalReq]);
 
   const memberOptions = useMemo(
-    () => users.map((u) => ({ label: u.name, value: u.id })),
+    () => users.map((u) => ({ label: userLabel(u, users), value: u.id })),
     [users],
   );
 
@@ -327,7 +328,7 @@ export default function Requirements() {
       }
     >
       <Typography.Paragraph type="secondary" style={{ marginTop: 0 }}>
-        当前用户：{currentUser?.name ?? '未登录'}（{currentUser ? '本地账号' : '请先登录'}）
+        当前用户：{currentUser ? userLabel(currentUser, users) : '未登录'}（{currentUser ? '本地账号' : '请先登录'}）
       </Typography.Paragraph>
       <Table
         rowKey="id"
@@ -411,7 +412,7 @@ export default function Requirements() {
                 isCurrent && currentUser !== null && a.approvers.includes(currentUser.id);
               const nameOf = (id: string) => {
                 const u = users.find((x) => x.id === id);
-                if (u) return u.name;
+                if (u) return userLabel(u, users);
                 // 悬空 id（历史/测试数据、用户已删除）不再裸显 UUID，标注为未知用户并保留短 id 便于排查
                 return `未知用户（${id.slice(0, 8)}…）`;
               };

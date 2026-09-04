@@ -11,6 +11,7 @@ import {
 } from '@/services/org';
 import { canReassign } from '@/utils/permission';
 import { getErrorMessage } from '@/utils/error';
+import { userLabel } from '@/utils/users';
 import { stageLabel } from '@/utils/stages';
 import ReassignModal from './ReassignModal';
 
@@ -92,7 +93,7 @@ export default function ReassignTab({
   const nameOf = useCallback(
     (id: string): string => {
       const u = users.find((x) => x.id === id) ?? candidates.find((x) => x.id === id);
-      return u?.name ?? `未知用户（${id.slice(0, 8)}…）`;
+      return u ? userLabel(u, users) : `未知用户（${id.slice(0, 8)}…）`;
     },
     [users, candidates],
   );

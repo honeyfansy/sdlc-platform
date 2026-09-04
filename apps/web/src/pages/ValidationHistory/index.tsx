@@ -8,6 +8,7 @@ import {
   type ValidationRecord,
 } from '@/services/validation-history';
 import { stageLabel } from '@/utils/stages';
+import { userLabel } from '@/utils/users';
 
 const { Text } = Typography;
 
@@ -80,7 +81,10 @@ export default function ValidationHistory({ projectId: lockedProjectId }: Valida
   }, []);
 
   const userNameOf = useCallback(
-    (id: string) => users.find((u) => u.id === id)?.name ?? id,
+    (id: string) => {
+      const u = users.find((x) => x.id === id);
+      return u ? userLabel(u, users) : id;
+    },
     [users],
   );
 

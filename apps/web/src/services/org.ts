@@ -7,6 +7,8 @@ import dlcRequest from '@/utils/request';
 export interface User {
   id: string;
   name: string;
+  /** 登录用户名（本地注册用户名；钉钉同步用户通常为空，若有则与本地可能同名） */
+  username?: string;
   authSource: 'local' | 'dingtalk';
   status: string;
   avatar?: string;

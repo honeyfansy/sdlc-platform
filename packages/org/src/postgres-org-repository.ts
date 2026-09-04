@@ -170,7 +170,17 @@ class PostgresUserRepository implements UserRepository {
     return rows[0] === undefined ? undefined : rowToUser(rows[0]);
   }
 
-  async getByUsername(username: string): Promise<User | undefined> {
+  async getByUsername(
+    username: string,
+    opts?: { authSource?: User['authSource'] },
+  ): Promise<User | undefined> {
+    if (opts?.authSource !== undefined) {
+      const { rows } = await this.pool.query<UserRow>(
+        `SELECT ${USER_COLUMNS} FROM sys_user WHERE username = $1 AND auth_source = $2`,
+        [username, opts.authSource],
+      );
+      return rows[0] === undefined ? undefined : rowToUser(rows[0]);
+    }
     const { rows } = await this.pool.query<UserRow>(
       `SELECT ${USER_COLUMNS} FROM sys_user WHERE username = $1`,
       [username],

@@ -45,7 +45,15 @@ export interface UserRepository {
   save(user: User): Promise<void>;
   get(id: string): Promise<User | undefined>;
   getByUnionId(unionId: string): Promise<User | undefined>;
-  getByUsername(username: string): Promise<User | undefined>;
+  /**
+   * 按用户名查用户。用户名唯一性已收窄到 auth_source='local'（自建/钉钉同名可并存），
+   * 故调用方可传 opts.authSource 精确限定来源（如本地登录只认 local）；
+   * 不传则跨来源返回第一个命中（原语义：查所有）。
+   */
+  getByUsername(
+    username: string,
+    opts?: { authSource?: User['authSource'] },
+  ): Promise<User | undefined>;
   list(): Promise<User[]>;
 }
 

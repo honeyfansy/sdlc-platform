@@ -28,6 +28,7 @@ import {
 } from '@/services/org';
 import { canDelegateSubAdmin, canManageTeam, isGlobalAdmin } from '@/utils/permission';
 import { getErrorMessage } from '@/utils/error';
+import { userLabel } from '@/utils/users';
 
 /** 内置 MVP 职能角色（对齐后端 RACI 推导：product / architect / tech-lead / test-lead）。 */
 const FUNCTIONAL_ROLE_OPTIONS = [
@@ -186,7 +187,7 @@ export default function MemberDrawer({
         return (
           <Space size={4}>
             <Typography.Text type={resigned ? 'secondary' : undefined} disabled={resigned}>
-              {m.user?.name ?? m.userId}
+              {m.user ? userLabel(m.user, users) : m.userId}
             </Typography.Text>
             {resigned && <Tag>已离职</Tag>}
           </Space>
@@ -318,7 +319,7 @@ export default function MemberDrawer({
           <Form.Item name="userId" label="成员" rules={[{ required: true, message: '请选择成员' }]}>
             <Select
               placeholder="选用户"
-              options={users.map((u) => ({ label: u.name, value: u.id }))}
+              options={users.map((u) => ({ label: userLabel(u, users), value: u.id }))}
               showSearch
               optionFilterProp="label"
             />

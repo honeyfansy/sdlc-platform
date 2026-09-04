@@ -17,6 +17,28 @@ describe('InMemoryOrgRepository', () => {
     expect((await repo.users.list())).toHaveLength(2);
   });
 
+  it('用户名局部唯一：自建与钉钉同名可并存，getByUsername 按 authSource 过滤', async () => {
+    const repo = createInMemoryOrgRepository();
+    // 自建 fansy.li（local）与钉钉 fansy.li（dingtalk，email 前缀派生）同名并存
+    await repo.users.save({ ...makeUser('u1', '本地 Fansy'), username: 'fansy.li' });
+    await repo.users.save({
+      ...makeUser('u2', '钉钉 Fansy', 'union-1'),
+      username: 'fansy.li',
+    });
+    // 仅本地存在的用户名（钉钉无同名）
+    await repo.users.save({ ...makeUser('u3', '本地 Peter'), username: 'peter' });
+
+    // 不传 authSource：跨来源返回第一个命中（兼容原语义）
+    expect((await repo.users.getByUsername('fansy.li'))?.authSource).toBe('local');
+    // 只查本地：命中本地账号，不误匹配钉钉同名用户
+    expect((await repo.users.getByUsername('fansy.li', { authSource: 'local' }))?.id).toBe('u1');
+    // 只查钉钉：定位到第三方同名账号
+    expect((await repo.users.getByUsername('fansy.li', { authSource: 'dingtalk' }))?.id).toBe('u2');
+    // 来源不匹配 → 查不到
+    expect(await repo.users.getByUsername('peter', { authSource: 'dingtalk' })).toBeUndefined();
+    expect(await repo.users.getByUsername('nobody', { authSource: 'local' })).toBeUndefined();
+  });
+
   it('成员借调：一个用户可属多个团队', async () => {
     const repo = createInMemoryOrgRepository();
     await repo.teams.save({ id: 't1', code: 'flight', name: '机票团队' } as Team);

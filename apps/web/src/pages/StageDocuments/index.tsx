@@ -15,6 +15,7 @@ import { getPipeline, transitionStage } from '@/services/pipeline';
 import type { StageStatus } from '@/services/typings';
 import StageStatusTag from '@/components/StageStatusTag';
 import { loadCurrentUser } from '@/utils/auth';
+import { userLabel } from '@/utils/users';
 import { getErrorMessage, getHttpStatus } from '@/utils/error';
 import { STAGE_IDS, stageLabel } from '@/utils/stages';
 
@@ -95,7 +96,10 @@ export default function StageDocuments({ requirementId: lockedRequirementId }: S
   }, []);
 
   const userNameOf = useCallback(
-    (id: string) => users.find((u) => u.id === id)?.name ?? id,
+    (id: string) => {
+      const u = users.find((x) => x.id === id);
+      return u ? userLabel(u, users) : id;
+    },
     [users],
   );
 

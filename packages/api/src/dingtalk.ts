@@ -38,11 +38,11 @@ function uuid(): string {
   return crypto.randomUUID();
 }
 
-/** 用授权码换钉钉用户（unionId/nick/avatar）。 */
+/** 用授权码换钉钉用户（unionId/nick/avatar/email）。 */
 async function exchangeDingtalkUser(
   code: string,
   cfg: { appKey: string; appSecret: string },
-): Promise<{ unionId: string; name: string; avatar?: string }> {
+): Promise<{ unionId: string; name: string; avatar?: string; email?: string }> {
   const tokenRes = await fetch('https://api.dingtalk.com/v1.0/oauth2/userAccessToken', {
     method: 'POST',
     headers: { 'content-type': 'application/json' },
@@ -67,6 +67,8 @@ async function exchangeDingtalkUser(
     unionId?: string;
     nick?: string;
     avatarUrl?: string;
+    /** 钉钉个人邮箱（部分企业未维护该字段，可能缺失） */
+    email?: string;
     message?: string;
   };
   if (!meRes.ok || !meBody.unionId) {
@@ -79,18 +81,24 @@ async function exchangeDingtalkUser(
     unionId: meBody.unionId,
     name: meBody.nick ?? meBody.unionId,
     ...(meBody.avatarUrl ? { avatar: meBody.avatarUrl } : {}),
+    ...(meBody.email ? { email: meBody.email } : {}),
   };
 }
 
 /** unionId 落库（唯一键并发冲突重查后返回既有用户）。 */
 async function upsertDingtalkUser(
   org: OrgRepository,
-  info: { unionId: string; name: string; avatar?: string },
+  info: { unionId: string; name: string; avatar?: string; email?: string },
 ): Promise<User> {
+  // 已存在（按 unionId 命中）直接返回：不覆盖已有 username（幂等，避免覆盖手动绑定的本地名）。
   const existing = await org.users.getByUnionId(info.unionId);
   if (existing) return existing;
+  // username 派生：钉钉邮箱 @ 前缀（如 fansy.li@pkfare.com → fansy.li），trim 后非空才设置；
+  // 无邮箱/空前缀时不设 username。自建与钉钉可同名并存，靠 auth_source 区分。
+  const emailPrefix = info.email?.split('@')[0]?.trim() ?? '';
   const user: User = {
     id: uuid(),
+    ...(emailPrefix !== '' ? { username: emailPrefix } : {}),
     dingtalkUnionId: info.unionId,
     name: info.name,
     ...(info.avatar ? { avatar: info.avatar } : {}),

@@ -195,7 +195,8 @@ export function registerOrgRoutes(app: FastifyInstance, deps: OrgRoutesDeps): vo
     if (password.length < 6) {
       throw Object.assign(new Error('密码至少 6 位'), { statusCode: 400 });
     }
-    if ((await org.users.getByUsername(username)) !== undefined) {
+    // 注册只判本地账号冲突：钉钉同名用户（auth_source='dingtalk'）不占本地用户名
+    if ((await org.users.getByUsername(username, { authSource: 'local' })) !== undefined) {
       throw new OrgConflictError(`用户名已存在: ${username}`);
     }
     const user: User = {
@@ -217,7 +218,8 @@ export function registerOrgRoutes(app: FastifyInstance, deps: OrgRoutesDeps): vo
     const body = (request.body ?? {}) as { username?: string; password?: string };
     const username = requireString(body.username, 'username');
     const password = requireString(body.password, 'password');
-    const user = await org.users.getByUsername(username);
+    // 用户名密码登录只认本地账号（auth_source='local'）：不误匹配钉钉同名用户
+    const user = await org.users.getByUsername(username, { authSource: 'local' });
     if (user === undefined || user.passwordHash === undefined || !verifyPassword(password, user.passwordHash)) {
       throw Object.assign(new Error('用户名或密码错误'), { statusCode: 401 });
     }

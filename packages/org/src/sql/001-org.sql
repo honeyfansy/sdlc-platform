@@ -6,6 +6,9 @@
 --
 -- 设计语义（Grill Me 收敛）：
 --   - id 一律 text（应用层生成 UUID 字符串，与 flow_template 保持一致，不依赖 pgcrypto）。
+--   - sys_user.username 不再全局唯一（自建 fansy.li 与钉钉 fansy.li 可并存）：
+--     唯一性收窄到「本地账号（auth_source='local'）内唯一」，见文件末尾幂等迁移
+--     （sys_user_local_username_uniq 部分唯一索引）；钉钉用户也有 username（email @ 前缀）。
 --   - sys_user.dingtalk_union_id 唯一但可空：NULL 之间不冲突（多个本地账号均可为空）。
 --   - team_member 多对多（UNIQUE(team_id,user_id)），借调 = 插入一条记录。
 --   - requirement.project_id 唯一：需求即项目，一个需求跑一条流程。
@@ -29,8 +32,7 @@ CREATE TABLE IF NOT EXISTS sys_user (
   created_at        timestamptz,
   updated_at        timestamptz,
   PRIMARY KEY (id),
-  UNIQUE (dingtalk_union_id),
-  UNIQUE (username)
+  UNIQUE (dingtalk_union_id)
 );
 
 CREATE TABLE IF NOT EXISTS team (
@@ -202,3 +204,8 @@ CREATE TABLE IF NOT EXISTS stage_reassignment_audit (
 );
 CREATE INDEX IF NOT EXISTS idx_reassignment_audit_req ON stage_reassignment_audit (requirement_id);
 CREATE INDEX IF NOT EXISTS idx_reassignment_audit_req_stage ON stage_reassignment_audit (requirement_id, stage_id);
+
+-- 用户名唯一性收窄到本地账号（自建/钉钉同名可并存）
+ALTER TABLE sys_user DROP CONSTRAINT IF EXISTS sys_user_username_key;
+CREATE UNIQUE INDEX IF NOT EXISTS sys_user_local_username_uniq
+  ON sys_user (username) WHERE auth_source = 'local';

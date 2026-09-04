@@ -19,7 +19,11 @@ export type RequirementLifecycle = 'draft' | 'active' | 'done' | 'archived' | 'c
 /** 用户（自用户体系 + 钉钉-ready：本地账号有 username/passwordHash，钉钉账号有 unionId） */
 export interface User {
   id: string;
-  /** 本地账号登录名（唯一；钉钉账号为空） */
+  /**
+   * 登录名。自建账号必填；钉钉账号在拿到邮箱时也填（email @ 前缀派生，如
+   * fansy.li@pkfare.com → fansy.li）。唯一性 = 「用户名 + 登录来源 + 第三方账号 id」：
+   * username 仅在 auth_source='local' 内唯一（自建 fansy.li 与钉钉 fansy.li 可并存）。
+   */
   username?: string;
   /** 本地账号密码哈希（scrypt salt:hash；钉钉账号为空） */
   passwordHash?: string;
@@ -29,6 +33,7 @@ export interface User {
   dingtalkUserId?: string;
   name: string;
   avatar?: string;
+  /** 登录来源：local=自建账号 / dingtalk=钉钉（第三方账号） */
   authSource: AuthSource;
   status: UserStatus;
   /** 平台超管；缺省 false */

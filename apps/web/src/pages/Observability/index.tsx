@@ -5,6 +5,7 @@ import { history } from '@umijs/max';
 import { getDiagnostics, type AuditRecord, type DiagnosticsResponse } from '@/services/observability';
 import { getRequirements, getUsers } from '@/services/org';
 import { stageLabel } from '@/utils/stages';
+import { userLabel } from '@/utils/users';
 
 /** 审计动作 → 中文（AuditAction 全集已核实；查不到原样显示）。 */
 const ACTION_LABELS: Record<string, string> = {
@@ -62,7 +63,7 @@ export default function Observability() {
       getRequirements().catch(() => []),
     ]).then(([users, requirements]) => {
       const userMap: Record<string, string> = {};
-      for (const u of users) userMap[u.id] = u.name;
+      for (const u of users) userMap[u.id] = userLabel(u, users);
       setUserNameMap(userMap);
 
       const projectMap: Record<string, string> = {};
