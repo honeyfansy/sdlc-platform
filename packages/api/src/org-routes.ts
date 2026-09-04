@@ -12,7 +12,7 @@
  */
 import type { FastifyInstance } from 'fastify';
 import type { ConfigService, PublishResult } from '@dlc/contracts-internal';
-import type { FlowTemplate, StageNode } from '@dlc/contracts';
+import type { FlowTemplate, PipelineJson, StageNode } from '@dlc/contracts';
 import { ConfigError, type TemplateRepository } from '@dlc/orc-config';
 import {
   DEFAULT_TEMPLATE_REF,
@@ -22,6 +22,7 @@ import {
   type OrgRepository,
   type ReassignmentAudit,
   type Requirement,
+  type RequirementLifecycle,
   type RequirementTemplate,
   type StageAssignment,
   type Team,
@@ -183,6 +184,67 @@ export interface OrgRoutesDeps {
 /** 注册组织与需求管理路由（在 buildApp 内调用）。 */
 export function registerOrgRoutes(app: FastifyInstance, deps: OrgRoutesDeps): void {
   const { org, flowEngine, templateRepository, configService, sessionSecret } = deps;
+
+  // ---- 读侧对账：流程引擎进度 → 回写需求 lifecycle/currentStage ----
+  // 需求实体的 lifecycle/currentStage 目前只在 start 时写 active + prepare；流程引擎（尤其
+  // Temporal worker）跑完所有阶段后不回写 org，导致列表「9/9 done」但 lifecycle 仍 active、
+  // currentStage 仍 prepare。这里在 list/detail 读侧按 pipeline 阶段状态对账落库：
+  //   - 全部阶段 done/skipped → lifecycle=done（currentStage 停在末阶段）；
+  //   - 存在 failed/blocked → 保持 active（需 retry），currentStage 指向该阶段；
+  //   - 否则 active，currentStage 指向第一个非 done/skipped 阶段（in-progress/needs-review/pending）。
+  // 对账是幂等 + best-effort 的：引擎不可用/模板缺失/落库失败都静默跳过，绝不阻断列表/详情读取。
+  const FLOW_DONE_STATUSES = new Set(['done', 'skipped']);
+  const FLOW_BAD_STATUSES = new Set(['failed', 'blocked']);
+
+  /** 阶段拓扑序（优先模板 nodes 序，回退 pipeline 键序）；缺失/异常时退回空数组 → 不判 done。 */
+  async function orderedStageIdsOf(req: Requirement, pipeline: PipelineJson): Promise<string[]> {
+    try {
+      const tpl = await templateRepository.get(req.templateRefId, req.templateRefVersion);
+      if (tpl !== undefined && tpl.nodes.length > 0) return tpl.nodes.map((n) => n.stageId);
+    } catch {
+      /* 模板查不到/异常 → 退回 pipeline 键序 */
+    }
+    return Object.keys(pipeline.stages);
+  }
+
+  async function reconcileRequirement(req: Requirement): Promise<Requirement> {
+    if (req.lifecycle !== 'active') return req;
+    let pipeline: PipelineJson;
+    try {
+      pipeline = await flowEngine.getPipeline(req.projectId);
+    } catch {
+      // workflow 不存在（引擎重启/未启动/历史数据）→ 不覆盖，保持原状
+      return req;
+    }
+    const ordered = await orderedStageIdsOf(req, pipeline);
+    let nextLifecycle: RequirementLifecycle = 'active';
+    let nextStage = req.currentStage;
+    if (ordered.length > 0 && ordered.every((id) => FLOW_DONE_STATUSES.has(pipeline.stages[id]?.status ?? ''))) {
+      nextLifecycle = 'done';
+      nextStage = ordered[ordered.length - 1];
+    } else {
+      const bad = ordered.find((id) => FLOW_BAD_STATUSES.has(pipeline.stages[id]?.status ?? ''));
+      if (bad !== undefined) {
+        nextStage = bad;
+      } else {
+        const activeStage = ordered.find((id) => !FLOW_DONE_STATUSES.has(pipeline.stages[id]?.status ?? ''));
+        if (activeStage !== undefined) nextStage = activeStage;
+      }
+    }
+    if (nextLifecycle === req.lifecycle && nextStage === req.currentStage) return req;
+    const updated: Requirement = {
+      ...req,
+      lifecycle: nextLifecycle,
+      ...(nextStage !== undefined ? { currentStage: nextStage } : {}),
+      updatedAt: now(),
+    };
+    try {
+      await org.requirements.save(updated);
+    } catch (err) {
+      console.error(`[org] 需求 ${req.id} 流程状态对账落库失败（读侧仍返回最新值）:`, err);
+    }
+    return updated;
+  }
 
   // =========================================================================
   // 认证（本地登录兜底 + 钉钉-ready）
@@ -637,7 +699,9 @@ export function registerOrgRoutes(app: FastifyInstance, deps: OrgRoutesDeps): vo
   // =========================================================================
 
   app.get<{ Querystring: { teamId?: string } }>('/api/v1/requirements', async (request) => {
-    return org.requirements.list({ teamId: request.query.teamId });
+    const list = await org.requirements.list({ teamId: request.query.teamId });
+    // 读侧对账：active 需求按流程引擎进度回写 lifecycle/currentStage（全部 done → done）。
+    return Promise.all(list.map((req) => reconcileRequirement(req)));
   });
 
   app.post('/api/v1/requirements', { preHandler: app.requireAuth }, async (request) => {
@@ -724,7 +788,9 @@ export function registerOrgRoutes(app: FastifyInstance, deps: OrgRoutesDeps): vo
   app.get<{ Params: { id: string } }>('/api/v1/requirements/:id', async (request) => {
     const req = await org.requirements.get(request.params.id);
     if (req === undefined) throw new OrgNotFoundError(`需求不存在: ${request.params.id}`);
-    return { ...req, stageAssignments: await org.stageAssignments.listByRequirement(req.id) };
+    // 读侧对账：active 需求按流程引擎进度回写 lifecycle/currentStage（全部 done → done）。
+    const reconciled = await reconcileRequirement(req);
+    return { ...reconciled, stageAssignments: await org.stageAssignments.listByRequirement(reconciled.id) };
   });
 
   app.put<{ Params: { id: string } }>(
