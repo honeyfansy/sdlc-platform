@@ -26,6 +26,34 @@ import type {
   Observability,
   ToolExecutor,
 } from '@dlc/contracts-internal';
+import { ApplicationFailure } from '@temporalio/activity';
+import { SidecarHttpError, SidecarProtocolError } from '@dlc/tool-client';
+
+/**
+ * 错误类型感知：瞬时故障（fetch 超时/网络抖动/上游 5xx）保留默认 retry（自动重试），
+ * 配置/协议错误（边车 4xx、响应体非法）标 nonRetryable（重试无意义）。
+ * 用 ApplicationFailure.create 保留原错误为 cause，workflow 侧 errDetail 可解包出具体原因。
+ */
+function toActivityError(err: unknown): Error {
+  if (err instanceof SidecarHttpError && err.status < 500) {
+    return ApplicationFailure.create({
+      message: `边车配置错误 HTTP ${err.status}：${err.message}`,
+      type: 'SidecarConfigError',
+      nonRetryable: true,
+      cause: err,
+    });
+  }
+  if (err instanceof SidecarProtocolError) {
+    return ApplicationFailure.create({
+      message: `边车协议错误：${err.message}`,
+      type: 'SidecarProtocolError',
+      nonRetryable: true,
+      cause: err,
+    });
+  }
+  // 瞬时故障（TypeError: fetch failed / 5xx / 其它）→ 原样抛，走 proxyActivities 自动重试。
+  return err instanceof Error ? err : new Error(String(err));
+}
 
 // ---------------------------------------------------------------------------
 // 依赖注入（组合根/测试接线）
@@ -81,6 +109,9 @@ export async function executeStageActivity(
   let result: StageResult;
   try {
     result = await toolExecutor.executeStage(ctx, cfg);
+  } catch (err) {
+    // 瞬时故障保持可重试（proxyActivities 自动重试）；配置/协议错误标 nonRetryable。
+    throw toActivityError(err);
   } finally {
     await emit(observability, ctx, 'tool-call', 'heartbeat', {
       phase: 'end',
