@@ -140,7 +140,9 @@ class OpenHandsExecutor(HttpAgentExecutor):
                 "role": "user",
                 "content": [{"type": "text", "text": prompt}],
             },
-            "max_iterations": 40,
+            # test 阶段需反复「跑测试→看结果→改代码/补断言」，40 轮常不够触发 MaxIterationsReached；
+            # 放宽到 80 轮，由 agent 自身 finish 收尾，超时仍由 _wait(1800s) 兜底。
+            "max_iterations": 80,
         }
         # Phase 4：429/5xx/连接错误经 _request 指数退避重试后再判定失败。
         resp = self._request(
