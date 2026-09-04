@@ -172,7 +172,7 @@ class MockExecutor(StageExecutor):
                     type="code" if is_code else "document",
                     stage=stage_value,
                     generated_at=self._generated_at(digest),
-                    contractVersion="0.1.0",
+                    contractVersion="v1",
                     based_on={
                         "projectId": context.projectId,
                         "goalRef": context.goalRef or "",
