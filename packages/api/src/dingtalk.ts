@@ -7,8 +7,11 @@
  *   - 钉钉内 H5 免登：POST /api/v1/auth/dingtalk/login {code}（requestAuthCode 拿到的 code）→ 同上。
  *
  * 配置（全部走 env，不落库、不写死）：
- *   DINGTALK_APP_KEY / DINGTALK_APP_SECRET / DINGTALK_CORP_ID / DINGTALK_CALLBACK_URL
- * 未配置时端点返回 503 + 明确提示（不静默失败）。
+ *   DINGTALK_APP_KEY / DINGTALK_APP_SECRET / DINGTALK_CORP_ID（三者缺一不可）
+ *   DINGTALK_CALLBACK_URL（可选兜底，缺省不配置）：回调地址按请求 Host 动态推导，
+ *   用哪个域名访问就回调到哪个域名（localhost/127.0.0.1/正式域名各回各的），
+ *   仅在取不到 Host 时才回退到 DINGTALK_CALLBACK_URL。
+ * 未配置（缺 APP_KEY/SECRET/CORP_ID）时端点返回 503 + 明确提示（不静默失败）。
  *
  * 钉钉通讯录同步（部门/用户批量落库 + 借调映射）依赖企业 access_token + 通讯录权限，
  * 属下一阶段；本文件先打通「登录 → unionId 唯一落库」闭环。
@@ -21,13 +24,14 @@ function env(name: string): string | undefined {
   return v && v.trim() !== '' ? v.trim() : undefined;
 }
 
-function config(): { appKey: string; appSecret: string; corpId: string; callbackUrl: string } | undefined {
+function config(): { appKey: string; appSecret: string; corpId: string; callbackUrl?: string } | undefined {
   const appKey = env('DINGTALK_APP_KEY');
   const appSecret = env('DINGTALK_APP_SECRET');
   const corpId = env('DINGTALK_CORP_ID');
+  // 回调地址非必需：动态推导为主（resolveCallbackUrl 按请求 Host 决定），缺省不配置。
   const callbackUrl = env('DINGTALK_CALLBACK_URL');
-  if (!appKey || !appSecret || !corpId || !callbackUrl) return undefined;
-  return { appKey, appSecret, corpId, callbackUrl };
+  if (!appKey || !appSecret || !corpId) return undefined;
+  return { appKey, appSecret, corpId, ...(callbackUrl !== undefined ? { callbackUrl } : {}) };
 }
 
 /** state 防 CSRF（MVP 内存态；生产应换服务端 session 存储） */
@@ -118,18 +122,18 @@ export interface DingtalkRoutesDeps {
 /**
  * 按请求动态推导回调地址（多主机：localhost / 127.0.0.1 / 局域网 IP / 生产域名）。
  * 优先 x-forwarded-host/proto（生产 nginx 会设置），否则回退 Host header；
- * 都取不到才用 DLC_CALLBACK_URL（显式兜底）。
+ * 都取不到才用 DINGTALK_CALLBACK_URL（显式兜底，可选）。
  */
 function resolveCallbackUrl(
   request: { headers: Record<string, unknown> },
-  fallback: string,
+  fallback?: string,
 ): string {
   const h = request.headers;
   const fwdHost = typeof h['x-forwarded-host'] === 'string' ? h['x-forwarded-host'] : '';
   const host = (fwdHost !== '' ? fwdHost : (typeof h.host === 'string' ? h.host : '')).trim();
   const fwdProto = typeof h['x-forwarded-proto'] === 'string' ? h['x-forwarded-proto'] : '';
   const proto = fwdProto !== '' ? fwdProto : 'http';
-  if (host === '') return fallback;
+  if (host === '') return fallback ?? '';
   return `${proto}://${host}/api/v1/auth/dingtalk/callback`;
 }
 
