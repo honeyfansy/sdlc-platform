@@ -45,6 +45,9 @@ import {
 export { cleanProjectSpecific };
 export * from './postgres-knowledge-repository.js';
 export * from './http-knowledge-library.js';
+// 按 space 路由装饰器（RoutingKnowledgeLibrary + KnowledgeRoute/Options/Error）：
+// 组合根据此让不同 team（space）走不同实现（http/Postgres），不改本文件接口与其余实现。
+export * from './routing-knowledge-library.js';
 
 /** 来源引用：支持契约#2 产物 artifactId（ArtifactRef.artifactId）或外部 URL / 文件名。 */
 export type KnowledgeSourceRef = string | ArtifactRef['artifactId'];

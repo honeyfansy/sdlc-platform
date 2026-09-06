@@ -18,6 +18,14 @@
  *                             接 PostgresKnowledgeLibrary；'http' → 注入 HttpKnowledgeLibrary 远端实现）
  *   DLC_KNOWLEDGE_HTTP_BASE   远端知识库 baseUrl（DLC_KNOWLEDGE_IMPL=http 时必填，缺失即 fail fast）
  *   DLC_KNOWLEDGE_HTTP_TOKEN  远端知识库 Bearer token（可选，DLC_KNOWLEDGE_IMPL=http 时生效）
+ *   DLC_KNOWLEDGE_HTTP_SPACES 按 space 分流清单（逗号分隔，如 flight,hotel；仅 DLC_KNOWLEDGE_IMPL=http
+ *                             生效）：清单内 space → HttpKnowledgeLibrary 远端（共用一个 http 实例，
+ *                             space 随 entry/writeBack/filter 透传远端），其余 space（含平台级
+ *                             dlc-learning 学习闭环，见 quality-archive submitOptimization）→
+ *                             PostgresKnowledgeLibrary fallback（RoutingKnowledgeLibrary 注入）。
+ *                             未设/空 → 全 space 走 http（等同该变量引入前行为）。
+ *                             dlc-learning 恒不参与 team 路由：即便列入清单也会被剥离并告警，固定走
+ *                             fallback —— 平台学习闭环不随团队路由漂移。
  *
  * 生产默认 Temporal 模式（Phase 1）：无状态、可横向扩展 —— 多副本 api 共享同一 Temporal + Postgres，
  * workflow 状态在 Temporal history（durable execution），断点续跑/防双跑由 Temporal 保证；
@@ -29,7 +37,12 @@
  */
 import { assemble } from './compose.js';
 import { buildApp } from './app.js';
-import { HttpKnowledgeLibrary, type KnowledgeLibrary } from '@dlc/knowledge-base';
+import {
+  HttpKnowledgeLibrary,
+  PostgresKnowledgeLibrary,
+  RoutingKnowledgeLibrary,
+  type KnowledgeLibrary,
+} from '@dlc/knowledge-base';
 
 const DEFAULT_DATABASE_URL = 'postgresql://dlc:dlc-dev-password@127.0.0.1:5432/dlc';
 
@@ -52,15 +65,28 @@ if (process.env.NODE_ENV === 'production' && !process.env.DLC_SESSION_SECRET) {
   process.exit(1);
 }
 
-// 知识库实现注入（三选一；其余 assemble 参数不变）：
+// 知识库实现注入（三选一 + 按 space 分流；其余 assemble 参数不变）：
 //   - DLC_KNOWLEDGE_IMPL 未设（缺省）→ 不传 knowledgeLibrary，compose 按 databaseUrl(pool)
 //     存在与否自动走 PostgresKnowledgeLibrary / InMemoryKnowledgeLibrary（生产 server 恒有 pool → Postgres）；
 //   - DLC_KNOWLEDGE_IMPL=http → 注入 HttpKnowledgeLibrary（远端知识库，KnowledgeLibrary 同接口，
 //     契约骨架见 @dlc/knowledge-base http-knowledge-library.ts），需配 DLC_KNOWLEDGE_HTTP_BASE
-//     （缺失即 fail fast 退出，防静默回退到本地库）；DLC_KNOWLEDGE_HTTP_TOKEN 可选 → Bearer 鉴权。
+//     （缺失即 fail fast 退出，防静默回退到本地库）；DLC_KNOWLEDGE_HTTP_TOKEN 可选 → Bearer 鉴权；
+//   - DLC_KNOWLEDGE_HTTP_SPACES（仅 impl=http 生效）→ 按 space 分流：清单内 space 走远端 http
+//     （共用一个 http 实例 —— space 由各方法的 entry/writeBack/list filter 透传远端，实例无
+//     space 状态，可安全共享；若未来远端需按 space 分不同 baseUrl 再改为每 space 一实例），
+//     其余 space 走 RoutingKnowledgeLibrary.fallback（PostgresKnowledgeLibrary，server 恒有
+//     databaseUrl）。平台级空间 dlc-learning（quality-archive 学习闭环写回）恒剥离出清单走
+//     fallback，保证平台学习不随 team 路由漂移。
 const knowledgeImpl = process.env.DLC_KNOWLEDGE_IMPL;
 const knowledgeHttpBase = process.env.DLC_KNOWLEDGE_HTTP_BASE;
 const knowledgeHttpToken = process.env.DLC_KNOWLEDGE_HTTP_TOKEN;
+// 逗号分隔 → trim → 去空；'dlc-learning' 恒不参与 team 路由（平台级空间固定走 fallback）。
+const configuredHttpSpaces = (process.env.DLC_KNOWLEDGE_HTTP_SPACES ?? '')
+  .split(',')
+  .map((s) => s.trim())
+  .filter((s) => s !== '');
+const pinnedToFallback = configuredHttpSpaces.includes('dlc-learning');
+const knowledgeHttpSpaces = configuredHttpSpaces.filter((s) => s !== 'dlc-learning');
 let knowledgeLibrary: KnowledgeLibrary | undefined;
 if (knowledgeImpl === 'http') {
   if (knowledgeHttpBase === undefined || knowledgeHttpBase.trim() === '') {
@@ -69,10 +95,29 @@ if (knowledgeImpl === 'http') {
     );
     process.exit(1);
   }
-  knowledgeLibrary = new HttpKnowledgeLibrary({
+  if (pinnedToFallback) {
+    console.warn(
+      '[@dlc/api] DLC_KNOWLEDGE_HTTP_SPACES 含 dlc-learning：平台级学习闭环固定走 fallback，已从远端路由剥离',
+    );
+  }
+  const httpLibrary = new HttpKnowledgeLibrary({
     baseUrl: knowledgeHttpBase,
     ...(knowledgeHttpToken !== undefined ? { token: knowledgeHttpToken } : {}),
   });
+  if (knowledgeHttpSpaces.length === 0) {
+    // 未配置分流清单 → 单 http 实例整体注入（等同 DLC_KNOWLEDGE_HTTP_SPACES 引入前行为）
+    knowledgeLibrary = httpLibrary;
+  } else {
+    // 按 space 分流：SPACES 内 space → http；其余（含 dlc-learning）→ Postgres fallback
+    knowledgeLibrary = new RoutingKnowledgeLibrary({
+      routes: knowledgeHttpSpaces.map((space) => ({ space, library: httpLibrary })),
+      fallback: new PostgresKnowledgeLibrary({ connectionString: databaseUrl }),
+    });
+  }
+} else if (configuredHttpSpaces.length > 0) {
+  console.warn(
+    '[@dlc/api] DLC_KNOWLEDGE_HTTP_SPACES 仅在 DLC_KNOWLEDGE_IMPL=http 时生效（当前未设，已忽略）',
+  );
 }
 
 const runtime = await assemble({

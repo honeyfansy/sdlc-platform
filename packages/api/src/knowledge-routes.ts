@@ -1,12 +1,24 @@
 /**
  * @dlc/api — 知识库路由（G-01 知识库 + G-21 知识导入，WBS 3.3 / 5.1.1）。
  *
- * 数据源 = @dlc/knowledge-base 的 KnowledgeLibrary 仓储（MVP InMemory，重启不持久；
- * Postgres 持久化在集成阶段按 @dlc/org 的 postgres 模式接入，见该包文件头 TODO）。
+ * 数据源 = @dlc/knowledge-base 的 KnowledgeLibrary 仓储（组合根 assemble/compose 注入：
+ * InMemory / Postgres / Http 或 RoutingKnowledgeLibrary 多实现，本文件只面向接口转发）。
+ *
+ * 按 space 分流（RoutingKnowledgeLibrary，见 @dlc/knowledge-base routing-knowledge-library.ts）：
+ *  不同 team（space）走不同实现（如机票 space→http、酒店 space→Postgres）。强制显式 space 仅
+ *  在**启用分流**时生效（判别 = asScopedKnowledgeLibrary 命中，即注入的是 RoutingKnowledgeLibrary）：
+ *  list/search 的 ?space= 必填（缺失 → 400），不做跨实现合并、不静默查默认。默认**单库部署**
+ *  （InMemory / Postgres / 单 Http，未注入 Routing）space 可选、向后兼容 —— 不带 ?space= 照常
+ *  list/search（单库无跨实现路由歧义）。
+ *  get(id) 接口无 space 参数 —— 带 space 上下文的调用（save 幂等读 / write-back update 校验）
+ *  走 scoped 适配：knowledgeLibrary 具备 getInSpace/searchInSpace（Routing 层 class 独有能力，
+ *  鸭子类型判别，非接口成员）时按显式 space 定位，否则退回接口方法（单库实现内可含多 space）。
  *
  * 路由清单：
- *   GET  /api/v1/knowledge                  → knowledgeLibrary.list()（支持 ?space= ?type=）
- *   GET  /api/v1/knowledge/search?q=        → knowledgeLibrary.search(q)（MVP 关键词检索，不接 embedding）
+ *   GET  /api/v1/knowledge                  → knowledgeLibrary.list({space,...})（?type= 可选；?space=：
+ *                                              分流模式必填（缺失 400）/ 单库可选缺省全库）
+ *   GET  /api/v1/knowledge/search?q=&space= → ?q= 必填；?space=：分流模式必填（Routing → searchInSpace），
+ *                                              单库可选（直接 search(q)，缺省可搜）
  *   POST /api/v1/knowledge                  → knowledgeLibrary.save(body)（整合内容 UPSERT）
  *   POST /api/v1/knowledge/write-back       → knowledgeLibrary.writeBack(body)（AI 写回三语义：
  *                                              add 新增 / update 覆盖 / merge 合并；永不物理删除）
@@ -37,6 +49,49 @@ export interface KnowledgeRoutesDeps {
   knowledgeLibrary: KnowledgeLibrary;
 }
 
+/**
+ * 「带显式 space 的窄能力」判别：RoutingKnowledgeLibrary 暴露 getInSpace / searchInSpace
+ * 两个 class 独有方法（**非 KnowledgeLibrary 接口成员**，接口签名未改动）。api 层用
+ * **鸭子类型（结构判别）**而非 instanceof —— 理由：
+ *  - 不 import 具体 class，api 保持面向接口（组合根依赖倒置，KnowledgeRoutesDeps 只依赖
+ *    KnowledgeLibrary 抽象，未来换成同样提供 scoped 能力的实现无需改判别处）；
+ *  - 能力判别基于「方法存在且可用」，比 class 血缘更贴合装饰器/代理形态。
+ * 判别失败（普通单库实现）→ 退回接口方法（search(q)/get(id)，其内部可自然覆盖全部 space）。
+ */
+interface ScopedKnowledgeLibrary extends KnowledgeLibrary {
+  getInSpace(space: string, id: string): Promise<KnowledgeEntry | undefined>;
+  searchInSpace(space: string, query: string): Promise<KnowledgeEntry[]>;
+}
+
+/** Routing 实例（同时具备两个 scoped 方法）→ ScopedKnowledgeLibrary；否则 undefined。 */
+function asScopedKnowledgeLibrary(lib: KnowledgeLibrary): ScopedKnowledgeLibrary | undefined {
+  const scoped = lib as Partial<ScopedKnowledgeLibrary>;
+  if (typeof scoped.getInSpace === 'function' && typeof scoped.searchInSpace === 'function') {
+    return scoped as ScopedKnowledgeLibrary;
+  }
+  return undefined;
+}
+
+/** 显式 space 的 get（save 幂等读 / write-back update 存在性校验用）：scoped → getInSpace，否则接口 get。 */
+async function scopedGet(
+  lib: KnowledgeLibrary,
+  space: string,
+  id: string,
+): Promise<KnowledgeEntry | undefined> {
+  const scoped = asScopedKnowledgeLibrary(lib);
+  return scoped !== undefined ? scoped.getInSpace(space, id) : lib.get(id);
+}
+
+/** 显式 space 的 search（强制 space 路由的检索用）：scoped → searchInSpace，否则接口 search。 */
+async function scopedSearch(
+  lib: KnowledgeLibrary,
+  space: string,
+  query: string,
+): Promise<KnowledgeEntry[]> {
+  const scoped = asScopedKnowledgeLibrary(lib);
+  return scoped !== undefined ? scoped.searchInSpace(space, query) : lib.search(query);
+}
+
 /** 请求体最小字段断言，避免 undefined 穿透（与 org-routes.requireString 同款）。 */
 function requireString(value: unknown, field: string): string {
   if (typeof value !== 'string' || value.trim() === '') {
@@ -65,10 +120,21 @@ export function registerKnowledgeRoutes(app: FastifyInstance, deps: KnowledgeRou
   app.get<{ Querystring: { space?: string; type?: string; page?: string; pageSize?: string } }>(
     '/api/v1/knowledge',
     async (request) => {
+      // 判别一次（避免重复 asScoped）：按 space 分流（RoutingKnowledgeLibrary）→ list 无 space
+      // 无法定位目标实现，?space= 必填（缺失 → 400）；单库部署 → space 可选，缺省不填（向后兼容）。
+      const scoped = asScopedKnowledgeLibrary(knowledgeLibrary);
+      let spacePart: { space: string } | undefined;
+      if (scoped !== undefined) {
+        // 分流模式：强制显式 space（跨实现合并 / 静默查默认均不允许）
+        spacePart = { space: requireString(request.query.space, 'space') };
+      } else if (request.query.space !== undefined) {
+        // 单库模式：传了 space 透传过滤（单库内按 space 过滤），缺省不填 = 全库列表
+        spacePart = { space: request.query.space };
+      }
       const page = Math.max(1, Number.parseInt(request.query.page ?? '1', 10) || 1);
       const pageSize = Math.min(100, Math.max(1, Number.parseInt(request.query.pageSize ?? '20', 10) || 20));
       const filter = {
-        ...(request.query.space !== undefined ? { space: request.query.space } : {}),
+        ...(spacePart !== undefined ? spacePart : {}),
         ...(request.query.type !== undefined ? { type: request.query.type } : {}),
       };
       const [items, total] = await Promise.all([
@@ -79,13 +145,21 @@ export function registerKnowledgeRoutes(app: FastifyInstance, deps: KnowledgeRou
     },
   );
 
-  app.get<{ Querystring: { q?: string } }>('/api/v1/knowledge/search', async (request) => {
-    const q = request.query.q;
-    if (q === undefined || q.trim() === '') {
-      throw Object.assign(new Error('q 必填'), { statusCode: 400 });
-    }
-    return knowledgeLibrary.search(q);
-  });
+  app.get<{ Querystring: { q?: string; space?: string } }>(
+    '/api/v1/knowledge/search',
+    async (request) => {
+      const q = requireString(request.query.q, 'q');
+      // 判别一次：单库部署 → space 可选（单库无跨实现路由歧义），直接接口 search(q)，
+      // 不传 ?space= 照常可搜（向后兼容）；按 space 分流 → ?space= 必填（缺失 → 400），
+      // Routing 实例走 scopedSearch（searchInSpace：resolve(space) 后转发）。
+      const scoped = asScopedKnowledgeLibrary(knowledgeLibrary);
+      if (scoped === undefined) {
+        return knowledgeLibrary.search(q);
+      }
+      const space = requireString(request.query.space, 'space');
+      return scopedSearch(knowledgeLibrary, space, q);
+    },
+  );
 
   app.post('/api/v1/knowledge', { preHandler: app.requireAuth }, async (request) => {
     const body = (request.body ?? {}) as {
@@ -107,7 +181,9 @@ export function registerKnowledgeRoutes(app: FastifyInstance, deps: KnowledgeRou
     const space = requireString(body.space, 'space');
     const sourceRef = requireString(body.sourceRef, 'sourceRef');
 
-    const existing = await knowledgeLibrary.get(id);
+    // UPSERT 幂等读：body 带显式 space —— Routing 实例下 get(id) 无 space 无法定位，
+    // 走 scopedGet（getInSpace(space, id)）读既有 createdAt；普通实现退回接口 get(id)。
+    const existing = await scopedGet(knowledgeLibrary, space, id);
     const entry: KnowledgeEntry = {
       id,
       title,
@@ -155,12 +231,13 @@ export function registerKnowledgeRoutes(app: FastifyInstance, deps: KnowledgeRou
     const sourceRef = requireString(body.sourceRef, 'sourceRef');
     const entryId = optionalString(body.entryId);
 
-    // update 目标必须存在（404 走 ApiResourceNotFoundError）；merge 缺省按 title+space 定位
+    // update 目标必须存在（404 走 ApiResourceNotFoundError）；merge 缺省按 title+space 定位。
+    // 存在性校验走 scopedGet（body.space 显式；Routing 实例下 get(entryId) 无 space 无法定位）。
     if (action === 'update') {
       if (entryId === undefined) {
         throw Object.assign(new Error('update 需要 entryId'), { statusCode: 400 });
       }
-      if ((await knowledgeLibrary.get(entryId)) === undefined) {
+      if ((await scopedGet(knowledgeLibrary, space, entryId)) === undefined) {
         throw new ApiResourceNotFoundError(`知识条目不存在: ${entryId}`);
       }
     }
