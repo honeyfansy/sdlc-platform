@@ -184,6 +184,12 @@ export interface AssembleOptions {
    *  配置/产物元数据/读模型/审计 + 质量档案/prompt 模板库/知识库/校验历史；不传（测试/内存模式）回退 InMemory。 */
   databaseUrl?: string;
   /**
+   * 知识库实现显式注入（可选，优先于 databaseUrl 推导）：传入即作为 knowledgeLibrary 装配，
+   * 用于 http 等外部实现（HttpKnowledgeLibrary 远端知识库，见 @dlc/knowledge-base）；缺省不传
+   * 时按 pool（databaseUrl）存在与否自动走 PostgresKnowledgeLibrary / InMemoryKnowledgeLibrary。
+   */
+  knowledgeLibrary?: KnowledgeLibrary;
+  /**
    * 项目 → 流程模板解析（FlowEngineOptions.resolveTemplate）。
    * 缺省：按 projectId 查 org 需求（Requirement.templateRefId/templateRefVersion）→ 查流程模板
    * 仓库（@dlc/orc-config TemplateRepository）返回对应 FlowTemplate；需求不存在 / 未选模板 /
@@ -361,10 +367,11 @@ export async function assemble(options: AssembleOptions = {}): Promise<ComposedR
   const promptLibrary: PromptLibrary = pool
     ? new PostgresPromptLibrary(pool)
     : new InMemoryPromptLibrary();
-  // 知识库（G-01，WBS 3.3）：pool 存在时接 PostgresKnowledgeLibrary（关键词 ILIKE + 本地语义近似）。
-  const knowledgeLibrary: KnowledgeLibrary = pool
-    ? new PostgresKnowledgeLibrary(pool)
-    : new InMemoryKnowledgeLibrary();
+  // 知识库（G-01，WBS 3.3）：显式注入（HttpKnowledgeLibrary 等外部实现）优先；
+  // 缺省 pool 存在时接 PostgresKnowledgeLibrary（关键词 ILIKE + 本地语义近似）。
+  const knowledgeLibrary: KnowledgeLibrary =
+    options.knowledgeLibrary ??
+    (pool ? new PostgresKnowledgeLibrary(pool) : new InMemoryKnowledgeLibrary());
 
   // ---- 依赖注入接线（单向无环）----
   // L3 评估器注册表：evaluatorRef → 评估器（真实 LLM / 确定性规则集）。配了 evaluatorRef 就必须可解析，

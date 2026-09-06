@@ -44,6 +44,7 @@ import {
 // re-export：cleanProjectSpecific 原本就是本包公共导出（清洗规则），保持公共面稳定。
 export { cleanProjectSpecific };
 export * from './postgres-knowledge-repository.js';
+export * from './http-knowledge-library.js';
 
 /** 来源引用：支持契约#2 产物 artifactId（ArtifactRef.artifactId）或外部 URL / 文件名。 */
 export type KnowledgeSourceRef = string | ArtifactRef['artifactId'];

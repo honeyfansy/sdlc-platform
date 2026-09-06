@@ -14,6 +14,10 @@
  *   DLC_TEMPORAL_TASK_QUEUE  workflow 所在 taskQueue（缺省 dlc-task-queue，与 @dlc/worker 注册
  *                            的 TEMPORAL_TASK_QUEUE 对齐，见 packages/worker/src/server.ts）
  *   DLC_TEMPORAL_NAMESPACE   namespace（缺省 'default'）
+ *   DLC_KNOWLEDGE_IMPL        知识库实现（缺省未设 → 走 compose 默认：按 DATABASE_URL 的 pool
+ *                             接 PostgresKnowledgeLibrary；'http' → 注入 HttpKnowledgeLibrary 远端实现）
+ *   DLC_KNOWLEDGE_HTTP_BASE   远端知识库 baseUrl（DLC_KNOWLEDGE_IMPL=http 时必填，缺失即 fail fast）
+ *   DLC_KNOWLEDGE_HTTP_TOKEN  远端知识库 Bearer token（可选，DLC_KNOWLEDGE_IMPL=http 时生效）
  *
  * 生产默认 Temporal 模式（Phase 1）：无状态、可横向扩展 —— 多副本 api 共享同一 Temporal + Postgres，
  * workflow 状态在 Temporal history（durable execution），断点续跑/防双跑由 Temporal 保证；
@@ -25,6 +29,7 @@
  */
 import { assemble } from './compose.js';
 import { buildApp } from './app.js';
+import { HttpKnowledgeLibrary, type KnowledgeLibrary } from '@dlc/knowledge-base';
 
 const DEFAULT_DATABASE_URL = 'postgresql://dlc:dlc-dev-password@127.0.0.1:5432/dlc';
 
@@ -47,11 +52,35 @@ if (process.env.NODE_ENV === 'production' && !process.env.DLC_SESSION_SECRET) {
   process.exit(1);
 }
 
+// 知识库实现注入（三选一；其余 assemble 参数不变）：
+//   - DLC_KNOWLEDGE_IMPL 未设（缺省）→ 不传 knowledgeLibrary，compose 按 databaseUrl(pool)
+//     存在与否自动走 PostgresKnowledgeLibrary / InMemoryKnowledgeLibrary（生产 server 恒有 pool → Postgres）；
+//   - DLC_KNOWLEDGE_IMPL=http → 注入 HttpKnowledgeLibrary（远端知识库，KnowledgeLibrary 同接口，
+//     契约骨架见 @dlc/knowledge-base http-knowledge-library.ts），需配 DLC_KNOWLEDGE_HTTP_BASE
+//     （缺失即 fail fast 退出，防静默回退到本地库）；DLC_KNOWLEDGE_HTTP_TOKEN 可选 → Bearer 鉴权。
+const knowledgeImpl = process.env.DLC_KNOWLEDGE_IMPL;
+const knowledgeHttpBase = process.env.DLC_KNOWLEDGE_HTTP_BASE;
+const knowledgeHttpToken = process.env.DLC_KNOWLEDGE_HTTP_TOKEN;
+let knowledgeLibrary: KnowledgeLibrary | undefined;
+if (knowledgeImpl === 'http') {
+  if (knowledgeHttpBase === undefined || knowledgeHttpBase.trim() === '') {
+    console.error(
+      '[@dlc/api] DLC_KNOWLEDGE_IMPL=http 时必须设置 DLC_KNOWLEDGE_HTTP_BASE（远端知识库地址）',
+    );
+    process.exit(1);
+  }
+  knowledgeLibrary = new HttpKnowledgeLibrary({
+    baseUrl: knowledgeHttpBase,
+    ...(knowledgeHttpToken !== undefined ? { token: knowledgeHttpToken } : {}),
+  });
+}
+
 const runtime = await assemble({
   ...(sidecarBaseUrl ? { sidecarBaseUrl } : {}),
   databaseUrl,
   gateManualStages: true, // 阶段 2 门控调度：manual 阶段等上传文档 + transitionStage 手动流转
   sessionSecret,
+  ...(knowledgeLibrary !== undefined ? { knowledgeLibrary } : {}),
   ...(temporalAddress !== ''
     ? {
         temporal: {
