@@ -46,6 +46,18 @@ import { checkGitEngineeringCompleteness, validateArchitectureSchema } from './g
 import { checkTestPassGate, validateTestResultReport } from './test-report.js';
 import type { L2Result, L2RuleInput } from './types.js';
 
+/** L2 已实现规则基名（无参数；供 gate-meta / UI 下拉与发布校验引用） */
+export const L2_RULE_IDS = [
+  'required-artifact-types',
+  'based-on-key',
+  'checksum-present',
+  'drift-check',
+  'ac-mapping-coverage',
+  'git-engineering-completeness',
+  'architecture-schema-valid',
+  'test-result-report',
+] as const;
+
 /** driftCheck 纯函数实际所需的最小输入（接缝 DriftCheckInput 的超集） */
 export type DriftCheckCore = Pick<DriftCheckInput, 'basedOn' | 'upstreamLatest'>;
 

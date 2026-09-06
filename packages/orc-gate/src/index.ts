@@ -18,7 +18,7 @@ export type { GateChainDeps } from './gate-chain.js';
 
 // L1 / L2
 export { runL1, L1_META_HEADER_SCHEMA, isContractVersionCompatible, requireReviewedGate } from './l1.js';
-export { driftCheck, runL2 } from './l2.js';
+export { driftCheck, runL2, L2_RULE_IDS } from './l2.js';
 
 // 缺口③ 门禁 hook 化：L1/L2/L3 封装成可组装校验 hook（pre/post 可挂，与 GateChain 并存：
 // GateChain=ArtifactRef 级全量校验，GateHook=string[] 级可组装校验）
@@ -71,8 +71,15 @@ export type {
   TestReportViolation,
 } from './test-report.js';
 
-// L3 评估器抽象 + 确定性 Mock + 证据链
-export { MockEvaluator, writeL3Evidence, MOCK_MODEL, MOCK_PROMPT_VERSION } from './l3.js';
+// L3 评估器抽象 + 确定性 Mock + 证据链 + evaluatorRef 分发解析器
+export {
+  MockEvaluator,
+  writeL3Evidence,
+  MOCK_MODEL,
+  MOCK_PROMPT_VERSION,
+  evaluatorRegistryFrom,
+} from './l3.js';
+export type { L3EvaluatorResolver } from './l3.js';
 export type { L3Evaluator } from './types.js';
 
 // L3 真实 LLM 评估器（任务 #5：GateChainImpl 注入 l3Evaluator 即接入真实 LLM；
@@ -97,6 +104,10 @@ export {
   createRuleBasedL3Evaluator,
   L3_RULES_V1,
   L3_RULES_V1_VERSION,
+  L3_RULES_REQUIREMENT_V1,
+  L3_RULES_REQUIREMENT_V1_VERSION,
+  L3_RULES_ARCHITECTURE_V1,
+  L3_RULES_ARCHITECTURE_V1_VERSION,
   RULE_BASED_MODEL,
   RULE_BASED_PROMPT_VERSION,
 } from './l3-rules.js';

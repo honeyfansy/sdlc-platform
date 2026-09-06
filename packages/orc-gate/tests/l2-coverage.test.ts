@@ -172,7 +172,7 @@ describe('GateChainImpl.run — 声明 ac-mapping-coverage 的端到端门禁', 
       artifacts: [mappingRef],
     }));
 
-    expect(report.l1?.passed).toBe(true);
+    expect(report.l1).toBeUndefined(); // 未配 L1 → 不跑 L1
     expect(report.decision).toBe('flag'); // report-only：最多 flag，不阻断
     expect(report.decidedBy).toBe('l2'); // 覆盖率是确定性 L2 检查
     expect(report.l2?.passed).toBe(false);

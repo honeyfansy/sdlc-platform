@@ -47,14 +47,34 @@ import {
   ensureArtifactMetaSchema,
 } from '@dlc/orc-artifact';
 import {
+  buildSeedGateProfiles,
   ConfigServiceImpl,
+  InMemoryGateProfileBindingRepository,
+  InMemoryGateProfileRepository,
   InMemoryTemplateRepository,
+  PostgresGateProfileBindingRepository,
+  PostgresGateProfileRepository,
   PostgresTemplateRepository,
   ensureFlowTemplateSchema,
+  ensureGateProfileSchema,
   getDefaultStageSchema,
+  type GateProfileBindingRepository,
+  type GateProfileRepository,
   type TemplateRepository,
 } from '@dlc/orc-config';
-import { GateChainImpl } from '@dlc/orc-gate';
+import {
+  createHttpLlmEvaluator,
+  evaluatorRegistryFrom,
+  GateChainImpl,
+  L3_RULES_ARCHITECTURE_V1,
+  L3_RULES_ARCHITECTURE_V1_VERSION,
+  L3_RULES_REQUIREMENT_V1,
+  L3_RULES_REQUIREMENT_V1_VERSION,
+  L3_RULES_V1,
+  L3_RULES_V1_VERSION,
+  RuleBasedL3Evaluator,
+  type L3Evaluator,
+} from '@dlc/orc-gate';
 import { HITLOrchestratorImpl } from '@dlc/orc-human';
 import {
   DEFAULT_TEMPLATE,
@@ -208,6 +228,10 @@ export interface ComposedRuntime {
    * 测试/集成阶段可注册非默认模板（缺省仅预置 DEFAULT_TEMPLATE）。
    */
   templateRepository: TemplateRepository;
+  /** 门禁配置单元仓储（GateProfile：多模板复用同一套 L1/L2/L3 配置） */
+  gateProfileRepository: GateProfileRepository;
+  /** 模板阶段 → 门禁配置单元绑定仓储（按 template id@version + stageId 锁定） */
+  gateProfileBindingRepository: GateProfileBindingRepository;
   /** 审计仓储（Postgres 时暴露给 api 查询日志；测试无 pool 时 undefined）。 */
   auditRepository?: AuditRepository;
   /** 产物质量档案（M-QA-01：BHS+成败记录 + 双周汇总；供后续路由查询）。 */
@@ -287,6 +311,7 @@ export async function assemble(options: AssembleOptions = {}): Promise<ComposedR
     await ensurePromptSchema(pool);
     await ensureKnowledgeSchema(pool);
     await ensureValidationHistorySchema(pool);
+    await ensureGateProfileSchema(pool);
   }
 
   // ---- 组织与需求管理域（用户/团队/成员/需求/阶段分配）----
@@ -306,7 +331,21 @@ export async function assemble(options: AssembleOptions = {}): Promise<ComposedR
     : new ArtifactStoreImpl(new InMemoryStorage());
   const repository = pool ? new PostgresTemplateRepository(pool) : new InMemoryTemplateRepository();
   await repository.save(DEFAULT_TEMPLATE); // bootstrap：active 模板入仓（Postgres UPSERT / 内存均幂等）
-  const configService = new ConfigServiceImpl({ repository });
+  // 门禁配置单元 + 模板阶段绑定（M0）：支持"多个模板的同一阶段复用同一套 L1/L2/L3 配置"。
+  const gateProfileRepository: GateProfileRepository = pool
+    ? new PostgresGateProfileRepository(pool)
+    : new InMemoryGateProfileRepository();
+  const gateProfileBindingRepository: GateProfileBindingRepository = pool
+    ? new PostgresGateProfileBindingRepository(pool)
+    : new InMemoryGateProfileBindingRepository();
+  for (const seed of buildSeedGateProfiles()) {
+    await gateProfileRepository.save(seed); // bootstrap：预置人机三阶段基础档（UPSERT 幂等）
+  }
+  const configService = new ConfigServiceImpl({
+    repository,
+    profileRepository: gateProfileRepository,
+    bindingRepository: gateProfileBindingRepository,
+  });
   // 观测：默认 FileJsonlSink（落盘 events/，可 DLC_OBS_EVENTS_DIR 覆盖）；
   // exporter 默认 Mock，设 DLC_OTLP_ENDPOINT 时自动切 HttpOtlpExporter（Langfuse OTLP 上报）。
   const observability = new ObservabilityImpl({});
@@ -328,7 +367,24 @@ export async function assemble(options: AssembleOptions = {}): Promise<ComposedR
     : new InMemoryKnowledgeLibrary();
 
   // ---- 依赖注入接线（单向无环）----
-  const gateChain = new GateChainImpl({ artifactStore, observability }); // l3Evaluator 缺省 MockEvaluator
+  // L3 评估器注册表：evaluatorRef → 评估器（真实 LLM / 确定性规则集）。配了 evaluatorRef 就必须可解析，
+  // 解析不到按只严不松报错（无 Mock 兜底）；真实 LLM 评估器缺 token/网络失败时其内部走旁路降级不阻断。
+  const l3Evaluators = new Map<string, L3Evaluator>();
+  l3Evaluators.set('evaluator/dev-l3', createHttpLlmEvaluator()); // 真实 LLM（develop 默认 L3）
+  l3Evaluators.set(`ruleset/l3-rules@${L3_RULES_V1_VERSION}`, new RuleBasedL3Evaluator(L3_RULES_V1));
+  l3Evaluators.set(
+    `ruleset/l3-rules@${L3_RULES_REQUIREMENT_V1_VERSION}`,
+    new RuleBasedL3Evaluator(L3_RULES_REQUIREMENT_V1),
+  );
+  l3Evaluators.set(
+    `ruleset/l3-rules@${L3_RULES_ARCHITECTURE_V1_VERSION}`,
+    new RuleBasedL3Evaluator(L3_RULES_ARCHITECTURE_V1),
+  );
+  const gateChain = new GateChainImpl({
+    artifactStore,
+    observability,
+    resolveEvaluator: evaluatorRegistryFrom(l3Evaluators),
+  });
   const hitlOrchestrator = new HITLOrchestratorImpl({ artifactStore, observability });
   const toolExecutor =
     options.toolExecutor ??
@@ -468,6 +524,8 @@ export async function assemble(options: AssembleOptions = {}): Promise<ComposedR
     org,
     agentProfileStore,
     templateRepository: repository,
+    gateProfileRepository,
+    gateProfileBindingRepository,
     auditRepository,
     qualityArchive,
     promptLibrary,

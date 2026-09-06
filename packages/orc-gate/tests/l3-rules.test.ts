@@ -189,7 +189,7 @@ describe('GateChain 注入 l3RuleSet — 接线（LLM 标志门禁：只标记�
 
     const report = await chain.run(input);
 
-    expect(report.l1?.passed).toBe(true);
+    expect(report.l1).toBeUndefined(); // 未配 L1 → 不跑 L1
     expect(report.l2?.passed).toBe(true);
     expect(report.l3?.flagged).toBe(true);
     expect(report.l3?.risk).toBe('high');

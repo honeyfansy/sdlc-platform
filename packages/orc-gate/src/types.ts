@@ -91,6 +91,11 @@ export interface L3EvaluationInput {
   basedOn: Record<string, string>;
   /** 上游产物引用（供评估器对照输入版本） */
   stageInputs: ArtifactRef[];
+  /**
+   * 产物内容（artifactId → 文本正文，Claim Check 解析结果；供语义规则 / 真实 LLM 评估内容）。
+   * 缺省 undefined = 未解析（评估器可回退到元数据面启发式）。
+   */
+  artifactContents?: Record<string, string>;
   projectId: string;
   stageId: string;
   traceId: string;

@@ -50,7 +50,11 @@ import {
   transitionStageBodySchema,
 } from './schemas.js';
 import type { OrgRepository } from '@dlc/org';
-import type { TemplateRepository } from '@dlc/orc-config';
+import type {
+  GateProfileBindingRepository,
+  GateProfileRepository,
+  TemplateRepository,
+} from '@dlc/orc-config';
 import type { PromptLibrary } from '@dlc/prompt-library';
 import type { KnowledgeLibrary } from '@dlc/knowledge-base';
 import type { RequirementLearningArchive } from '@dlc/quality-archive';
@@ -66,6 +70,7 @@ import { registerKnowledgeRoutes } from './knowledge-routes.js';
 import { registerApprovalRoutes } from './approval-routes.js';
 import { registerStageDocumentRoutes } from './stage-document-routes.js';
 import { registerLearningRoutes } from './learning-routes.js';
+import { registerGateProfileRoutes } from './gate-profile-routes.js';
 import { registerAuth } from './auth-hook.js';
 
 /** 路由注入的装配结果（来自 compose.assemble()）。 */
@@ -87,6 +92,10 @@ export interface AppDeps {
   auditRepository?: AuditRepository;
   /** flow 流程模板仓储（FlowTemplate CRUD + 发布数据源，见 org-routes.ts）。 */
   templateRepository: TemplateRepository;
+  /** 门禁配置单元仓储（GateProfile：多模板复用同一套 L1/L2/L3 配置） */
+  gateProfileRepository: GateProfileRepository;
+  /** 模板阶段 → 门禁配置单元绑定仓储（按 template id@version + stageId 锁定） */
+  gateProfileBindingRepository: GateProfileBindingRepository;
   /** 会话签名密钥（registerAuth 签发/校验 token；来自 assemble().sessionSecret）。 */
   sessionSecret: string;
   /** Agent Profile 配置存储（目录 + 默认链；内存 MVP，UI/API 读写）。 */
@@ -369,6 +378,15 @@ export async function buildApp(deps: AppDeps, options: BuildAppOptions = {}): Pr
   // =========================================================================
 
   registerKnowledgeRoutes(app, { knowledgeLibrary: deps.knowledgeLibrary });
+
+  // =========================================================================
+  // 门禁配置单元 + 模板阶段绑定（M0/M2：多模板复用同一套 L1/L2/L3 配置）
+  // =========================================================================
+
+  registerGateProfileRoutes(app, {
+    gateProfileRepository: deps.gateProfileRepository,
+    gateProfileBindingRepository: deps.gateProfileBindingRepository,
+  });
 
   // =========================================================================
   // G-15 高危操作审批单（WBS 7.2/5.6：待批队列 + 异步审批 + 审计）

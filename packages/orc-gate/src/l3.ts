@@ -27,6 +27,18 @@ import type {
 
 export type { L3Evaluator } from './types.js';
 
+/**
+ * 评估器解析器：evaluatorRef → L3Evaluator。
+ * GateConfig.l3.evaluatorRef 经此解析后按阶段/按 profile 分发不同评估器
+ * （mock / 规则集版本 / 真实 LLM）；解析不到时调用方回退构造时缺省评估器。
+ */
+export type L3EvaluatorResolver = (evaluatorRef: string) => L3Evaluator | undefined;
+
+/** 从 Map 构造解析器（组合根装配：register 各 evaluatorRef 的评估器实现） */
+export function evaluatorRegistryFrom(map: ReadonlyMap<string, L3Evaluator>): L3EvaluatorResolver {
+  return (evaluatorRef: string) => map.get(evaluatorRef);
+}
+
 /** Mock 评估器声明模型（防评估器漂移 F-406：真实接入后由实际模型替换） */
 export const MOCK_MODEL = 'mock-llm/deterministic-v1';
 /** Mock 评估提示词版本 */

@@ -36,7 +36,7 @@ import { isAcBaseline, isAcMapping } from './coverage.js';
 import type { CoverageSummary } from './coverage-gate.js';
 import { runL1 } from './l1.js';
 import { driftCheck as evaluateDrift, runL2 } from './l2.js';
-import { MockEvaluator, writeL3Evidence } from './l3.js';
+import { MockEvaluator, writeL3Evidence, type L3EvaluatorResolver } from './l3.js';
 import { RuleBasedL3Evaluator } from './l3-rules.js';
 import type { L3RuleSet } from './l3-rules.js';
 import { mergeBasedOn, mergeGateConfigs } from './merge-config.js';
@@ -52,6 +52,11 @@ export interface GateChainDeps {
   l3Evaluator?: L3Evaluator;
   /** 可选：L3 规则集注入 → 构造 RuleBasedL3Evaluator（LLM 标志门禁：只标记不阻断，规则集版本化） */
   l3RuleSet?: L3RuleSet;
+  /**
+   * 可选：evaluatorRef → L3Evaluator 解析器（按 GateConfig.l3.evaluatorRef 分发评估器）。
+   * 解析不到时回退缺省评估器（#evaluator）。缺省不注入 = 全程单一评估器（向后兼容）。
+   */
+  resolveEvaluator?: L3EvaluatorResolver;
 }
 
 /** GateReport.l2 附加覆盖率汇总（冻结契约无该字段，附加输出供 pipeline.json/Dashboard JSON 消费） */
@@ -61,14 +66,26 @@ export class GateChainImpl implements GateChain {
   readonly #store: ArtifactStore;
   readonly #obs: Observability;
   readonly #evaluator: L3Evaluator;
+  readonly #resolveEvaluator: L3EvaluatorResolver | undefined;
 
   constructor(deps: GateChainDeps) {
     this.#store = deps.artifactStore;
     this.#obs = deps.observability;
+    this.#resolveEvaluator = deps.resolveEvaluator;
     // 缺省行为保持：无 l3Evaluator 且无 l3RuleSet → MockEvaluator；
     // 注入 l3RuleSet → RuleBasedL3Evaluator（只标记不阻断，人裁决）
     this.#evaluator =
       deps.l3Evaluator ?? (deps.l3RuleSet ? new RuleBasedL3Evaluator(deps.l3RuleSet) : new MockEvaluator());
+  }
+
+  /** 按 evaluatorRef 选评估器。配了 resolveEvaluator 时，解析不到即视为配置错误（只严不松，无兜底）。 */
+  #evaluatorFor(evaluatorRef: string): L3Evaluator {
+    if (this.#resolveEvaluator !== undefined) {
+      const resolved = this.#resolveEvaluator(evaluatorRef);
+      if (resolved !== undefined) return resolved;
+      throw new Error(`L3 评估器未注册: '${evaluatorRef}'（配了 evaluatorRef 就必须可解析，不配才当没有）`);
+    }
+    return this.#evaluator;
   }
 
   /** 门禁责任链 L1→L2→L3：短路，返回 GateReport（decision/decidedBy/l1/l2/l3/evidenceRef） */
@@ -77,14 +94,18 @@ export class GateChainImpl implements GateChain {
     const eff = mergeGateConfigs(stageConfig.gates);
     const report: GateReport = { decision: 'pass', decidedBy: 'l1' };
 
-    // ================= L1：规范检查（确定性，短路） =================
-    const l1 = runL1(artifacts, eff.l1?.schema);
-    report.l1 = { passed: l1.passed, errors: l1.errors };
-    this.#emitGate(traceId, stageId, l1.passed ? 'pass' : 'block');
-    if (!l1.passed) {
-      report.decision = 'block';
-      report.decidedBy = 'l1';
-      return report; // 短路：不跑 L2/L3
+    // ================= L1：规范检查（确定性，短路；配了才 validate，不配就当没有） =================
+    // 仅当合并后的门禁配置含 L1（l1.schema 存在）时运行 L1（含 metaHeader 基础契约检查 + 额外 schema）。
+    // 未配置 L1 → 跳过 L1，不做任何兜底校验。
+    if (eff.l1 !== undefined) {
+      const l1 = runL1(artifacts, eff.l1.schema);
+      report.l1 = { passed: l1.passed, errors: l1.errors };
+      this.#emitGate(traceId, stageId, l1.passed ? 'pass' : 'block');
+      if (!l1.passed) {
+        report.decision = 'block';
+        report.decidedBy = 'l1';
+        return report; // 短路：不跑 L2/L3
+      }
     }
 
     // ================= L2：规则检查（确定性，短路） =================
@@ -127,11 +148,23 @@ export class GateChainImpl implements GateChain {
     }
 
     const basedOn = mergeBasedOn(artifacts);
+    // 解析产物内容（Claim Check → 文本）供语义规则 / 真实 LLM 评估内容；解析失败逐个跳过（旁路）。
+    const artifactContents: Record<string, string> = {};
+    for (const a of artifacts) {
+      try {
+        const { content } = await this.#store.resolve(a);
+        artifactContents[a.artifactId] =
+          typeof content === 'string' ? content : Buffer.from(content).toString('utf8');
+      } catch {
+        // 内容不可解析：跳过，评估器回退元数据面启发式。
+      }
+    }
     const l3Input: L3EvaluationInput = {
       evaluatorRef: eff.l3.evaluatorRef,
       artifacts,
       basedOn,
       stageInputs: stageContext.stageInputs,
+      ...(Object.keys(artifactContents).length > 0 ? { artifactContents } : {}),
       projectId,
       stageId,
       traceId,
@@ -139,7 +172,7 @@ export class GateChainImpl implements GateChain {
 
     let evaluation: L3Evaluation;
     try {
-      evaluation = await this.#evaluator.evaluate(l3Input);
+      evaluation = await this.#evaluatorFor(eff.l3.evaluatorRef).evaluate(l3Input);
     } catch (err) {
       const msg = err instanceof Error ? err.message : String(err);
       this.#emitGate(traceId, stageId, 'error');

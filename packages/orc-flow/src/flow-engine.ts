@@ -83,7 +83,7 @@ import type {
   TemplateRef,
   TraceEvent,
 } from '@dlc/contracts';
-import { shouldRequestHumanGate } from '@dlc/contracts';
+import { CONTRACT_VERSION, shouldRequestHumanGate } from '@dlc/contracts';
 import { createHash } from 'node:crypto';
 import { DEFAULT_TEMPLATE } from './default-template.js';
 import {
@@ -594,8 +594,59 @@ export class FlowEngineImpl implements FlowEngine {
       }
     }
 
-    // 通过 → done（manual 阶段无 AI 产物，artifacts 空）。
-    runtime.stages[input.stageId] = this.machine.complete({ ...running, artifacts: [] }, now);
+    // ---- 真 L1/L2/L3 门禁（GateChain，挂载点：人上传文档后流转）：manual 阶段配置了 gates 时，
+    // 把本阶段文档派生为 ArtifactRef 跑 GateChain 责任链（block → 阻断流转；pass/flag → 放行，flag 留痕标红）。
+    let gateArtifacts: ArtifactRef[] = [];
+    if ((cfg.gates ?? []).length > 0) {
+      const ctx = await this.buildStageContext(runtime, input.stageId);
+      const docs = await this.collectStageDocuments(runtime, input.stageId);
+      gateArtifacts = this.buildRefsFromDocs(docs, input.stageId);
+      // 落产物内容到 ArtifactStore（Claim Check），使 L2/L3 内容规则与真实 LLM 能 resolve 正文；
+      // 失败静默降级为"内容不可解析"，门禁回退元数据面启发式（旁路不阻断）。
+      for (let i = 0; i < gateArtifacts.length; i++) {
+        const ref = gateArtifacts[i]!;
+        const content = docs[i]?.content;
+        if (content !== undefined) {
+          try {
+            await this.artifactStore.put({ ref, content });
+          } catch {
+            // 旁路：内容落库失败不阻断门禁判定（与 evidence 写入同风格）。
+          }
+        }
+      }
+      const report = await this.gateChain.run({
+        projectId: runtime.projectId,
+        stageId: input.stageId,
+        stageConfig: cfg,
+        stageContext: ctx,
+        artifacts: gateArtifacts,
+        traceId: ctx.traceId,
+      });
+      if (report.decision === 'block') {
+        runtime.stages[input.stageId] = this.machine.block(
+          running,
+          { code: 'GATE_BLOCKED', reason: this.gateReportReason(report), retryable: true },
+          now,
+        );
+        await this.emit(runtime, 'gate', input.stageId, 'blocked', { decidedBy: report.decidedBy });
+        await this.recordValidation(runtime, input.stageId, {
+          outcome: 'block',
+          violations: this.gateReportViolations(report),
+          decidedBy: report.decidedBy,
+        });
+        await this.emit(runtime, 'stage-end', input.stageId, 'blocked');
+        await this.persist(runtime);
+        return;
+      }
+      await this.recordValidation(runtime, input.stageId, {
+        outcome: report.decision === 'flag' ? 'flag' : 'pass',
+        violations: this.gateReportViolations(report),
+        decidedBy: report.decidedBy,
+      });
+    }
+
+    // 通过 → done（manual 阶段无 AI 产物；配置门禁时把派生 ArtifactRef 落为阶段产物供下游 based_on/drift 对齐）。
+    runtime.stages[input.stageId] = this.machine.complete({ ...running, artifacts: gateArtifacts }, now);
     await this.emit(runtime, 'stage-end', input.stageId, 'done');
     await this.audit(runtime, { action: 'stage-done', actor: 'human', stageId: input.stageId });
     // 任一自检发生（prev 或 post）即留痕 pass（单条记录，缺口⑤）。
@@ -608,6 +659,63 @@ export class FlowEngineImpl implements FlowEngine {
     }
     await this.advance(runtime);
     await this.persist(runtime);
+  }
+
+  /** manual 阶段文档 → ArtifactRef（L1 基础契约检查 + 下游 based_on/drift 对齐的最小产物形态） */
+  private buildRefsFromDocs(
+    docs: { stageId: string; title: string; content: string }[],
+    stageId: string,
+  ): ArtifactRef[] {
+    const type = this.docRefType(stageId);
+    const now = this.now();
+    return docs.map((d) => {
+      const checksum = createHash('sha256').update(d.content, 'utf8').digest('hex');
+      const artifactId = `stage-doc:${stageId}:${checksum.slice(0, 12)}`;
+      return {
+        artifactId,
+        type,
+        stage: stageId,
+        version: 'v1',
+        uri: `stage-doc://${stageId}/${artifactId}`,
+        checksum,
+        metaHeader: {
+          type,
+          stage: stageId,
+          generated_at: now,
+          contractVersion: CONTRACT_VERSION,
+          based_on: {},
+        },
+      };
+    });
+  }
+
+  /** 阶段 → 产物 type（文档驱动 SDLC：prepare 归类 doc；需求/架构/测试按其产物语义） */
+  private docRefType(stageId: string): ArtifactRef['type'] {
+    switch (stageId) {
+      case 'requirement':
+        return 'req-doc';
+      case 'architecture':
+        return 'arch-doc';
+      case 'test-case':
+        return 'test-case';
+      case 'test-strategy':
+        return 'test-strategy';
+      case 'develop':
+        return 'code';
+      default:
+        return 'doc';
+    }
+  }
+
+  /** 门禁报告违规明细（L1 errors + L2 violations） */
+  private gateReportViolations(report: GateReport): string[] {
+    return [...(report.l1?.errors ?? []), ...(report.l2?.violations ?? [])];
+  }
+
+  /** 门禁阻断理由（人可读） */
+  private gateReportReason(report: GateReport): string {
+    const v = this.gateReportViolations(report);
+    return `[${report.decidedBy}] ${v.join('; ') || '门禁未通过'}`;
   }
 
   /** 读上游阶段（dependsOn）人上传的文档正文（B2：transitionStage 前置校验，prev hooks 查上游文档）。 */

@@ -16,8 +16,14 @@ import type {
   ResolveStageConfigInput,
   ValidationResult,
 } from '@dlc/contracts-internal';
-import type { FlowTemplate, StageConfig, StageConfigOverride, StageNode } from '@dlc/contracts';
+import type { FlowTemplate, GateConfig, StageConfig, StageConfigOverride, StageNode } from '@dlc/contracts';
 import { ConfigError } from './errors.js';
+import {
+  latestProfile,
+  type GateProfileBinding,
+  type GateProfileBindingRepository,
+  type GateProfileRepository,
+} from './gate-profile.js';
 import { composeGlobalBaselineGate, mergeHumanGate, strictMergeGates } from './merger.js';
 import {
   DEFAULT_GLOBAL_TEMPLATE_ID,
@@ -35,15 +41,51 @@ export interface ConfigServiceImplOptions {
   repository: TemplateRepository;
   /** 全局底线模板 id（默认 global/dlc-default；仓库无该 id 的 global 模板时回退内置默认模板） */
   globalBaselineId?: string;
+  /** 门禁配置单元仓储（可选；缺省 = 不支持 profile 绑定，行为与旧版一致） */
+  profileRepository?: GateProfileRepository;
+  /** 模板阶段绑定仓储（可选；缺省 = 不支持 profile 绑定，行为与旧版一致） */
+  bindingRepository?: GateProfileBindingRepository;
 }
 
 export class ConfigServiceImpl implements ConfigService {
   private readonly repository: TemplateRepository;
   private readonly globalBaselineId: string;
+  private readonly profileRepository: GateProfileRepository | undefined;
+  private readonly bindingRepository: GateProfileBindingRepository | undefined;
 
   constructor(options: ConfigServiceImplOptions) {
     this.repository = options.repository;
     this.globalBaselineId = options.globalBaselineId ?? DEFAULT_GLOBAL_TEMPLATE_ID;
+    this.profileRepository = options.profileRepository;
+    this.bindingRepository = options.bindingRepository;
+  }
+
+  /** 展开某阶段绑定：取 profile（锁定版本或最新版本）的门禁配置；缺失 → PROFILE_NOT_FOUND */
+  private async resolveBoundProfileGate(
+    binding: GateProfileBinding,
+    stageId: string,
+  ): Promise<GateConfig> {
+    if (this.profileRepository === undefined) {
+      throw new ConfigError(
+        'PROFILE_REPOSITORY_UNAVAILABLE',
+        `阶段 ${stageId} 配置了门禁配置单元绑定（profile=${binding.profileId}），但未注入 profile 仓储`,
+      );
+    }
+    const profile =
+      binding.profileVersion !== undefined
+        ? await this.profileRepository.get(binding.profileId, binding.profileVersion)
+        : await latestProfile(this.profileRepository, binding.profileId);
+    if (profile === undefined) {
+      const ref =
+        binding.profileVersion !== undefined
+          ? `${binding.profileId}@${binding.profileVersion}`
+          : `${binding.profileId}（当前最新）`;
+      throw new ConfigError(
+        'PROFILE_NOT_FOUND',
+        `阶段 ${stageId} 绑定的门禁配置单元 ${ref} 不存在，无法生成快照`,
+      );
+    }
+    return profile.gates;
   }
 
   // =========================================================================
@@ -77,6 +119,15 @@ export class ConfigServiceImpl implements ConfigService {
 
     const stageConfigs: Record<string, StageConfig> = {};
     const nodes: StageNode[] = [];
+
+    // 模板阶段 → 门禁配置单元绑定（按引用模板 id@version 锁定；未注入绑定仓储 → 空，行为同旧版）
+    const bindingsByStage = new Map<string, GateProfileBinding>();
+    if (this.bindingRepository !== undefined) {
+      const bindings = await this.bindingRepository.listByTemplate(referenced.id, referenced.version);
+      for (const binding of bindings) {
+        bindingsByStage.set(binding.stageId, binding);
+      }
+    }
 
     for (const node of referenced.nodes) {
       const libDef = STAGE_LIBRARY[node.libraryRef];
@@ -117,9 +168,13 @@ export class ConfigServiceImpl implements ConfigService {
         refNode?.config?.postHooks ??
         globalNode?.config?.postHooks;
 
-      // ---- 门禁只严不松（F-1002：global 底线 → team/引用 → project）----
+      // ---- 门禁只严不松（F-1002：global 底线 → 绑定 profile → team/引用节点 → project）----
       const baselineGate = composeGlobalBaselineGate(libDef.defaultGates, globalNode?.config?.gates);
+      const binding = bindingsByStage.get(node.stageId);
+      const profileGate =
+        binding === undefined ? undefined : await this.resolveBoundProfileGate(binding, node.stageId);
       const mergedGates = strictMergeGates(baselineGate, [
+        profileGate,
         refNode?.config?.gates,
         projectNode?.config?.gates,
       ]);

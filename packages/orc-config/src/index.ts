@@ -18,3 +18,5 @@ export * from './merger.js';
 export * from './validator.js';
 export * from './config-service.js';
 export * from './postgres-template-repository.js';
+export * from './gate-profile.js';
+export * from './postgres-gate-profile-repository.js';

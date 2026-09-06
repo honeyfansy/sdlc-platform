@@ -22,7 +22,11 @@ export type ConfigErrorCode =
   /** resolveStageConfig 找不到 stageId */
   | 'STAGE_NOT_FOUND'
   /** 节点引用了阶段库之外的 libraryRef（F-1000a：团队只组装不新建） */
-  | 'INVALID_LIBRARY_REF';
+  | 'INVALID_LIBRARY_REF'
+  /** 门禁配置单元绑定引用的 profile（id@version 或最新）不存在 */
+  | 'PROFILE_NOT_FOUND'
+  /** 配置了绑定仓储但未注入 profile 仓储（配置装配缺失） */
+  | 'PROFILE_REPOSITORY_UNAVAILABLE';
 
 export class ConfigError extends Error {
   readonly code: ConfigErrorCode;

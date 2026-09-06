@@ -38,6 +38,7 @@ import {
 import { fmtLocalTimeShort } from '@/utils/time';
 import { getErrorMessage } from '@/utils/error';
 import { FLOW_LIBRARY_IDS, FLOW_LIBRARY_LABELS, STAGE_IDS, stageLabel } from '@/utils/stages';
+import GateProfileManager from './GateProfileManager';
 
 /**
  * 配置台：org RequirementTemplate + flow FlowTemplate 双区块。
@@ -863,6 +864,11 @@ export default function Config() {
           key: 'flow',
           label: '流程模板（FlowTemplate）',
           children: <FlowTemplateManager />,
+        },
+        {
+          key: 'gate',
+          label: '门禁配置单元',
+          children: <GateProfileManager />,
         },
       ]}
     />

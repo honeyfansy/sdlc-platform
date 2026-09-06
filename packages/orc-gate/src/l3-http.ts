@@ -201,6 +201,9 @@ export function buildHttpLlmPrompt(input: L3EvaluationInput): string {
     )
     .join('\n');
   const stageInputLines = input.stageInputs.map((a) => `- ${a.artifactId}@${a.version}`).join('\n');
+  const contentLines = Object.entries(input.artifactContents ?? {})
+    .map(([artifactId, content]) => `--- content of ${artifactId} ---\n${content}`)
+    .join('\n');
   return `Evaluate this stage for the L3 gate.
 stageId: ${input.stageId}
 projectId: ${input.projectId}
@@ -210,7 +213,9 @@ basedOn (upstream input version snapshot): ${JSON.stringify(input.basedOn)}
 artifacts produced in this stage:
 ${artifactLines || '(none)'}
 upstream stage inputs:
-${stageInputLines || '(none)'}`;
+${stageInputLines || '(none)'}
+artifact contents:
+${contentLines || '(none)'}`;
 }
 
 /** 从 LLM content 里提取 JSON 对象（容忍 ```json 围栏 / 前后杂文）。 */
