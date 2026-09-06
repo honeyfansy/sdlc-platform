@@ -448,6 +448,10 @@ export interface StageContext {
      */
     modelId: string;
   };
+  /**
+   * test-strategy 阶段两拍第一拍粗筛的测试代码接入意图：none=不产测试代码/不接 git（缺省，缺字段即 none）；automation=意向产出自动化/E2E 测试代码，由 test-case 产出期以 gitRef 最终绑定。由编排层从上游 test-strategy stage-state 透传，供 sidecar 决定是否走 git 侧车。
+   */
+  testCodeIntent?: 'none' | 'automation';
   traceId: string;
 }
 /**

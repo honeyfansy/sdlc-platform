@@ -1,7 +1,7 @@
 {
   "contractVersion": "3.2.0",
   "schema": "flow-template.schema.json",
-  "capturedAt": "2026-09-06T08:19:39.186Z",
+  "capturedAt": "2026-09-06T09:03:34.449Z",
   "signature": {
     "type": "object",
     "required": [

@@ -422,6 +422,11 @@ class AgentProfile(BaseModel):
     )
 
 
+class TestCodeIntent(Enum):
+    NONE = 'none'
+    AUTOMATION = 'automation'
+
+
 class Audience(Enum):
     AI = 'ai'
     HUMAN = 'human'
@@ -511,11 +516,6 @@ class Status2(Enum):
     FAILED = 'FAILED'
     GATE_BLOCKED = 'GATE_BLOCKED'
     NEEDS_REVIEW = 'NEEDS_REVIEW'
-
-
-class TestCodeIntent(Enum):
-    NONE = 'none'
-    AUTOMATION = 'automation'
 
 
 class StageSchemaDefinition(BaseModel):
@@ -723,6 +723,10 @@ class StageContext(BaseModel):
     agentProfile: AgentProfile | None = Field(
         None,
         description='本次执行选定的 Agent Profile（编排层解析的唯一决议：profileId=agent+model 原子绑定；缺省=未解析，sidecar 回落全局 env 默认）',
+    )
+    testCodeIntent: TestCodeIntent | None = Field(
+        None,
+        description='test-strategy 阶段两拍第一拍粗筛的测试代码接入意图：none=不产测试代码/不接 git（缺省，缺字段即 none）；automation=意向产出自动化/E2E 测试代码，由 test-case 产出期以 gitRef 最终绑定。由编排层从上游 test-strategy stage-state 透传，供 sidecar 决定是否走 git 侧车。',
     )
     traceId: constr(pattern=r'^[0-9a-fA-F]{32}$')
 
