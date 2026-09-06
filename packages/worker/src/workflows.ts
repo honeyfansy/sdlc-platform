@@ -584,14 +584,20 @@ export async function sdlcPipelineWorkflow(input: PipelineWorkflowInput): Promis
       // S2：gitRef（develop 等 git 产物阶段的 GitLab 分支引用）与 artifacts **独立落态**——
       // develop 改 git 产物模式后 artifacts=[] 但 gitRef 有值，不能因 artifacts.length>0
       // 门槛而丢 gitRef（否则看板/评审拿不到分支卡片）。
+      // ADR-002 行动11：testCodeIntent（test-strategy 两拍第一拍粗筛意图）与 gitRef 同理独立
+      // 落态 —— sidecar 只在 test-strategy SUCCESS 产出上声明该字段，落态仅当 result 携带
+      // （result.testCodeIntent !== undefined）才写入，保持 StageState.testCodeIntent optional
+      // （缺字段 = none 语义，存量/非 test-strategy 阶段零影响）。
       const landedOk = next.status === 'needs-review' || next.status === 'done';
       if (landedOk) {
         const withArtifacts =
           result.artifacts.length > 0 ? { ...next, artifacts: result.artifacts } : next;
+        const withGitRef =
+          result.gitRef !== undefined ? { ...withArtifacts, gitRef: result.gitRef } : withArtifacts;
         stages[stageId] =
-          result.gitRef !== undefined
-            ? { ...withArtifacts, gitRef: result.gitRef }
-            : withArtifacts;
+          result.testCodeIntent !== undefined
+            ? { ...withGitRef, testCodeIntent: result.testCodeIntent }
+            : withGitRef;
       } else {
         stages[stageId] = next;
       }
@@ -701,12 +707,24 @@ export async function sdlcPipelineWorkflow(input: PipelineWorkflowInput): Promis
     return { templateRef: snapshot.templateRef, gates: [] };
   }
 
-  /** 组装 StageContext（上游 done 阶段产物作为 stageInputs；traceId = workflowId:stageId）。 */
+  /**
+   * 组装 StageContext（上游 done 阶段产物作为 stageInputs；traceId = workflowId:stageId）。
+   * ADR-002 行动11：test-strategy 两拍第一拍粗筛的 testCodeIntent 需透传给下游（test-case 等
+   * 决定是否走 git 侧车）—— 扫描 dependsOn 上游 stage-state，取**首个**（dependsOn 声明序）
+   * done 且 testCodeIntent !== undefined 的上游，其值填入返回 ctx 的 testCodeIntent 字段
+   * （camelCase，与 StageContext 契约一致）；上游无/缺失 → 不填（sidecar 回落 env / 默认 none）。
+   */
   function buildStageContext(stageId: string): StageContext {
     const stageInputs: StageContext['stageInputs'] = [];
+    let upstreamTestCodeIntent: StageState['testCodeIntent'];
     for (const dep of nodes.get(stageId)?.dependsOn ?? []) {
       const upstream = stages[dep.nodeId];
-      if (upstream?.status === 'done') stageInputs.push(...upstream.artifacts);
+      if (upstream?.status === 'done') {
+        stageInputs.push(...upstream.artifacts);
+        if (upstreamTestCodeIntent === undefined && upstream.testCodeIntent !== undefined) {
+          upstreamTestCodeIntent = upstream.testCodeIntent;
+        }
+      }
     }
     return {
       projectId,
@@ -714,6 +732,7 @@ export async function sdlcPipelineWorkflow(input: PipelineWorkflowInput): Promis
       // 与 orc-flow 同款 as 断言，集成阶段裁决是否放宽（见 packages/worker/REPORT.md）。
       stageId: stageId as StageContext['stageId'],
       stageInputs,
+      ...(upstreamTestCodeIntent !== undefined ? { testCodeIntent: upstreamTestCodeIntent } : {}),
       ...(input.agentProfiles?.[stageId] !== undefined
         ? { agentProfile: input.agentProfiles[stageId] }
         : {}),
