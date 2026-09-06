@@ -58,24 +58,9 @@ function nextVersion(existing: StageDocument[], docKey: string): string {
   return `v${max + 1}`;
 }
 
-/** 注册阶段文档路由（在 buildApp 内调用，见 app.ts）。 */
-
 /**
- * 文档类型（docType/docKey/docName）归一化：旧数据（无字段）→ docType='default'、docKey=id、
- * docName=title；新数据缺省 docKey=新 uuid（新建篇）。
+ * 注册阶段文档路由（在 buildApp 内调用，见 app.ts）。
  */
-function normalizeDocMeta(
-  existing: StageDocument[],
-  input: { docType?: string; docKey?: string; docName?: string; title: string; id: string },
-): { docType: string; docKey: string; docName: string } {
-  const docType = input.docType?.trim() || 'default';
-  // 未传 docKey = 新建篇（新 uuid）；传了 = 追加版本（校验该篇在本阶段已存在？宽松：无则当新建）
-  const docKey = input.docKey?.trim() || uuid();
-  // docName：上传=文件名（前端回填）；粘贴=自定义标题；仍缺省回退 title（旧客户端兼容）
-  const docName = input.docName?.trim() || input.title.trim() || docKey;
-  void existing;
-  return { docType, docKey, docName };
-}
 export function registerStageDocumentRoutes(
   app: FastifyInstance,
   deps: StageDocumentRoutesDeps,
