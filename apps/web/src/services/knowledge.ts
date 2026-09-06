@@ -86,9 +86,12 @@ export function listKnowledgePage(
   return dlcRequest<KnowledgePage>(`/api/v1/knowledge?${qs.toString()}`, { method: 'GET' });
 }
 
-/** GET /api/v1/knowledge/search?q=：关键词检索（MVP 命中 title/content/tags）。 */
-export function searchKnowledge(q: string): Promise<KnowledgeEntry[]> {
-  return dlcRequest<KnowledgeEntry[]>(`/api/v1/knowledge/search?q=${encodeURIComponent(q)}`, {
+/** GET /api/v1/knowledge/search?q=&space=：关键词检索（MVP 命中 title/content/tags）。
+ *  space 可选：非空时拼 &space=（分流模式必填 / 单库模式后端忽略、缺省可搜，向后兼容）。 */
+export function searchKnowledge(q: string, space?: string): Promise<KnowledgeEntry[]> {
+  const qs = new URLSearchParams({ q });
+  if (space !== undefined && space.trim() !== '') qs.set('space', space.trim());
+  return dlcRequest<KnowledgeEntry[]>(`/api/v1/knowledge/search?${qs.toString()}`, {
     method: 'GET',
   });
 }
@@ -103,9 +106,15 @@ export function writeBackKnowledge(input: KnowledgeWriteBack): Promise<Knowledge
   return dlcRequest<KnowledgeEntry>('/api/v1/knowledge/write-back', { method: 'POST', data: input });
 }
 
-/** GET /api/v1/knowledge/import-queue：导入队列（原始记录，只读）。 */
-export function getImportQueue(): Promise<KnowledgeImportItem[]> {
-  return dlcRequest<KnowledgeImportItem[]>('/api/v1/knowledge/import-queue', { method: 'GET' });
+/** GET /api/v1/knowledge/import-queue：导入队列（原始记录，只读）。space 可选：非空时拼 ?space= 过滤队列。 */
+export function getImportQueue(space?: string): Promise<KnowledgeImportItem[]> {
+  const suffix =
+    space !== undefined && space.trim() !== ''
+      ? `?space=${encodeURIComponent(space.trim())}`
+      : '';
+  return dlcRequest<KnowledgeImportItem[]>(`/api/v1/knowledge/import-queue${suffix}`, {
+    method: 'GET',
+  });
 }
 
 /** POST /api/v1/knowledge/import：提交导入清单（返回入队 id 列表）。 */
@@ -113,17 +122,23 @@ export function submitKnowledgeImport(items: KnowledgeImportItem[]): Promise<str
   return dlcRequest<string[]>('/api/v1/knowledge/import', { method: 'POST', data: { items } });
 }
 
-/** POST /api/v1/knowledge/import/approve：人工 Gate 批准入库（返回入库条目）。 */
-export function approveKnowledgeImport(ids: string[]): Promise<KnowledgeEntry[]> {
+/** POST /api/v1/knowledge/import/approve：人工 Gate 批准入库（返回入库条目）。
+ *  space 可选：非空时作为 body.space 一并提交（分流模式下批准需显式 space 定位目标实现）。 */
+export function approveKnowledgeImport(ids: string[], space?: string): Promise<KnowledgeEntry[]> {
+  const hasSpace = space !== undefined && space.trim() !== '';
   return dlcRequest<KnowledgeEntry[]>('/api/v1/knowledge/import/approve', {
     method: 'POST',
-    data: { ids },
+    data: hasSpace ? { ids, space: space.trim() } : { ids },
   });
 }
 
-/** GET /api/v1/knowledge/import/sample-audit：10% 抽检清单（按 id 哈希确定性取样）。 */
-export function sampleAuditKnowledge(): Promise<KnowledgeImportItem[]> {
-  return dlcRequest<KnowledgeImportItem[]>('/api/v1/knowledge/import/sample-audit', {
+/** GET /api/v1/knowledge/import/sample-audit：10% 抽检清单（按 id 哈希确定性取样）。space 可选：非空时拼 ?space= 限定抽检范围。 */
+export function sampleAuditKnowledge(space?: string): Promise<KnowledgeImportItem[]> {
+  const suffix =
+    space !== undefined && space.trim() !== ''
+      ? `?space=${encodeURIComponent(space.trim())}`
+      : '';
+  return dlcRequest<KnowledgeImportItem[]>(`/api/v1/knowledge/import/sample-audit${suffix}`, {
     method: 'GET',
   });
 }

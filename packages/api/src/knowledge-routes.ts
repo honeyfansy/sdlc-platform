@@ -13,6 +13,9 @@
  *  get(id) 接口无 space 参数 —— 带 space 上下文的调用（save 幂等读 / write-back update 校验）
  *  走 scoped 适配：knowledgeLibrary 具备 getInSpace/searchInSpace（Routing 层 class 独有能力，
  *  鸭子类型判别，非接口成员）时按显式 space 定位，否则退回接口方法（单库实现内可含多 space）。
+ *  import 三路由（importQueue / approveImport / sampleAudit）同 get/search：接口无 space，多路由下
+ *  无法定位目标库 → 双模式判别后走 scoped 窄能力（importQueueInSpace / approveImportInSpace /
+ *  sampleAuditInSpace，Routing 实例必有全部五个 scoped 方法）；单库退回原接口调用（space 可选忽略）。
  *
  * 路由清单：
  *   GET  /api/v1/knowledge                  → knowledgeLibrary.list({space,...})（?type= 可选；?space=：
@@ -22,11 +25,15 @@
  *   POST /api/v1/knowledge                  → knowledgeLibrary.save(body)（整合内容 UPSERT）
  *   POST /api/v1/knowledge/write-back       → knowledgeLibrary.writeBack(body)（AI 写回三语义：
  *                                              add 新增 / update 覆盖 / merge 合并；永不物理删除）
- *   GET  /api/v1/knowledge/import-queue     → knowledgeLibrary.importQueue()（原始记录，只读）
+ *   GET  /api/v1/knowledge/import-queue     → knowledgeLibrary.importQueue()（原始记录，只读；?space=：
+ *                                              分流模式必填（Routing → importQueueInSpace）/ 单库可选忽略）
  *   POST /api/v1/knowledge/import           → knowledgeLibrary.submitImport(body.items)（返回入队 id）
- *   POST /api/v1/knowledge/import/approve   → knowledgeLibrary.approveImport(body.ids)（人工 Gate 批准入库，
- *                                              入库前清洗去「项目特定信息」）
- *   GET  /api/v1/knowledge/import/sample-audit → knowledgeLibrary.sampleAudit()（10% 抽检清单，按 id 哈希确定性取样）
+ *   POST /api/v1/knowledge/import/approve   → body.space 可选；分流模式必填（Routing → approveImportInSpace
+ *                                              （人工 Gate 批准入库，入库前清洗去「项目特定信息」）），
+ *                                              单库忽略 space 走 approveImport(body.ids)
+ *   GET  /api/v1/knowledge/import/sample-audit → knowledgeLibrary.sampleAudit()（10% 抽检清单，按 id 哈希
+ *                                              确定性取样；?space=：分流模式必填（Routing → sampleAuditInSpace）/
+ *                                              单库可选忽略）
  *   POST /api/v1/knowledge/archive             → F1 doc 归档桥接：接受 doc 阶段归档清单
  *                                              （archive/ 文件列表），逐条写入知识库条目
  *                                              （save UPSERT：同 path 幂等覆盖，重跑归档不重复入库）
@@ -56,11 +63,21 @@ export interface KnowledgeRoutesDeps {
  *  - 不 import 具体 class，api 保持面向接口（组合根依赖倒置，KnowledgeRoutesDeps 只依赖
  *    KnowledgeLibrary 抽象，未来换成同样提供 scoped 能力的实现无需改判别处）；
  *  - 能力判别基于「方法存在且可用」，比 class 血缘更贴合装饰器/代理形态。
- * 判别失败（普通单库实现）→ 退回接口方法（search(q)/get(id)，其内部可自然覆盖全部 space）。
+ * 判别失败（普通单库实现）→ 退回接口方法（search(q)/get(id)/importQueue()/approveImport(ids)/
+ * sampleAudit()，其内部可自然覆盖全部 space）。
+ *
+ * 注意（为什么判别仍只查两个方法）：getInSpace / searchInSpace 是 Routing 实例的**标志能力**，
+ * 只有 RoutingKnowledgeLibrary 会同时具备这 5 个 scoped 窄能力（importQueueInSpace /
+ * approveImportInSpace / sampleAuditInSpace 与其同时引入）。判别保持只查两个标志方法——
+ * 结构性上更宽松（不要求新方法「存在」也能通过判别），而实际命中判别的 Routing 实例必然
+ * 实现全部 5 个方法，因此下方直接调用 scoped.importQueueInSpace 等是安全的。
  */
 interface ScopedKnowledgeLibrary extends KnowledgeLibrary {
   getInSpace(space: string, id: string): Promise<KnowledgeEntry | undefined>;
   searchInSpace(space: string, query: string): Promise<KnowledgeEntry[]>;
+  importQueueInSpace(space: string): Promise<KnowledgeImportItem[]>;
+  approveImportInSpace(space: string, ids: string[]): Promise<KnowledgeEntry[]>;
+  sampleAuditInSpace(space: string, rate?: number): Promise<KnowledgeImportItem[]>;
 }
 
 /** Routing 实例（同时具备两个 scoped 方法）→ ScopedKnowledgeLibrary；否则 undefined。 */
@@ -264,7 +281,23 @@ export function registerKnowledgeRoutes(app: FastifyInstance, deps: KnowledgeRou
   // G-21 知识导入（原始记录只读 → 清洗 → 人工 Gate 批准 → 入库；10% 抽检）
   // =========================================================================
 
-  app.get('/api/v1/knowledge/import-queue', async () => knowledgeLibrary.importQueue());
+  // import 三路由与 get/search 同规则：接口方法（importQueue/approveImport/sampleAudit）无 space，
+  // 分流模式（Routing 注入）下无法定位目标库 → 判别后走 scoped 窄能力并强制 ?space=/body.space
+  // 必填（缺失 400）；单库模式退回原接口调用（space 可选忽略，向后兼容）。
+
+  app.get<{ Querystring: { space?: string } }>(
+    '/api/v1/knowledge/import-queue',
+    async (request) => {
+      const scoped = asScopedKnowledgeLibrary(knowledgeLibrary);
+      if (scoped === undefined) {
+        // 单库模式：原 importQueue()（无跨实现路由歧义，space 忽略）
+        return knowledgeLibrary.importQueue();
+      }
+      // 分流模式：强制显式 space，Routing 实例走 scoped 窄能力（resolve(space) 后转发）
+      const space = requireString(request.query.space, 'space');
+      return scoped.importQueueInSpace(space);
+    },
+  );
 
   app.post('/api/v1/knowledge/import', { preHandler: app.requireAuth }, async (request) => {
     const body = (request.body ?? {}) as { items?: unknown };
@@ -297,15 +330,37 @@ export function registerKnowledgeRoutes(app: FastifyInstance, deps: KnowledgeRou
   });
 
   app.post('/api/v1/knowledge/import/approve', { preHandler: app.requireAuth }, async (request) => {
-    const body = (request.body ?? {}) as { ids?: unknown };
+    const body = (request.body ?? {}) as { ids?: unknown; space?: unknown };
     const ids = Array.isArray(body.ids) ? body.ids.map(String) : [];
     if (ids.length === 0) {
       throw Object.assign(new Error('ids 必填（至少一项）'), { statusCode: 400 });
     }
-    return knowledgeLibrary.approveImport(ids);
+    // 分流模式：body.space 必填（Routing approveImport(ids) 无 space 无法定位 → 400），
+    // 走 scoped 窄能力按显式 space 批准；单库模式退回原 approveImport(ids)（space 忽略）。
+    // ids 校验保持上述逻辑不变（两种模式一致）。
+    const scoped = asScopedKnowledgeLibrary(knowledgeLibrary);
+    if (scoped === undefined) {
+      return knowledgeLibrary.approveImport(ids);
+    }
+    const space = requireString(body.space, 'space');
+    return scoped.approveImportInSpace(space, ids);
   });
 
-  app.get('/api/v1/knowledge/import/sample-audit', async () => knowledgeLibrary.sampleAudit());
+  // 抽检默认 10%（按 id 哈希确定性取样）；rate 目前不对外开放 query（与单库原路由一致），
+  // 分流/单库均调用时不传 rate（rate? 缺省由实现决定）。
+  app.get<{ Querystring: { space?: string } }>(
+    '/api/v1/knowledge/import/sample-audit',
+    async (request) => {
+      const scoped = asScopedKnowledgeLibrary(knowledgeLibrary);
+      if (scoped === undefined) {
+        // 单库模式：原 sampleAudit()（无跨实现路由歧义，space 忽略）
+        return knowledgeLibrary.sampleAudit();
+      }
+      // 分流模式：强制显式 space，Routing 实例走 scoped 窄能力（resolve(space) 后转发）
+      const space = requireString(request.query.space, 'space');
+      return scoped.sampleAuditInSpace(space);
+    },
+  );
 
   // =========================================================================
   // F1 doc 归档桥接：doc 阶段归档产物 → 知识库条目（复用知识库路由）

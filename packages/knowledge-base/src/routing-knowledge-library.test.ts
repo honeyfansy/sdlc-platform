@@ -8,6 +8,7 @@
  *  - get/search/searchSemantic/importQueue/approveImport/sampleAudit 多路由 → 抛错（要求显式 space）；
  *  - 仅 fallback（routes 空）→ 无 space 方法直接转发 fallback（等价未启用分流）；
  *  - 显式 space 窄能力：getInSpace / searchInSpace 命中路由与 fallback；
+ *    importQueueInSpace / approveImportInSpace / sampleAuditInSpace 命中路由、按 space 隔离、空白 space 抛错；
  *  - submitImport 取首 item space 整批转发、空数组直接返回 []。
  */
 import { describe, expect, it } from 'vitest';
@@ -156,6 +157,52 @@ describe('RoutingKnowledgeLibrary', () => {
     expect(await routing.searchInSpace('flight', 'l1')).toHaveLength(0); // 不跨实现合并
     expect((await routing.searchInSpace('dlc-learning', 'l1'))[0]?.id).toBe('l1');
     await expect(routing.getInSpace(' ', 'f1')).rejects.toThrow(/space 必填/);
+  });
+
+  it('显式 space 窄能力（import 三方法）：importQueueInSpace / approveImportInSpace / sampleAuditInSpace 命中路由与隔离', async () => {
+    const flight = new InMemoryKnowledgeLibrary();
+    const hotel = new InMemoryKnowledgeLibrary();
+    const fallback = new InMemoryKnowledgeLibrary();
+    const routing = new RoutingKnowledgeLibrary({
+      routes: [
+        { space: 'flight', library: flight },
+        { space: 'hotel', library: hotel },
+      ],
+      fallback,
+    });
+
+    // 各 space 分别入队（submitImport 按「同批同 space」约定整批路由，故按 space 拆分批次）
+    await routing.submitImport([
+      makeImportItem({ id: 'imp-f1', space: 'flight' }),
+      makeImportItem({ id: 'imp-f2', space: 'flight' }),
+    ]);
+    await routing.submitImport([makeImportItem({ id: 'imp-h1', space: 'hotel' })]);
+    await routing.submitImport([makeImportItem({ id: 'imp-l1', space: 'dlc-learning' })]);
+
+    // importQueueInSpace：只看到目标实现队列，不跨实现合并
+    expect((await routing.importQueueInSpace('flight')).map((i) => i.id)).toEqual(['imp-f1', 'imp-f2']);
+    expect((await routing.importQueueInSpace('hotel')).map((i) => i.id)).toEqual(['imp-h1']);
+    expect((await routing.importQueueInSpace('dlc-learning')).map((i) => i.id)).toEqual(['imp-l1']);
+
+    // approveImportInSpace：批准只落该 space 实现（隔离，其余实现队列不受影响）
+    const approved = await routing.approveImportInSpace('flight', ['imp-f1']);
+    expect(approved).toHaveLength(1);
+    expect(approved[0]?.title).toBe('导入知识');
+    expect((await flight.importQueue()).map((i) => i.id)).toEqual(['imp-f2']); // imp-f1 已批准出队
+    expect((await hotel.importQueue()).map((i) => i.id)).toEqual(['imp-h1']); // hotel 不受影响
+    expect((await fallback.importQueue()).map((i) => i.id)).toEqual(['imp-l1']);
+    // 重复批准幂等（InMemory 语义：已批准跳过），不重复入库
+    expect(await routing.approveImportInSpace('flight', ['imp-f1'])).toHaveLength(0);
+
+    // sampleAuditInSpace：rate>=1 → 全量抽检该 space 待审核项（含路由命中与 fallback）
+    expect((await routing.sampleAuditInSpace('hotel', 1)).map((i) => i.id)).toEqual(['imp-h1']);
+    expect((await routing.sampleAuditInSpace('dlc-learning', 1)).map((i) => i.id)).toEqual(['imp-l1']);
+    expect(await routing.sampleAuditInSpace('flight', 1)).toHaveLength(1); // 只剩 imp-f2
+
+    // 空白 space → 抛错（resolve 语义与其它 scoped 方法一致）
+    await expect(routing.importQueueInSpace('  ')).rejects.toThrow(/space 必填/);
+    await expect(routing.approveImportInSpace('  ', ['imp-f2'])).rejects.toThrow(/space 必填/);
+    await expect(routing.sampleAuditInSpace('  ', 1)).rejects.toThrow(/space 必填/);
   });
 
   it('submitImport 取首 item space 整批转发；空数组直接返回 []', async () => {

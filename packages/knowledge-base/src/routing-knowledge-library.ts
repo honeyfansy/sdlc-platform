@@ -17,8 +17,11 @@
  *    importQueue / approveImport / sampleAudit 无 space 携带 → 同 get/search 规则。
  *
  * 带 space 的窄能力（本 class 独有，**非 KnowledgeLibrary 接口成员**）：
- *  - getInSpace(space, id)      —— resolve(space).get(id)
- *  - searchInSpace(space, q)    —— resolve(space).search(q)
+ *  - getInSpace(space, id)               —— resolve(space).get(id)
+ *  - searchInSpace(space, q)             —— resolve(space).search(q)
+ *  - importQueueInSpace(space)           —— resolve(space).importQueue()
+ *  - approveImportInSpace(space, ids)    —— resolve(space).approveImport(ids)
+ *  - sampleAuditInSpace(space, rate?)    —— resolve(space).sampleAudit(rate)
  *  供 api 层在「接口无 space 但调用上下文有 space」时做鸭子类型判别后使用
  *  （见 @dlc/api knowledge-routes.ts 的 scoped 适配），避免改动 KnowledgeLibrary 签名。
  *
@@ -193,5 +196,20 @@ export class RoutingKnowledgeLibrary implements KnowledgeLibrary {
   /** 显式 space 的关键词检索：resolve(space).search(query)（接口 search 无 space 的适配入口）。 */
   async searchInSpace(space: string, query: string): Promise<KnowledgeEntry[]> {
     return this.resolve(space).search(query);
+  }
+
+  /** 显式 space 的导入队列：resolve(space).importQueue()（接口 importQueue 无 space 的适配入口）。 */
+  async importQueueInSpace(space: string): Promise<KnowledgeImportItem[]> {
+    return this.resolve(space).importQueue();
+  }
+
+  /** 显式 space 的人工 Gate 批准入库：resolve(space).approveImport(ids)（接口 approveImport 无 space 的适配入口）。 */
+  async approveImportInSpace(space: string, ids: string[]): Promise<KnowledgeEntry[]> {
+    return this.resolve(space).approveImport(ids);
+  }
+
+  /** 显式 space 的抽检清单：resolve(space).sampleAudit(rate)（接口 sampleAudit 无 space 的适配入口）。 */
+  async sampleAuditInSpace(space: string, rate?: number): Promise<KnowledgeImportItem[]> {
+    return this.resolve(space).sampleAudit(rate);
   }
 }

@@ -1,5 +1,5 @@
 import { fmtLocalTimeShort } from '@/utils/time';
-import { useCallback, useEffect, useState } from 'react';
+import { useCallback, useEffect, useRef, useState } from 'react';
 import { App, Alert, Button, Card, Form, Input, InputNumber, Modal, Select, Space, Table, Tag } from 'antd';
 import type { ColumnsType } from 'antd/es/table';
 import {
@@ -34,6 +34,12 @@ export default function Knowledge() {
   const [entryPageSize, setEntryPageSize] = useState(10);
   const [query, setQuery] = useState('');
 
+  // space 过滤（可选）：输入即时可改，但只在「回车 / 刷新」动作时生效 —— loader 是
+  // useCallback 记忆的（deps 不含 space），逐键触发会重建并连带 useEffect 重载整页，
+  // 因此用 ref 同步最新值，loader 内部读取（向后兼容：留空则所有调用都不带 space）。
+  const [spaceFilter, setSpaceFilter] = useState('');
+  const spaceFilterRef = useRef('');
+
   // 导入队列（原始记录，只读）
   const [queue, setQueue] = useState<KnowledgeImportItem[]>([]);
   const [queueLoading, setQueueLoading] = useState(false);
@@ -56,14 +62,15 @@ export default function Knowledge() {
     setLoading(true);
     try {
       const q = query.trim();
+      const space = spaceFilterRef.current.trim();
       if (q === '') {
-        const res = await listKnowledgePage(page, pageSize);
+        const res = await listKnowledgePage(page, pageSize, space !== '' ? { space } : undefined);
         setEntries(res.items);
         setEntryTotal(res.total);
         setEntryPage(res.page);
         setEntryPageSize(res.pageSize);
       } else {
-        const list = await searchKnowledge(q);
+        const list = await searchKnowledge(q, space !== '' ? space : undefined);
         setEntries(list);
         setEntryTotal(list.length);
         setEntryPage(1);
@@ -79,7 +86,8 @@ export default function Knowledge() {
   const loadQueue = useCallback(async () => {
     setQueueLoading(true);
     try {
-      setQueue(await getImportQueue());
+      const space = spaceFilterRef.current.trim();
+      setQueue(await getImportQueue(space !== '' ? space : undefined));
     } catch (err) {
       message.error(err instanceof Error ? err.message : String(err));
     } finally {
@@ -90,7 +98,8 @@ export default function Knowledge() {
   const loadAudit = useCallback(async () => {
     setAuditLoading(true);
     try {
-      setAudit(await sampleAuditKnowledge());
+      const space = spaceFilterRef.current.trim();
+      setAudit(await sampleAuditKnowledge(space !== '' ? space : undefined));
     } catch (err) {
       message.error(err instanceof Error ? err.message : String(err));
     } finally {
@@ -289,7 +298,11 @@ export default function Knowledge() {
     }
     setSubmitting(true);
     try {
-      const approved = await approveKnowledgeImport(selectedQueueIds);
+      const space = spaceFilterRef.current.trim();
+      const approved = await approveKnowledgeImport(
+        selectedQueueIds,
+        space !== '' ? space : undefined,
+      );
       message.success(`已批准入库 ${approved.length} 条（清洗去项目特定信息）`);
       setSelectedQueueIds([]);
       await loadQueue();
@@ -307,10 +320,27 @@ export default function Knowledge() {
         title="知识库（整合内容 = 唯一检索入口）"
         extra={
           <Space>
+            <Input
+              allowClear
+              addonBefore="space"
+              placeholder="如 flight / hotel，留空=全部"
+              style={{ width: 230 }}
+              value={spaceFilter}
+              onChange={(e) => {
+                spaceFilterRef.current = e.target.value;
+                setSpaceFilter(e.target.value);
+              }}
+              onPressEnter={() => {
+                // space 是页面级过滤：回车后整页按新 space 重载（留空 = 不带 space，行为同现状）
+                void loadEntries();
+                void loadQueue();
+                void loadAudit();
+              }}
+            />
             <Input.Search
               allowClear
               placeholder="关键词检索 title/content/tags"
-              style={{ width: 260 }}
+              style={{ width: 240 }}
               onSearch={(v) => {
                 setQuery(v);
               }}
