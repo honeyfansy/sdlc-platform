@@ -23,12 +23,12 @@ const PROJECT = 'pkg-001';
 
 function decision(
   d: HumanGateDecision['decision'],
-  opts: { reviewer?: string; comment?: string; requestId?: string } = {},
+  opts: { reviewer?: string; comment?: string; requestId?: string; stageId?: string } = {},
 ): { requestId: string; projectId: string; stageId: string; decision: HumanGateDecision } {
   return {
     requestId: opts.requestId ?? `req-${d}-${Math.random().toString(36).slice(2)}`,
     projectId: PROJECT,
-    stageId: 'develop',
+    stageId: opts.stageId ?? 'develop', // 缺省 develop（历史调用不变），test-case 场景显式传 stageId
     decision: {
       decision: d,
       reviewer: opts.reviewer ?? 'u1',
@@ -43,6 +43,13 @@ describe('start（实例化 + 防双跑）', () => {
     const h = createHarness();
     const result = await h.engine.start({ projectId: PROJECT });
     expect(result).toEqual({ workflowId: 'dlc:pkg-001', alreadyRunning: false });
+
+    // ADR-002（commit 021ad62）：默认模板 test-case 配阻断式 human-gate
+    // （config.humanGate = { enabled, blocking, nodes:['test-case-review'] }）——
+    // SUCCESS 也先落 needs-review。先人工 approve 收口 test-case，整个 DAG 才推进 done。
+    await h.engine.submitDecision(
+      decision('approve', { requestId: 'ap-full-dag', stageId: 'test-case' }),
+    );
 
     const pipeline = h.engine.getPipeline(PROJECT);
     expect(pipeline.projectId).toBe(PROJECT);
@@ -162,6 +169,11 @@ describe('retryStage（重跑信号 I-07）', () => {
     expect(devAfter?.status).toBe('done');
     expect(devAfter?.failure?.attempts).toBe(2); // block 记 1 → retry 递增
     expect(h.tool.calls.filter((c) => c.ctx.stageId === 'develop').length).toBe(devCallsBefore + 1);
+    // ADR-002（commit 021ad62）：默认模板 test-case 配阻断式 human-gate —— develop 门禁解除重跑
+    // done 后，test 还需等 test-case 的 needs-review 人工 approve 收口才能跑；补这一步收口再断言下游。
+    await h.engine.submitDecision(
+      decision('approve', { requestId: 'ap-retry-tc', stageId: 'test-case' }),
+    );
     expect(h.engine.getPipeline(PROJECT).stages.test?.status).toBe('done');
   });
 
@@ -221,10 +233,30 @@ describe('submitDecision（人工决策 I-06）', () => {
     const dev = h.engine.getPipeline(PROJECT).stages.develop;
     expect(dev?.status).toBe('needs-review');
     expect(dev?.prevStatus).toBe('in-progress'); // 进入 needs-review 前记录
-    expect(h.hitl.requests.length).toBe(1);
 
+    // ADR-002（commit 021ad62）：默认模板 test-case 配阻断式 human-gate，本流程同时存在
+    // 两处 needs-review —— develop（工具 NEEDS_REVIEW，无 humanGate 配置，非阻断）与
+    // test-case（阻断式 human-gate）。按 stageId 精确区分，不把两者混为一个。
+    const developRequest = h.hitl.requests.find((r) => r.stageId === 'develop');
+    const testCaseRequest = h.hitl.requests.find((r) => r.stageId === 'test-case');
+    expect(developRequest).toBeDefined();
+    expect(developRequest?.blocking).toBe(false);
+    expect(testCaseRequest).toBeDefined();
+    expect(testCaseRequest?.blocking).toBe(true);
+
+    // 第一拍：approve develop → needs-review 收口 done（prevStatus 恢复语义由 done 落态体现）。
     await h.engine.submitDecision(decision('approve', { requestId: 'ap-1' }));
     expect(h.engine.getPipeline(PROJECT).stages.develop?.status).toBe('done');
+    // develop approve 已把 code-review 推进 done，但 test 仍等在 test-case 的阻断式
+    // human-gate 上（needs-review），test/document 未到 —— 下游推进被 test-case 拦下。
+    expect(h.engine.getPipeline(PROJECT).stages['code-review']?.status).toBe('done');
+    expect(h.engine.getPipeline(PROJECT).stages['test-case']?.status).toBe('needs-review');
+    expect(h.engine.getPipeline(PROJECT).stages.test?.status).toBe('pending');
+    expect(h.engine.getPipeline(PROJECT).stages.document?.status).toBe('pending');
+
+    // 第二拍：approve test-case → 收口 done，test/document 继续流转到 done。
+    await h.engine.submitDecision(decision('approve', { requestId: 'ap-2', stageId: 'test-case' }));
+    expect(h.engine.getPipeline(PROJECT).stages['test-case']?.status).toBe('done');
     expect(h.engine.getPipeline(PROJECT).stages.test?.status).toBe('done'); // 下游推进
     expect(h.engine.getPipeline(PROJECT).stages.document?.status).toBe('done');
   });

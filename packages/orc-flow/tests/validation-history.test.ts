@@ -8,7 +8,7 @@
  */
 import { describe, expect, it, vi } from 'vitest';
 import type { FlowTemplate } from '@dlc/contracts';
-import { createHarness } from './mocks.js';
+import { createHarness, type Harness } from './mocks.js';
 import {
   InMemoryValidationHistory,
   type ValidationHistory,
@@ -16,6 +16,24 @@ import {
 } from '../src/validation-history.js';
 
 const PROJECT = 'vh-001';
+
+/**
+ * ADR-002（commit 021ad62）：默认模板 test-case 配阻断式 human-gate
+ * （config.humanGate = { enabled, blocking, nodes:['test-case-review'] }）——
+ * SUCCESS 也先落 needs-review。approve 收口 done 后 test/document 才继续流转。
+ */
+function approveTestCase(h: Harness, requestId: string): Promise<void> {
+  return h.engine.submitDecision({
+    requestId,
+    projectId: PROJECT,
+    stageId: 'test-case',
+    decision: {
+      decision: 'approve',
+      reviewer: 'u1',
+      timestamp: '2026-01-01T00:00:00.000Z',
+    },
+  });
+}
 
 function rec(partial: Partial<ValidationRecord> & { id: string }): ValidationRecord {
   return {
@@ -82,6 +100,9 @@ describe('FlowEngineImpl 校验历史接线（缺口⑤）', () => {
     const h = createHarness();
     h.gate.decisions.set(`${PROJECT}:test`, 'block');
     await h.engine.start({ projectId: PROJECT });
+    // test 依赖 test-case（阻断式 human-gate）：test-case 落 needs-review 时 test 尚未跑，
+    // 门禁 block 决策还没机会生效。先 approve 收口 test-case，test 才执行并撞上门禁 block。
+    await approveTestCase(h, 'vh-tc-approve-block');
 
     expect(h.engine.getPipeline(PROJECT).stages.test?.status).toBe('blocked');
     const records = await h.validationHistory.listByStage(PROJECT, 'test');
@@ -190,6 +211,10 @@ describe('FlowEngineImpl 校验历史接线（缺口⑤）', () => {
     try {
       // 全 DAG 跑到 done：每次校验历史 append 都抛，但状态转移/调度不受影响
       await h.engine.start({ projectId: PROJECT });
+      // test-case 走阻断式 human-gate（ADR-002/commit 021ad62）：append 故障也不影响
+      // 人工 approve 收口 —— 收口本身不写校验历史（非门禁点），approve 后 test/document
+      // 继续跑到 done（它们的 pass 记录 append 照样抛但被旁路吞掉）。
+      await approveTestCase(h, 'vh-tc-approve-bypass');
       const pipeline = h.engine.getPipeline(PROJECT);
       for (const [stageId, state] of Object.entries(pipeline.stages)) {
         expect(state.status, `${stageId} 应 done`).toBe('done');
