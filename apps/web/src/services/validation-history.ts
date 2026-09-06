@@ -33,6 +33,29 @@ export function listValidationHistory(query: {
   });
 }
 
+export interface ValidationHistoryPage {
+  items: ValidationRecord[];
+  total: number;
+  page: number;
+  pageSize: number;
+}
+
+export function listValidationHistoryPage(
+  page: number,
+  pageSize: number,
+  query: { projectId: string; stageId?: string },
+): Promise<ValidationHistoryPage> {
+  const qs = new URLSearchParams({
+    projectId: query.projectId,
+    page: String(page),
+    pageSize: String(pageSize),
+  });
+  if (query.stageId) qs.set('stageId', query.stageId);
+  return dlcRequest<ValidationHistoryPage>(`/api/v1/validation-history?${qs.toString()}`, {
+    method: 'GET',
+  });
+}
+
 /** GET /api/v1/validation-history/:id：单条校验记录。 */
 export function getValidationHistory(id: string): Promise<ValidationRecord> {
   return dlcRequest<ValidationRecord>(

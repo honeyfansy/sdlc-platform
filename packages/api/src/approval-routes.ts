@@ -100,13 +100,15 @@ export function registerApprovalRoutes(app: FastifyInstance, deps: ApprovalRoute
   // 待批队列 / 列表（?status / ?requirementId / ?approverId=待我审批）
   // =========================================================================
 
-  app.get<{ Querystring: { status?: string; requirementId?: string; approverId?: string } }>(
+  app.get<{ Querystring: { status?: string; requirementId?: string; approverId?: string; page?: string; pageSize?: string } }>(
     '/api/v1/approval-tickets',
     async (request) => {
       const { status, requirementId, approverId } = request.query;
-      return org.approvalTickets.list({
+      const page = Math.max(1, Number.parseInt(request.query.page ?? '1', 10) || 1);
+      const pageSize = Math.min(100, Math.max(1, Number.parseInt(request.query.pageSize ?? '20', 10) || 20));
+      const filter = {
         ...(status === 'pending' || status === 'approved' || status === 'rejected'
-          ? { status }
+          ? { status } as const
           : {}),
         ...(requirementId !== undefined && requirementId.trim() !== ''
           ? { requirementId: requirementId.trim() }
@@ -114,7 +116,12 @@ export function registerApprovalRoutes(app: FastifyInstance, deps: ApprovalRoute
         ...(approverId !== undefined && approverId.trim() !== ''
           ? { approverId: approverId.trim() }
           : {}),
-      });
+      };
+      const [items, total] = await Promise.all([
+        org.approvalTickets.list({ ...filter, limit: pageSize, offset: (page - 1) * pageSize }),
+        org.approvalTickets.count(filter),
+      ]);
+      return { items, total, page, pageSize };
     },
   );
 

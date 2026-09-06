@@ -3,6 +3,7 @@ import {
   App,
   Button,
   Card,
+  Checkbox,
   Form,
   Input,
   Modal,
@@ -30,9 +31,11 @@ import {
   type FlowTemplate,
   type FlowTemplateNode,
   type FlowTemplateStatus,
+  type FlowStageDocType,
   type RequirementTemplate,
   type RequirementTemplateStage,
 } from '@/services/org';
+import { fmtLocalTimeShort } from '@/utils/time';
 import { getErrorMessage } from '@/utils/error';
 import { FLOW_LIBRARY_IDS, FLOW_LIBRARY_LABELS, STAGE_IDS, stageLabel } from '@/utils/stages';
 
@@ -186,7 +189,7 @@ function OrgTemplateManager() {
       title: '更新时间',
       dataIndex: 'updatedAt',
       width: 180,
-      render: (v?: string) => (v ? <Typography.Text type="secondary">{v}</Typography.Text> : '-'),
+      render: (v?: string) => (v ? fmtLocalTimeShort(v) : '-'),
     },
   ];
 
@@ -210,7 +213,7 @@ function OrgTemplateManager() {
           loading={loading}
           columns={columns}
           dataSource={templates}
-          pagination={false}
+          pagination={{ pageSize: 10, showSizeChanger: false, showTotal: (t) => `共 ${t} 条` }}
           locale={{ emptyText: '暂无模板，点击右上角「新建模板」创建' }}
         />
         <Typography.Text type="secondary" style={{ display: 'block', marginTop: 16 }}>
@@ -300,6 +303,8 @@ interface FlowNodeFormValue {
   mode?: 'ai' | 'manual' | 'skip';
   optional?: boolean;
   dependsOn?: string[];
+  /** 阶段文档类型（批次3 #4）：上传页下拉数据源，可增删改 */
+  docTypes?: FlowStageDocType[];
 }
 
 interface FlowTemplateFormValues {
@@ -365,6 +370,18 @@ function toFlowNodes(formNodes: FlowNodeFormValue[]): FlowTemplateNode[] {
       dependsOn: (n.dependsOn ?? []).map((nodeId) => ({ nodeId, waitFor: 'all' as const })),
       ...(n.mode ? { mode: n.mode } : {}),
       ...(typeof n.optional === 'boolean' ? { optional: n.optional } : {}),
+      ...(n.docTypes && n.docTypes.length > 0
+        ? {
+            docTypes: n.docTypes
+              .filter((d) => d.key?.trim() && d.name?.trim())
+              .map((d) => ({
+                key: d.key!.trim(),
+                name: d.name!.trim(),
+                ...(d.required === true ? { required: true } : {}),
+                ...(d.audience !== undefined ? { audience: d.audience } : {}),
+              })),
+          }
+        : {}),
     }));
 }
 
@@ -376,7 +393,79 @@ function fromFlowNodes(nodes: FlowTemplateNode[]): FlowNodeFormValue[] {
     ...(n.mode ? { mode: n.mode } : {}),
     ...(typeof n.optional === 'boolean' ? { optional: n.optional } : {}),
     dependsOn: n.dependsOn.map((d) => d.nodeId),
+    ...(n.docTypes && n.docTypes.length > 0 ? { docTypes: n.docTypes.map((d) => ({ ...d })) } : {}),
   }));
+}
+
+/**
+ * 阶段文档类型编辑器（受控组件，供 Form.Item 使用）：
+ * value = FlowStageDocType[]；每一行 = 一个文档类型（key + name + 选填 required/audience），可增删改。
+ */
+function DocTypesEditor({
+  value,
+  onChange,
+}: {
+  value?: FlowStageDocType[];
+  onChange?: (next: FlowStageDocType[]) => void;
+}) {
+  const rows: FlowStageDocType[] = value ?? [];
+  const set = (next: FlowStageDocType[]) => onChange?.(next);
+  const updateRow = (index: number, patch: Partial<FlowStageDocType>) => {
+    set(rows.map((r, i) => (i === index ? { ...r, ...patch } : r)));
+  };
+  const addRow = () => {
+    set([...rows, { key: '', name: '', audience: 'both' }]);
+  };
+  const removeRow = (index: number) => set(rows.filter((_, i) => i !== index));
+
+  return (
+    <Space direction="vertical" size={4} style={{ display: 'flex' }}>
+      {rows.length === 0 && (
+        <Typography.Text type="secondary" style={{ fontSize: 12 }}>
+          未配置 —— 上传页仅提供「default（通用）」类型。
+        </Typography.Text>
+      )}
+      {rows.map((row, index) => (
+        <Space key={index} align="baseline" wrap>
+          <Input
+            placeholder="类型 key（如 schema-doc）"
+            style={{ width: 160 }}
+            value={row.key}
+            onChange={(e) => updateRow(index, { key: e.target.value })}
+          />
+          <Input
+            placeholder="显示名（如 schema 文档）"
+            style={{ width: 180 }}
+            value={row.name}
+            onChange={(e) => updateRow(index, { name: e.target.value })}
+          />
+          <Select
+            style={{ width: 110 }}
+            value={row.audience}
+            placeholder="面向"
+            onChange={(v) => updateRow(index, { audience: v })}
+            options={[
+              { label: 'AI', value: 'ai' },
+              { label: '给人', value: 'human' },
+              { label: '两者', value: 'both' },
+            ]}
+          />
+          <Checkbox
+            checked={row.required === true}
+            onChange={(e) => updateRow(index, { required: e.target.checked })}
+          >
+            必填
+          </Checkbox>
+          <Button size="small" danger onClick={() => removeRow(index)}>
+            删除
+          </Button>
+        </Space>
+      ))}
+      <Button size="small" type="dashed" icon={<PlusOutlined />} onClick={addRow} style={{ width: 200 }}>
+        添加文档类型
+      </Button>
+    </Space>
+  );
 }
 
 function FlowTemplateManager() {
@@ -536,7 +625,7 @@ function FlowTemplateManager() {
       title: '更新时间',
       dataIndex: 'updatedAt',
       width: 170,
-      render: (v?: string) => (v ? <Typography.Text type="secondary">{v}</Typography.Text> : '-'),
+      render: (v?: string) => (v ? fmtLocalTimeShort(v) : '-'),
     },
     {
       title: '操作',
@@ -604,7 +693,7 @@ function FlowTemplateManager() {
           loading={loading}
           columns={columns}
           dataSource={templates}
-          pagination={false}
+          pagination={{ pageSize: 10, showSizeChanger: false, showTotal: (t) => `共 ${t} 条` }}
           locale={{ emptyText: '暂无流程模板，点击右上角「新建草稿」创建' }}
         />
         <Typography.Text type="secondary" style={{ display: 'block', marginTop: 16 }}>
@@ -658,74 +747,92 @@ function FlowTemplateManager() {
           <Form.Item name="changelog" label="变更说明">
             <Input.TextArea rows={1} placeholder="可选：本次变更说明（随版本生效）" />
           </Form.Item>
-          <Form.Item label="阶段节点（DAG：stageId + 阶段库引用 + 依赖）" required style={{ marginBottom: 0 }}>
+          <Form.Item label="阶段节点（DAG：stageId + 阶段库引用 + 依赖；每阶段可配置文档类型 docTypes）" required style={{ marginBottom: 0 }}>
             <Form.List name="nodes">
               {(fields, { add, remove }) => (
                 <Space direction="vertical" size="small" style={{ display: 'flex' }}>
                   {fields.map(({ key, name, ...restField }) => (
-                    <Space key={key} align="baseline" wrap>
+                    <div
+                      key={key}
+                      style={{
+                        border: '1px dashed #d9d9d9',
+                        borderRadius: 6,
+                        padding: '8px 12px 4px',
+                        width: '100%',
+                      }}
+                    >
+                      <Space align="baseline" wrap>
+                        <Form.Item
+                          {...restField}
+                          name={[name, 'stageId']}
+                          rules={[{ required: true, message: 'stageId 必填' }]}
+                          style={{ marginBottom: 8 }}
+                        >
+                          <Select
+                            style={{ width: 140 }}
+                            placeholder="选择阶段"
+                            options={STAGE_IDS.map((id) => ({ label: stageLabel(id), value: id }))}
+                          />
+                        </Form.Item>
+                        <Form.Item
+                          {...restField}
+                          name={[name, 'libraryRef']}
+                          rules={[{ required: true, message: '选阶段库' }]}
+                          style={{ marginBottom: 8 }}
+                        >
+                          <Select
+                            style={{ width: 150 }}
+                            placeholder="阶段库"
+                            options={FLOW_LIBRARY_IDS.map((id) => ({
+                              label: FLOW_LIBRARY_LABELS[id],
+                              value: id,
+                            }))}
+                          />
+                        </Form.Item>
+                        <Form.Item {...restField} name={[name, 'mode']} style={{ marginBottom: 8 }}>
+                          <Select
+                            style={{ width: 110 }}
+                            placeholder="模式"
+                            options={[
+                              { label: 'AI', value: 'ai' },
+                              { label: '人工', value: 'manual' },
+                              { label: '跳过', value: 'skip' },
+                            ]}
+                          />
+                        </Form.Item>
+                        <Form.Item
+                          {...restField}
+                          name={[name, 'optional']}
+                          valuePropName="checked"
+                          style={{ marginBottom: 8 }}
+                        >
+                          <Switch checkedChildren="可选" unCheckedChildren="必做" />
+                        </Form.Item>
+                        <Form.Item
+                          {...restField}
+                          name={[name, 'dependsOn']}
+                          style={{ marginBottom: 8, minWidth: 180 }}
+                        >
+                          <Select
+                            mode="multiple"
+                            style={{ width: 200 }}
+                            placeholder="依赖（waitFor=all）"
+                            options={nodeIdOptions.slice(0, name).map((id) => ({ label: stageLabel(id), value: id }))}
+                          />
+                        </Form.Item>
+                        <Button size="small" danger onClick={() => remove(name)}>
+                          删除
+                        </Button>
+                      </Space>
                       <Form.Item
                         {...restField}
-                        name={[name, 'stageId']}
-                        rules={[{ required: true, message: 'stageId 必填' }]}
+                        name={[name, 'docTypes']}
+                        label="本阶段需上传的文档类型（可增删改）"
                         style={{ marginBottom: 8 }}
                       >
-                        <Select
-                          style={{ width: 140 }}
-                          placeholder="选择阶段"
-                          options={STAGE_IDS.map((id) => ({ label: stageLabel(id), value: id }))}
-                        />
+                        <DocTypesEditor />
                       </Form.Item>
-                      <Form.Item
-                        {...restField}
-                        name={[name, 'libraryRef']}
-                        rules={[{ required: true, message: '选阶段库' }]}
-                        style={{ marginBottom: 8 }}
-                      >
-                        <Select
-                          style={{ width: 150 }}
-                          placeholder="阶段库"
-                          options={FLOW_LIBRARY_IDS.map((id) => ({
-                            label: FLOW_LIBRARY_LABELS[id],
-                            value: id,
-                          }))}
-                        />
-                      </Form.Item>
-                      <Form.Item {...restField} name={[name, 'mode']} style={{ marginBottom: 8 }}>
-                        <Select
-                          style={{ width: 110 }}
-                          placeholder="模式"
-                          options={[
-                            { label: 'AI', value: 'ai' },
-                            { label: '人工', value: 'manual' },
-                            { label: '跳过', value: 'skip' },
-                          ]}
-                        />
-                      </Form.Item>
-                      <Form.Item
-                        {...restField}
-                        name={[name, 'optional']}
-                        valuePropName="checked"
-                        style={{ marginBottom: 8 }}
-                      >
-                        <Switch checkedChildren="可选" unCheckedChildren="必做" />
-                      </Form.Item>
-                      <Form.Item
-                        {...restField}
-                        name={[name, 'dependsOn']}
-                        style={{ marginBottom: 8, minWidth: 180 }}
-                      >
-                        <Select
-                          mode="multiple"
-                          style={{ width: 200 }}
-                          placeholder="依赖（waitFor=all）"
-                          options={nodeIdOptions.slice(0, name).map((id) => ({ label: stageLabel(id), value: id }))}
-                        />
-                      </Form.Item>
-                      <Button size="small" danger onClick={() => remove(name)}>
-                        删除
-                      </Button>
-                    </Space>
+                    </div>
                   ))}
                   <Button type="dashed" block onClick={() => add({ mode: 'ai' })} icon={<PlusOutlined />}>
                     添加节点

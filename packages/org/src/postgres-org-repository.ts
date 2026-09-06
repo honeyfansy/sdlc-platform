@@ -475,6 +475,30 @@ class PostgresRequirementRepository {
   }
 
   async list(filter: RequirementListFilter = {}): Promise<Requirement[]> {
+    const { where, params } = this.where(filter);
+    let sql = `SELECT ${REQUIREMENT_COLUMNS} FROM requirement ${where} ORDER BY created_at DESC`;
+    if (filter.limit !== undefined) {
+      params.push(filter.limit);
+      sql += ` LIMIT $${params.length}`;
+    }
+    if (filter.offset !== undefined) {
+      params.push(filter.offset);
+      sql += ` OFFSET $${params.length}`;
+    }
+    const { rows } = await this.pool.query<RequirementRow>(sql, params);
+    return rows.map(rowToRequirement);
+  }
+
+  async count(filter: RequirementListFilter = {}): Promise<number> {
+    const { where, params } = this.where(filter);
+    const { rows } = await this.pool.query<{ n: string }>(
+      `SELECT COUNT(*) AS n FROM requirement ${where}`,
+      params,
+    );
+    return Number(rows[0]?.n ?? 0);
+  }
+
+  private where(filter: RequirementListFilter): { where: string; params: unknown[] } {
     const clauses: string[] = [];
     const params: unknown[] = [];
     if (filter.teamId !== undefined) {
@@ -486,11 +510,7 @@ class PostgresRequirementRepository {
       clauses.push(`lifecycle = $${params.length}`);
     }
     const where = clauses.length ? `WHERE ${clauses.join(' AND ')}` : '';
-    const { rows } = await this.pool.query<RequirementRow>(
-      `SELECT ${REQUIREMENT_COLUMNS} FROM requirement ${where} ORDER BY created_at DESC`,
-      params,
-    );
-    return rows.map(rowToRequirement);
+    return { where, params };
   }
 }
 
@@ -711,6 +731,31 @@ class PostgresApprovalTicketRepository implements ApprovalTicketRepository {
   }
 
   async list(filter: ApprovalTicketListFilter = {}): Promise<ApprovalTicket[]> {
+    const { where, params } = this.ticketWhere(filter);
+    let sql = `SELECT ${APPROVAL_TICKET_COLUMNS} FROM approval_ticket ${where}
+       ORDER BY (status = 'pending') DESC, created_at DESC`;
+    if (filter.limit !== undefined) {
+      params.push(filter.limit);
+      sql += ` LIMIT $${params.length}`;
+    }
+    if (filter.offset !== undefined) {
+      params.push(filter.offset);
+      sql += ` OFFSET $${params.length}`;
+    }
+    const { rows } = await this.pool.query<ApprovalTicketRow>(sql, params);
+    return rows.map(rowToApprovalTicket);
+  }
+
+  async count(filter: ApprovalTicketListFilter = {}): Promise<number> {
+    const { where, params } = this.ticketWhere(filter);
+    const { rows } = await this.pool.query<{ n: string }>(
+      `SELECT COUNT(*) AS n FROM approval_ticket ${where}`,
+      params,
+    );
+    return Number(rows[0]?.n ?? 0);
+  }
+
+  private ticketWhere(filter: ApprovalTicketListFilter): { where: string; params: unknown[] } {
     const clauses: string[] = [];
     const params: unknown[] = [];
     if (filter.status !== undefined) {
@@ -726,13 +771,7 @@ class PostgresApprovalTicketRepository implements ApprovalTicketRepository {
       clauses.push(`approver_ids @> $${params.length}::jsonb`);
     }
     const where = clauses.length ? `WHERE ${clauses.join(' AND ')}` : '';
-    // 待批在前，其余按创建时间倒序（与 InMemory 实现同序）
-    const { rows } = await this.pool.query<ApprovalTicketRow>(
-      `SELECT ${APPROVAL_TICKET_COLUMNS} FROM approval_ticket ${where}
-       ORDER BY (status = 'pending') DESC, created_at DESC`,
-      params,
-    );
-    return rows.map(rowToApprovalTicket);
+    return { where, params };
   }
 
   async decide(
@@ -902,11 +941,15 @@ interface StageDocumentRow {
   uploaded_by: string;
   uploaded_at: Date;
   version: string | null;
+  doc_type: string | null;
+  doc_key: string | null;
+  doc_name: string | null;
 }
 
 const STAGE_DOCUMENT_COLUMNS =
-  'id, requirement_id, stage_id, title, content, content_type, uploaded_by, uploaded_at, version';
+  'id, requirement_id, stage_id, title, content, content_type, uploaded_by, uploaded_at, version, doc_type, doc_key, doc_name';
 
+/** 行 → 领域对象：docType/docKey/docName 缺省回退（旧数据向后兼容）。 */
 function rowToStageDocument(row: StageDocumentRow): StageDocument {
   return {
     id: row.id,
@@ -918,6 +961,9 @@ function rowToStageDocument(row: StageDocumentRow): StageDocument {
     uploadedBy: row.uploaded_by,
     uploadedAt: row.uploaded_at.toISOString(),
     ...(row.version != null ? { version: row.version } : {}),
+    docType: row.doc_type ?? 'default',
+    docKey: row.doc_key ?? row.id,
+    docName: row.doc_name ?? row.title,
   };
 }
 
@@ -927,8 +973,8 @@ class PostgresStageDocumentRepository implements StageDocumentRepository {
   async save(doc: StageDocument): Promise<void> {
     await this.pool.query(
       `INSERT INTO stage_document
-         (id, requirement_id, stage_id, title, content, content_type, uploaded_by, uploaded_at, version)
-       VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9)
+         (id, requirement_id, stage_id, title, content, content_type, uploaded_by, uploaded_at, version, doc_type, doc_key, doc_name)
+       VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12)
        ON CONFLICT (id) DO UPDATE SET
          requirement_id = EXCLUDED.requirement_id,
          stage_id       = EXCLUDED.stage_id,
@@ -937,7 +983,10 @@ class PostgresStageDocumentRepository implements StageDocumentRepository {
          content_type   = EXCLUDED.content_type,
          uploaded_by    = EXCLUDED.uploaded_by,
          uploaded_at    = EXCLUDED.uploaded_at,
-         version        = EXCLUDED.version`,
+         version        = EXCLUDED.version,
+         doc_type       = EXCLUDED.doc_type,
+         doc_key        = EXCLUDED.doc_key,
+         doc_name       = EXCLUDED.doc_name`,
       [
         doc.id,
         doc.requirementId,
@@ -948,6 +997,9 @@ class PostgresStageDocumentRepository implements StageDocumentRepository {
         doc.uploadedBy,
         new Date(doc.uploadedAt),
         doc.version ?? null,
+        doc.docType ?? 'default',
+        doc.docKey ?? doc.id,
+        doc.docName ?? doc.title,
       ],
     );
   }

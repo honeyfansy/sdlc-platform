@@ -62,13 +62,21 @@ export function registerKnowledgeRoutes(app: FastifyInstance, deps: KnowledgeRou
   // 知识条目（整合内容 = 唯一检索入口）
   // =========================================================================
 
-  app.get<{ Querystring: { space?: string; type?: string } }>(
+  app.get<{ Querystring: { space?: string; type?: string; page?: string; pageSize?: string } }>(
     '/api/v1/knowledge',
-    async (request) =>
-      knowledgeLibrary.list({
+    async (request) => {
+      const page = Math.max(1, Number.parseInt(request.query.page ?? '1', 10) || 1);
+      const pageSize = Math.min(100, Math.max(1, Number.parseInt(request.query.pageSize ?? '20', 10) || 20));
+      const filter = {
         ...(request.query.space !== undefined ? { space: request.query.space } : {}),
         ...(request.query.type !== undefined ? { type: request.query.type } : {}),
-      }),
+      };
+      const [items, total] = await Promise.all([
+        knowledgeLibrary.list({ ...filter, limit: pageSize, offset: (page - 1) * pageSize }),
+        knowledgeLibrary.count(filter),
+      ]);
+      return { items, total, page, pageSize };
+    },
   );
 
   app.get<{ Querystring: { q?: string } }>('/api/v1/knowledge/search', async (request) => {

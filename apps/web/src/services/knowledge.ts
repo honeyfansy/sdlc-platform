@@ -67,6 +67,25 @@ export function listKnowledge(params?: { space?: string; type?: string }): Promi
   return dlcRequest<KnowledgeEntry[]>(`/api/v1/knowledge${suffix}`, { method: 'GET' });
 }
 
+export interface KnowledgePage {
+  items: KnowledgeEntry[];
+  total: number;
+  page: number;
+  pageSize: number;
+}
+
+/** 知识条目服务端分页查询。 */
+export function listKnowledgePage(
+  page: number,
+  pageSize: number,
+  params?: { space?: string; type?: string },
+): Promise<KnowledgePage> {
+  const qs = new URLSearchParams({ page: String(page), pageSize: String(pageSize) });
+  if (params?.space) qs.set('space', params.space);
+  if (params?.type) qs.set('type', params.type);
+  return dlcRequest<KnowledgePage>(`/api/v1/knowledge?${qs.toString()}`, { method: 'GET' });
+}
+
 /** GET /api/v1/knowledge/search?q=：关键词检索（MVP 命中 title/content/tags）。 */
 export function searchKnowledge(q: string): Promise<KnowledgeEntry[]> {
   return dlcRequest<KnowledgeEntry[]>(`/api/v1/knowledge/search?q=${encodeURIComponent(q)}`, {

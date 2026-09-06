@@ -120,9 +120,11 @@ describe('需求 lifecycle 读侧对账', () => {
     expect(start.statusCode).toBe(200);
 
     const list = await app.inject({ method: 'GET', url: '/api/v1/requirements' });
-    const req = (list.json() as { id: string; lifecycle: string; currentStage?: string }[]).find(
-      (r) => r.id === reqId,
-    );
+    const page = list.json() as {
+      items: { id: string; lifecycle: string; currentStage?: string }[];
+      total: number;
+    };
+    const req = page.items.find((r) => r.id === reqId);
     expect(req?.lifecycle).toBe('active');
     expect(req?.currentStage).toBe('prepare');
   });
@@ -137,9 +139,11 @@ describe('需求 lifecycle 读侧对账', () => {
     }
 
     const list = await app.inject({ method: 'GET', url: '/api/v1/requirements' });
-    const req = (list.json() as { id: string; lifecycle: string; currentStage?: string }[]).find(
-      (r) => r.id === reqId,
-    );
+    const page = list.json() as {
+      items: { id: string; lifecycle: string; currentStage?: string }[];
+      total: number;
+    };
+    const req = page.items.find((r) => r.id === reqId);
     expect(req?.lifecycle).toBe('done');
     expect(req?.currentStage).toBe('document');
   });

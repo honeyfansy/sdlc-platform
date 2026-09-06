@@ -58,6 +58,28 @@ export function listApprovalTickets(query?: ApprovalTicketListQuery): Promise<Ap
   );
 }
 
+export interface ApprovalTicketPage {
+  items: ApprovalTicket[];
+  total: number;
+  page: number;
+  pageSize: number;
+}
+
+/** 审批单服务端分页查询。 */
+export function listApprovalTicketsPage(
+  page: number,
+  pageSize: number,
+  query?: ApprovalTicketListQuery,
+): Promise<ApprovalTicketPage> {
+  const qs = new URLSearchParams({ page: String(page), pageSize: String(pageSize) });
+  if (query?.status) qs.set('status', query.status);
+  if (query?.requirementId) qs.set('requirementId', query.requirementId);
+  if (query?.approverId) qs.set('approverId', query.approverId);
+  return dlcRequest<ApprovalTicketPage>(`/api/v1/approval-tickets?${qs.toString()}`, {
+    method: 'GET',
+  });
+}
+
 /** POST /api/v1/approval-tickets：创建审批单（进入待批队列）。 */
 export function createApprovalTicket(input: CreateApprovalTicketInput): Promise<ApprovalTicket> {
   return dlcRequest<ApprovalTicket>('/api/v1/approval-tickets', { method: 'POST', data: input });

@@ -247,7 +247,7 @@ export default function Teams() {
         rowKey="id"
         columns={columns}
         dataSource={visibleTree}
-        pagination={false}
+        pagination={{ pageSize: 10, showSizeChanger: false, showTotal: (t) => `共 ${t} 条` }}
         expandable={{ defaultExpandAllRows: true }}
       />
 

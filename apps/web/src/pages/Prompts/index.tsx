@@ -3,6 +3,7 @@ import { App, Alert, Button, Card, Form, Input, Modal, Select, Space, Table, Tag
 import type { ColumnsType } from 'antd/es/table';
 import { createPrompt, listPrompts, type PromptTemplate } from '@/services/prompt';
 import { STAGE_IDS, stageLabel } from '@/utils/stages';
+import { fmtLocalTimeShort } from '@/utils/time';
 
 /**
  * G-20 prompt 模板库（WBS 5.4）：模板 id / name / stageId / version / tags 列表 + 简单新增。
@@ -47,7 +48,7 @@ export default function Prompts() {
       render: (tags?: string[]) =>
         Array.isArray(tags) && tags.length > 0 ? tags.map((t) => <Tag key={t}>{t}</Tag>) : '-',
     },
-    { title: '更新时间', dataIndex: 'updatedAt', key: 'updatedAt', width: 200 },
+    { title: '更新时间', dataIndex: 'updatedAt', key: 'updatedAt', width: 200, render: (v?: string) => (v ? fmtLocalTimeShort(v) : '-') },
   ];
 
   const closeCreate = () => {
@@ -115,7 +116,7 @@ export default function Prompts() {
           loading={loading}
           columns={columns}
           dataSource={templates}
-          pagination={false}
+          pagination={{ pageSize: 10, showSizeChanger: false, showTotal: (t) => `共 ${t} 条` }}
           locale={{ emptyText: '暂无模板，点击「新增模板」创建' }}
         />
       </Card>

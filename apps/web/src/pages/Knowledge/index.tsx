@@ -1,3 +1,4 @@
+import { fmtLocalTimeShort } from '@/utils/time';
 import { useCallback, useEffect, useState } from 'react';
 import { App, Alert, Button, Card, Form, Input, InputNumber, Modal, Select, Space, Table, Tag } from 'antd';
 import type { ColumnsType } from 'antd/es/table';
@@ -5,7 +6,7 @@ import {
   approveKnowledgeImport,
   createKnowledge,
   getImportQueue,
-  listKnowledge,
+  listKnowledgePage,
   sampleAuditKnowledge,
   searchKnowledge,
   submitKnowledgeImport,
@@ -28,6 +29,9 @@ export default function Knowledge() {
   // 知识条目（整合内容 = 唯一检索入口）
   const [loading, setLoading] = useState(false);
   const [entries, setEntries] = useState<KnowledgeEntry[]>([]);
+  const [entryTotal, setEntryTotal] = useState(0);
+  const [entryPage, setEntryPage] = useState(1);
+  const [entryPageSize, setEntryPageSize] = useState(10);
   const [query, setQuery] = useState('');
 
   // 导入队列（原始记录，只读）
@@ -48,11 +52,23 @@ export default function Knowledge() {
   const [writebackForm] = Form.useForm();
   const [importForm] = Form.useForm();
 
-  const loadEntries = useCallback(async () => {
+  const loadEntries = useCallback(async (page = 1, pageSize = 10) => {
     setLoading(true);
     try {
       const q = query.trim();
-      setEntries(q === '' ? await listKnowledge() : await searchKnowledge(q));
+      if (q === '') {
+        const res = await listKnowledgePage(page, pageSize);
+        setEntries(res.items);
+        setEntryTotal(res.total);
+        setEntryPage(res.page);
+        setEntryPageSize(res.pageSize);
+      } else {
+        const list = await searchKnowledge(q);
+        setEntries(list);
+        setEntryTotal(list.length);
+        setEntryPage(1);
+        setEntryPageSize(10);
+      }
     } catch (err) {
       message.error(err instanceof Error ? err.message : String(err));
     } finally {
@@ -123,7 +139,7 @@ export default function Knowledge() {
       width: 90,
       render: (c?: number) => (typeof c === 'number' ? (c * 100).toFixed(0) + '%' : '-'),
     },
-    { title: '更新时间', dataIndex: 'updatedAt', key: 'updatedAt', width: 190 },
+    { title: '更新时间', dataIndex: 'updatedAt', key: 'updatedAt', width: 190, render: (v?: string) => (v ? fmtLocalTimeShort(v) : '-') },
   ];
 
   const queueColumns: ColumnsType<KnowledgeImportItem> = [
@@ -328,7 +344,14 @@ export default function Knowledge() {
           loading={loading}
           columns={entryColumns}
           dataSource={entries}
-          pagination={{ pageSize: 10, showSizeChanger: false }}
+          pagination={{
+            current: entryPage,
+            pageSize: entryPageSize,
+            total: entryTotal,
+            showSizeChanger: true,
+            showTotal: (t) => `共 ${t} 条`,
+            onChange: (page, pageSize) => void loadEntries(page, pageSize),
+          }}
           locale={{ emptyText: '暂无知识条目，点击「新增条目」或「AI 写回」创建' }}
         />
       </Card>
@@ -352,7 +375,7 @@ export default function Knowledge() {
           loading={queueLoading}
           columns={queueColumns}
           dataSource={queue}
-          pagination={false}
+          pagination={{ pageSize: 10, showSizeChanger: false, showTotal: (t) => `共 ${t} 条` }}
           rowSelection={{
             selectedRowKeys: selectedQueueIds,
             onChange: (keys) => setSelectedQueueIds(keys.map(String)),
@@ -376,7 +399,7 @@ export default function Knowledge() {
           loading={auditLoading}
           columns={auditColumns}
           dataSource={audit}
-          pagination={false}
+          pagination={{ pageSize: 10, showSizeChanger: false, showTotal: (t) => `共 ${t} 条` }}
           locale={{ emptyText: '当前队列无应抽检项' }}
         />
       </Card>

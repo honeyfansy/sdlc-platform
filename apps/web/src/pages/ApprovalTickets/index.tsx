@@ -16,14 +16,16 @@ import {
   Typography,
 } from 'antd';
 import type { ColumnsType } from 'antd/es/table';
+import { history } from '@umijs/max';
 import {
   createApprovalTicket,
   decideApprovalTicket,
-  listApprovalTickets,
+  listApprovalTicketsPage,
   type ApprovalTicket,
   type ApprovalTicketListQuery,
   type ApprovalTicketStatus,
 } from '@/services/approval';
+import { fmtLocalTime } from '@/utils/time';
 import { loadSavedReviewer, saveReviewer } from '@/utils/storage';
 
 interface ApprovalTicketsProps {
@@ -51,6 +53,9 @@ export default function ApprovalTickets({
   const { message } = App.useApp();
   const [loading, setLoading] = useState(false);
   const [tickets, setTickets] = useState<ApprovalTicket[]>([]);
+  const [ticketTotal, setTicketTotal] = useState(0);
+  const [ticketPage, setTicketPage] = useState(1);
+  const [ticketPageSize, setTicketPageSize] = useState(10);
   const [statusTab, setStatusTab] = useState<ApprovalTicketStatus | 'all'>('pending');
   const [createOpen, setCreateOpen] = useState(false);
   const [submitting, setSubmitting] = useState(false);
@@ -61,16 +66,18 @@ export default function ApprovalTickets({
   const [decideForm] = Form.useForm();
 
   const load = useCallback(
-    async (status: ApprovalTicketStatus | 'all') => {
+    async (status: ApprovalTicketStatus | 'all', page = 1, pageSize = 10) => {
       setLoading(true);
       try {
         // 嵌入模式（锁定需求）下始终带 requirementId 过滤；独立模式保持全量。
         const query: ApprovalTicketListQuery = {};
         if (lockedRequirementId !== undefined) query.requirementId = lockedRequirementId;
         if (status !== 'all') query.status = status;
-        setTickets(
-          await listApprovalTickets(Object.keys(query).length > 0 ? query : undefined),
-        );
+        const res = await listApprovalTicketsPage(page, pageSize, Object.keys(query).length > 0 ? query : undefined);
+        setTickets(res.items);
+        setTicketTotal(res.total);
+        setTicketPage(res.page);
+        setTicketPageSize(res.pageSize);
       } catch (err) {
         message.error(err instanceof Error ? err.message : String(err));
       } finally {
@@ -81,7 +88,7 @@ export default function ApprovalTickets({
   );
 
   useEffect(() => {
-    void load(statusTab);
+    void load(statusTab, 1, 10);
   }, [load, statusTab]);
 
   const importanceTag = (level: ApprovalTicket['risk']) =>
@@ -100,7 +107,27 @@ export default function ApprovalTickets({
     { title: '审批单', dataIndex: 'id', key: 'id', ellipsis: true, width: 200 },
     // 嵌入模式（锁定需求）下列表已按需求过滤，「需求」列冗余，省略。
     ...(lockedRequirementId === undefined
-      ? [{ title: '需求', dataIndex: 'requirementId', key: 'requirementId', ellipsis: true, width: 140 }]
+      ? [
+          {
+            title: '需求',
+            dataIndex: 'requirementId',
+            key: 'requirementId',
+            ellipsis: true,
+            width: 140,
+            render: (rid?: string) =>
+              rid ? (
+                <Typography.Link
+                  onClick={() =>
+                    history.push(`/requirements?openDetail=${encodeURIComponent(rid)}`)
+                  }
+                >
+                  {rid}
+                </Typography.Link>
+              ) : (
+                '-'
+              ),
+          },
+        ]
       : []),
     { title: '操作', dataIndex: 'operation', key: 'operation', width: 180 },
     { title: '重要性', dataIndex: 'risk', key: 'risk', width: 90, render: importanceTag },
@@ -151,7 +178,7 @@ export default function ApprovalTickets({
           '-'
         ),
     },
-    { title: '创建时间', dataIndex: 'createdAt', key: 'createdAt', width: 190 },
+    { title: '创建时间', dataIndex: 'createdAt', key: 'createdAt', width: 190, render: (v: string) => fmtLocalTime(v) },
     { title: '裁决时间', dataIndex: 'decidedAt', key: 'decidedAt', width: 190, render: (v?: string) => v ?? '-' },
   ];
 
@@ -292,7 +319,14 @@ export default function ApprovalTickets({
           loading={loading}
           columns={columns}
           dataSource={tickets}
-          pagination={{ pageSize: 10, showSizeChanger: false }}
+          pagination={{
+            current: ticketPage,
+            pageSize: ticketPageSize,
+            total: ticketTotal,
+            showSizeChanger: true,
+            showTotal: (t) => `共 ${t} 条`,
+            onChange: (page, pageSize) => void load(statusTab, page, pageSize),
+          }}
           locale={{ emptyText: '暂无审批单，点击「创建审批单」发起资产入库审批' }}
         />
       </Card>

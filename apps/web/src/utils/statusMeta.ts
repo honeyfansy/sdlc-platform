@@ -59,6 +59,12 @@ export const STAGE_STATUS_META: Record<StageStatus, StageStatusMeta> = {
     stepStatus: 'error',
     timelineColor: 'red',
   },
+  'back-to-spec-pending': {
+    label: '规格回写待办',
+    tagColor: 'orange',
+    stepStatus: 'wait',
+    timelineColor: 'orange',
+  },
   skipped: {
     label: '已跳过',
     tagColor: 'default',

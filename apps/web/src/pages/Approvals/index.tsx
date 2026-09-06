@@ -26,8 +26,10 @@ import {
   submitDecision,
 } from '@/services/decision';
 import StageStatusTag from '@/components/StageStatusTag';
+import ArtifactStageList from '@/components/ArtifactStageList';
 import { STAGE_MODE_LABEL, sortStageIds } from '@/utils/statusMeta';
 import { getErrorMessage, getHttpStatus } from '@/utils/error';
+import { fmtLocalTime } from '@/utils/time';
 import {
   loadSavedProjectId,
   loadSavedReviewer,
@@ -187,7 +189,7 @@ export default function Approvals({ projectId: lockedProjectId }: { projectId?: 
             <StageStatusTag status={state.status} />
           </Space>
         }
-        extra={<Typography.Text type="secondary">{state.updatedAt}</Typography.Text>}
+        extra={<Typography.Text type="secondary">{fmtLocalTime(state.updatedAt)}</Typography.Text>}
       >
         <Descriptions
           size="small"
@@ -201,13 +203,9 @@ export default function Approvals({ projectId: lockedProjectId }: { projectId?: 
             {
               key: 'artifacts',
               label: '产物',
-              children: state.artifacts.length
-                ? state.artifacts.map((a) => (
-                    <Tag key={a.artifactId} color="blue">
-                      {a.artifactId}@{a.version}
-                    </Tag>
-                  ))
-                : '（无）',
+              children: (
+                <ArtifactStageList artifacts={state.artifacts} gitRef={state.gitRef} compact />
+              ),
             },
           ]}
         />

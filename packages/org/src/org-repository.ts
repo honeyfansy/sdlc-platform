@@ -92,6 +92,10 @@ export interface RequirementListFilter {
   /** 按团队过滤（团队数据隔离的基础） */
   teamId?: string;
   lifecycle?: Requirement['lifecycle'];
+  /** 服务端分页：条数上限（缺省全量）。 */
+  limit?: number;
+  /** 服务端分页：偏移（缺省 0）。 */
+  offset?: number;
 }
 
 export interface RequirementRepository {
@@ -99,6 +103,8 @@ export interface RequirementRepository {
   get(id: string): Promise<Requirement | undefined>;
   getByProjectId(projectId: string): Promise<Requirement | undefined>;
   list(filter?: RequirementListFilter): Promise<Requirement[]>;
+  /** 命中数（分页 total；与 list 同过滤，不含 limit/offset）。 */
+  count(filter?: RequirementListFilter): Promise<number>;
 }
 
 // ===========================================================================
@@ -140,6 +146,10 @@ export interface ApprovalTicketListFilter {
   requirementId?: string;
   /** 待我审批：approverIds 包含该审批人 */
   approverId?: string;
+  /** 服务端分页：条数上限（缺省全量）。 */
+  limit?: number;
+  /** 服务端分页：偏移（缺省 0）。 */
+  offset?: number;
 }
 
 /**
@@ -156,6 +166,8 @@ export interface ApprovalTicketRepository {
   save(ticket: ApprovalTicket): Promise<void>;
   get(id: string): Promise<ApprovalTicket | undefined>;
   list(filter?: ApprovalTicketListFilter): Promise<ApprovalTicket[]>;
+  /** 命中数（分页 total；与 list 同过滤，不含 limit/offset）。 */
+  count(filter?: ApprovalTicketListFilter): Promise<number>;
   /**
    * 异步审批：仅 status='pending' 可裁决（approve → approved / reject → rejected），
    * 写入 decision/comment/decidedAt 并返回更新后的审批单；

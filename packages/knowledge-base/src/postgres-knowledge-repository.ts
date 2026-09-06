@@ -206,6 +206,30 @@ export class PostgresKnowledgeLibrary implements KnowledgeLibrary {
   }
 
   async list(filter: KnowledgeListFilter = {}): Promise<KnowledgeEntry[]> {
+    const { where, params } = this.where(filter);
+    let sql = `SELECT ${ENTRY_COLUMNS} FROM knowledge_entry ${where} ORDER BY created_at ASC, id ASC`;
+    if (filter.limit !== undefined) {
+      params.push(filter.limit);
+      sql += ` LIMIT $${params.length}`;
+    }
+    if (filter.offset !== undefined) {
+      params.push(filter.offset);
+      sql += ` OFFSET $${params.length}`;
+    }
+    const { rows } = await this.pool.query<KnowledgeEntryRow>(sql, params);
+    return rows.map(rowToEntry);
+  }
+
+  async count(filter: KnowledgeListFilter = {}): Promise<number> {
+    const { where, params } = this.where(filter);
+    const { rows } = await this.pool.query<{ n: string }>(
+      `SELECT COUNT(*) AS n FROM knowledge_entry ${where}`,
+      params,
+    );
+    return Number(rows[0]?.n ?? 0);
+  }
+
+  private where(filter: KnowledgeListFilter): { where: string; params: unknown[] } {
     const clauses: string[] = [];
     const params: unknown[] = [];
     if (filter.space !== undefined) {
@@ -217,11 +241,7 @@ export class PostgresKnowledgeLibrary implements KnowledgeLibrary {
       clauses.push(`type = $${params.length}`);
     }
     const where = clauses.length > 0 ? `WHERE ${clauses.join(' AND ')}` : '';
-    const { rows } = await this.pool.query<KnowledgeEntryRow>(
-      `SELECT ${ENTRY_COLUMNS} FROM knowledge_entry ${where} ORDER BY created_at ASC, id ASC`,
-      params,
-    );
-    return rows.map(rowToEntry);
+    return { where, params };
   }
 
   async search(query: string): Promise<KnowledgeEntry[]> {

@@ -14,6 +14,8 @@ import {
   Typography,
 } from 'antd';
 import type { ColumnType, ColumnsType } from 'antd/es/table';
+
+import { fmtLocalTime, fmtLocalTimeShort } from '@/utils/time';
 import {
   getBhsSeries,
   getFailureModes,
@@ -253,7 +255,7 @@ const bhsColumns: ColumnsType<BhsSeriesPoint> = [
     'tokenAnomaly',
     90,
   ),
-  { title: '最近事件时间', dataIndex: 'timestamp', width: 190 },
+  { title: '最近事件时间', dataIndex: 'timestamp', width: 190, render: (v: string) => fmtLocalTimeShort(v) },
 ];
 
 /** 失败模式 Top-N 列。 */
@@ -280,7 +282,7 @@ const failureColumns: ColumnsType<FailureModeAggregate> = [
     title: '最近命中',
     dataIndex: 'lastSeen',
     width: 190,
-    render: (v: string) => (v ? new Date(v).toLocaleString('zh-CN', { hour12: false }) : '-'),
+    render: (v: string) => (v ? fmtLocalTime(v) : '-'),
   },
   { title: '样例原因', dataIndex: 'reason', ellipsis: true },
 ];
@@ -344,7 +346,7 @@ function BhsTrendChart({ points }: { points: BhsSeriesPoint[] }) {
       <polyline points={linePath} fill="none" stroke="#1677ff" strokeWidth={2} />
       {points.map((p, i) => (
         <circle key={`${p.traceId}-${i}`} cx={x(i)} cy={y(p.score)} r={3.5} fill="#1677ff">
-          <title>{`${p.traceId}  BHS=${p.score.toFixed(0)}  ${p.timestamp}`}</title>
+          <title>{`${p.traceId}  BHS=${p.score.toFixed(0)}  ${fmtLocalTime(p.timestamp)}`}</title>
         </circle>
       ))}
     </svg>

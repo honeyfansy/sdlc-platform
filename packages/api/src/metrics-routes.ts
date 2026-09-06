@@ -22,6 +22,7 @@ import {
   aggregateGateCounts,
   buildMetricsSummary,
   tokensByPerson,
+  tokensByTeam,
   type MetricsDiagnostics,
 } from '@dlc/observability';
 import type { OrgRepository } from '@dlc/org';
@@ -73,9 +74,12 @@ export function registerMetricsRoutes(app: FastifyInstance, deps: MetricsRoutesD
   });
 
   app.get<{ Querystring: { projectId?: string } }>('/api/v1/metrics/bhs', async ({ query }) => {
-    // G-06 v1：TraceEvent 无 projectId 字段，projectId 为扩展点（补字段后过滤）。
+    // G-06 v1：projectId 为扩展点（补字段后过滤）。
     void query.projectId;
-    return aggregateBhsSeries(await readEvents());
+    // 双周趋势：只取最近 14 天事件，避免全量聚合（BHS 趋势 x 轴 = 最近事件时间）。
+    const since = new Date(Date.now() - 14 * 24 * 3600 * 1000).toISOString();
+    const windowed = (await readEvents()).filter((e) => e.timestamp >= since);
+    return aggregateBhsSeries(windowed);
   });
 
   app.get<{ Querystring: { projectId?: string } }>('/api/v1/metrics/gates', async ({ query }) => {
@@ -116,4 +120,20 @@ export function registerMetricsRoutes(app: FastifyInstance, deps: MetricsRoutesD
       return tokensByPerson(events, stageOwnerMap);
     },
   );
+
+  // token 统计到「团队」粒度（Agent Profile 成本归因）：events 的 projectId → 需求所属团队
+  // → tokensByTeam；未挂团队/无 projectId 归 '(未归团队)' 孤儿桶。
+  app.get('/api/v1/metrics/token-cost-by-team', async () => {
+    const events = await readEvents();
+    const projectIdToTeam: Record<string, string> = {};
+    try {
+      const requirements = await deps.org.requirements.list({});
+      for (const r of requirements) {
+        if (r.projectId && r.teamId) projectIdToTeam[r.projectId] = r.teamId;
+      }
+    } catch {
+      // org 查询失败：旁路，未映射的需求归孤儿桶。
+    }
+    return tokensByTeam(events, projectIdToTeam);
+  });
 }

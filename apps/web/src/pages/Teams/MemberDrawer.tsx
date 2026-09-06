@@ -292,7 +292,7 @@ export default function MemberDrawer({
           loading={loading}
           columns={columns}
           dataSource={members}
-          pagination={false}
+          pagination={{ pageSize: 10, showSizeChanger: false, showTotal: (t) => `共 ${t} 条` }}
           scroll={{ x: 720 }}
         />
       </Space>

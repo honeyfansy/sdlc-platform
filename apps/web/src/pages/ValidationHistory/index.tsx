@@ -4,9 +4,10 @@ import type { ColumnsType } from 'antd/es/table';
 import { getRequirements, getUsers, type Requirement, type User } from '@/services/org';
 import {
   exportValidationHistory,
-  listValidationHistory,
+  listValidationHistoryPage,
   type ValidationRecord,
 } from '@/services/validation-history';
+import { fmtLocalTime } from '@/utils/time';
 import { stageLabel } from '@/utils/stages';
 import { userLabel } from '@/utils/users';
 
@@ -49,6 +50,9 @@ export default function ValidationHistory({ projectId: lockedProjectId }: Valida
   const [projectId, setProjectId] = useState<string | undefined>(lockedProjectId);
   const [stageId, setStageId] = useState<string>();
   const [records, setRecords] = useState<ValidationRecord[]>([]);
+  const [total, setTotal] = useState(0);
+  const [page, setPage] = useState(1);
+  const [pageSize, setPageSize] = useState(10);
   const [loading, setLoading] = useState(false);
   /** diff 比对：A=旧记录 id，B=新记录 id（两条才比对）。 */
   const [compareA, setCompareA] = useState<string>();
@@ -88,17 +92,22 @@ export default function ValidationHistory({ projectId: lockedProjectId }: Valida
     [users],
   );
 
-  const load = useCallback(async () => {
+  const load = useCallback(async (page = 1, pageSize = 10) => {
     if (projectId === undefined) return;
     setLoading(true);
     try {
-      const next = await listValidationHistory(
+      const res = await listValidationHistoryPage(
+        page,
+        pageSize,
         stageId ? { projectId, stageId } : { projectId },
       );
-      setRecords(next);
-      // 默认比对：最新（records[0]）vs 上一版（records[1]）
-      setCompareA(next.length >= 2 ? next[1]?.id : undefined);
-      setCompareB(next.length >= 1 ? next[0]?.id : undefined);
+      setRecords(res.items);
+      setTotal(res.total);
+      setPage(res.page);
+      setPageSize(res.pageSize);
+      // 默认比对：最新（items[0]）vs 上一版（items[1]）
+      setCompareA(res.items.length >= 2 ? res.items[1]?.id : undefined);
+      setCompareB(res.items.length >= 1 ? res.items[0]?.id : undefined);
     } catch (err) {
       message.error(err instanceof Error ? err.message : String(err));
     } finally {
@@ -120,7 +129,7 @@ export default function ValidationHistory({ projectId: lockedProjectId }: Valida
   };
 
   const recordLabel = (r: ValidationRecord) =>
-    `${stageLabel(r.stageId)} · ${OUTCOME_META[r.outcome].label} · ${r.timestamp}`;
+    `${stageLabel(r.stageId)} · ${OUTCOME_META[r.outcome].label} · ${fmtLocalTime(r.timestamp)}`;
 
   const columns: ColumnsType<ValidationRecord> = [
     {
@@ -128,7 +137,7 @@ export default function ValidationHistory({ projectId: lockedProjectId }: Valida
       dataIndex: 'timestamp',
       key: 'timestamp',
       width: 190,
-      render: (v: string) => new Date(v).toLocaleString('zh-CN', { hour12: false }),
+      render: (v: string) => fmtLocalTime(v),
     },
     { title: '阶段', dataIndex: 'stageId', key: 'stageId', width: 120, render: stageLabel },
     { title: '结论', dataIndex: 'outcome', key: 'outcome', width: 100, render: outcomeTag },
@@ -243,7 +252,14 @@ export default function ValidationHistory({ projectId: lockedProjectId }: Valida
             loading={loading}
             columns={columns}
             dataSource={records}
-            pagination={{ pageSize: 10, showSizeChanger: false }}
+            pagination={{
+              current: page,
+              pageSize,
+              total,
+              showSizeChanger: true,
+              showTotal: (t) => `共 ${t} 条`,
+              onChange: (p, ps) => void load(p, ps),
+            }}
             locale={{ emptyText: '该需求暂无校验记录（引擎未启动或未配置校验历史）' }}
           />
         )}

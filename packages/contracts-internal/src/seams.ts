@@ -364,15 +364,17 @@ export interface HookRunResult {
 
 export interface HookRuntime {
   /**
-   * 按 phase 执行该阶段下已注册的全部 hook 并汇总 violations：
+   * 按 phase 执行该阶段已注册 hook 并汇总 violations：
    * - 'pre' = 产物生成前（拉上游产物/准备 workspace/注入上下文）；
    * - 'post' = 产物生成后（门禁/规范/lint/覆盖率，可阻断）。
+   * - ``input.hookIds`` 非空时**只执行这些 id**（对应 StageConfig.prevHooks/postHooks 声明名单）；
+   *   缺省执行该 phase 全部 hook（向后兼容）。
    * 任一 hook 产生 violations → ok=false（编排层据此阻断，StageResult.status='GATE_BLOCKED'）。
    */
   runHooks(
     phase: 'pre' | 'post',
     stageId: string,
-    input: { artifacts: string[]; source?: string },
+    input: { artifacts: string[]; source?: string; hookIds?: string[] },
   ): Promise<HookRunResult>;
 }
 

@@ -47,9 +47,10 @@ describe('F1 document 归档 → 知识库桥接（POST /api/v1/knowledge/archiv
     // 写入后可在知识库按 space 列出
     const list = await app.inject({ method: 'GET', url: '/api/v1/knowledge?space=flight' });
     expect(list.statusCode).toBe(200);
-    const entries = list.json() as { id: string; title: string }[];
-    expect(entries).toHaveLength(2);
-    expect(entries.map((e) => e.title)).toEqual(expect.arrayContaining(['ADR-001 订单域拆分', '技术规格']));
+    const listed = list.json() as { items: { id: string; title: string }[]; total: number };
+    expect(listed.total).toBe(2);
+    expect(listed.items).toHaveLength(2);
+    expect(listed.items.map((e) => e.title)).toEqual(expect.arrayContaining(['ADR-001 订单域拆分', '技术规格']));
 
     // 关键词检索命中归档内容
     const search = await app.inject({ method: 'GET', url: '/api/v1/knowledge/search?q=订单域' });
@@ -68,7 +69,9 @@ describe('F1 document 归档 → 知识库桥接（POST /api/v1/knowledge/archiv
     expect((again.json() as { archived: number }).archived).toBe(1);
 
     const list = await app.inject({ method: 'GET', url: '/api/v1/knowledge?space=hotel' });
-    expect((list.json() as unknown[])).toHaveLength(1);
+    const listed = list.json() as { items: unknown[]; total: number };
+    expect(listed.total).toBe(1);
+    expect(listed.items).toHaveLength(1);
   });
 
   it('校验失败：files 为空 / 缺 space / 缺 path|content → 400', async () => {

@@ -75,7 +75,7 @@ export function registerValidationHistoryRoutes(
   // 列表（?projectId 必填；?stageId 可选 → listByProject / listByStage；新→旧）
   // =========================================================================
 
-  app.get<{ Querystring: { projectId?: string; stageId?: string } }>(
+  app.get<{ Querystring: { projectId?: string; stageId?: string; page?: string; pageSize?: string } }>(
     '/api/v1/validation-history',
     async (request) => {
       const projectId = request.query.projectId?.trim();
@@ -85,10 +85,19 @@ export function registerValidationHistoryRoutes(
           statusCode: 400,
         });
       }
-      if (stageId !== undefined && stageId !== '') {
-        return validationHistory.listByStage(projectId, stageId);
-      }
-      return validationHistory.listByProject(projectId);
+      const page = Math.max(1, Number.parseInt(request.query.page ?? '1', 10) || 1);
+      const pageSize = Math.min(100, Math.max(1, Number.parseInt(request.query.pageSize ?? '20', 10) || 20));
+      const pagination = { limit: pageSize, offset: (page - 1) * pageSize };
+      const byStage = stageId !== undefined && stageId !== '';
+      const [items, total] = await Promise.all([
+        byStage
+          ? validationHistory.listByStage(projectId, stageId, pagination)
+          : validationHistory.listByProject(projectId, pagination),
+        byStage
+          ? validationHistory.countByStage(projectId, stageId)
+          : validationHistory.countByProject(projectId),
+      ]);
+      return { items, total, page, pageSize };
     },
   );
 

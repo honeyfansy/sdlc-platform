@@ -107,6 +107,10 @@ export interface KnowledgeListFilter {
   space?: string;
   /** 按知识类型过滤。 */
   type?: string;
+  /** 服务端分页：条数上限（缺省全量）。 */
+  limit?: number;
+  /** 服务端分页：偏移（缺省 0）。 */
+  offset?: number;
 }
 
 /** 知识库仓储接口（抽象接缝；InMemory 为缺省实现，集成阶段可换 Postgres）。 */
@@ -115,6 +119,8 @@ export interface KnowledgeLibrary {
   save(entry: KnowledgeEntry): Promise<KnowledgeEntry>;
   get(id: string): Promise<KnowledgeEntry | undefined>;
   list(filter?: KnowledgeListFilter): Promise<KnowledgeEntry[]>;
+  /** 命中数（分页 total；与 list 同过滤，不含 limit/offset）。 */
+  count(filter?: KnowledgeListFilter): Promise<number>;
   /** 关键词检索 title/content/tags（MVP，不接 embedding）。 */
   search(query: string): Promise<KnowledgeEntry[]>;
   /** 语义检索（MVP 本地确定性近似：词干化 + 同义词表 + TF-IDF 余弦；真实 embedding/向量检索留集成阶段）。 */
@@ -177,10 +183,20 @@ export class InMemoryKnowledgeLibrary implements KnowledgeLibrary {
   }
 
   async list(filter: KnowledgeListFilter = {}): Promise<KnowledgeEntry[]> {
+    const offset = filter.offset ?? 0;
+    const end = filter.limit !== undefined ? offset + filter.limit : undefined;
+    return this.filtered(filter).slice(offset, end).map(cloneEntry);
+  }
+
+  async count(filter: KnowledgeListFilter = {}): Promise<number> {
+    return this.filtered(filter).length;
+  }
+
+  private filtered(filter: KnowledgeListFilter): KnowledgeEntry[] {
     let rows = [...this.entries.values()];
     if (filter.space !== undefined) rows = rows.filter((e) => e.space === filter.space);
     if (filter.type !== undefined) rows = rows.filter((e) => e.type === filter.type);
-    return rows.map(cloneEntry);
+    return rows;
   }
 
   async search(query: string): Promise<KnowledgeEntry[]> {

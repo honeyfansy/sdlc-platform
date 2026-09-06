@@ -123,16 +123,22 @@ export class InMemoryHookRuntime implements HookRuntime {
     return [...this.hooks.values()];
   }
 
-  /** 按 phase 执行该阶段下已注册的全部 hook 并汇总 violations（任一不 ok → 整体 ok=false，可阻断）。 */
+  /** 按 phase 执行 hook 并汇总 violations（任一不 ok → 整体 ok=false，可阻断）。
+   *  ``hookIds`` 非空时只执行这些 id（StageConfig.prevHooks/postHooks 声明名单）；缺省执行该 phase 全部。 */
   async runHooks(
     phase: 'pre' | 'post',
     stageId: string,
-    input: { artifacts: string[]; source?: string },
+    input: { artifacts: string[]; source?: string; hookIds?: string[] },
   ): Promise<HookRunResult> {
     const violations: string[] = [];
-    // 按注册顺序执行该 phase 的全部 hook（Map 保持插入序）。
+    const wanted =
+      input.hookIds !== undefined && input.hookIds.length > 0
+        ? new Set(input.hookIds)
+        : null;
+    // 按注册顺序执行该 phase 的 hook（Map 保持插入序）；wanted 非空时按 id 过滤。
     for (const hook of this.hooks.values()) {
       if (hook.phase !== phase) continue;
+      if (wanted !== null && !wanted.has(hook.id)) continue;
       const result = await hook.run({ stageId, ...input });
       violations.push(...result.violations);
     }

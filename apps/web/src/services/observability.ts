@@ -30,3 +30,18 @@ export interface DiagnosticsResponse {
 export function getDiagnostics(): Promise<DiagnosticsResponse> {
   return dlcRequest<DiagnosticsResponse>('/api/v1/observability/diagnostics', { method: 'GET' });
 }
+
+export interface AuditPage {
+  items: AuditRecord[];
+  total: number;
+  page: number;
+  pageSize: number;
+}
+
+/** 审计记录分页查询（最近在前）。 */
+export function getAudit(page: number, pageSize: number): Promise<AuditPage> {
+  return dlcRequest<AuditPage>(
+    `/api/v1/audit?page=${page}&pageSize=${pageSize}`,
+    { method: 'GET' },
+  );
+}

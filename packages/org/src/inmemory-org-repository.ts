@@ -141,10 +141,21 @@ class InMemoryRequirementRepository implements RequirementRepository {
   }
 
   async list(filter: RequirementListFilter = {}): Promise<Requirement[]> {
+    const rows = this.filtered(filter);
+    const offset = filter.offset ?? 0;
+    const end = filter.limit !== undefined ? offset + filter.limit : undefined;
+    return rows.slice(offset, end).map((r) => ({ ...r }));
+  }
+
+  async count(filter: RequirementListFilter = {}): Promise<number> {
+    return this.filtered(filter).length;
+  }
+
+  private filtered(filter: RequirementListFilter): Requirement[] {
     let rows = [...this.store.values()];
     if (filter.teamId !== undefined) rows = rows.filter((r) => r.teamId === filter.teamId);
     if (filter.lifecycle !== undefined) rows = rows.filter((r) => r.lifecycle === filter.lifecycle);
-    return rows.map((r) => ({ ...r }));
+    return rows;
   }
 }
 
@@ -229,18 +240,16 @@ class InMemoryApprovalTicketRepository implements ApprovalTicketRepository {
   }
 
   async list(filter: ApprovalTicketListFilter = {}): Promise<ApprovalTicket[]> {
-    let rows = [...this.store.values()];
-    const { status, requirementId, approverId } = filter;
-    if (status !== undefined) rows = rows.filter((t) => t.status === status);
-    if (requirementId !== undefined) rows = rows.filter((t) => t.requirementId === requirementId);
-    if (approverId !== undefined) rows = rows.filter((t) => t.approverIds.includes(approverId));
+    const offset = filter.offset ?? 0;
+    const end = filter.limit !== undefined ? offset + filter.limit : undefined;
     // 待批在前，其余按创建时间倒序（最新在前）
-    return rows
+    return this.filtered(filter)
       .sort(
         (a, b) =>
           Number(b.status === 'pending') - Number(a.status === 'pending') ||
           (b.createdAt ?? '').localeCompare(a.createdAt ?? ''),
       )
+      .slice(offset, end)
       .map((t) => ({
         ...t,
         approverIds: [...t.approverIds],
@@ -248,6 +257,19 @@ class InMemoryApprovalTicketRepository implements ApprovalTicketRepository {
           ? { approvals: t.approvals.map((v) => ({ ...v })) }
           : {}),
       }));
+  }
+
+  async count(filter: ApprovalTicketListFilter = {}): Promise<number> {
+    return this.filtered(filter).length;
+  }
+
+  private filtered(filter: ApprovalTicketListFilter): ApprovalTicket[] {
+    let rows = [...this.store.values()];
+    const { status, requirementId, approverId } = filter;
+    if (status !== undefined) rows = rows.filter((t) => t.status === status);
+    if (requirementId !== undefined) rows = rows.filter((t) => t.requirementId === requirementId);
+    if (approverId !== undefined) rows = rows.filter((t) => t.approverIds.includes(approverId));
+    return rows;
   }
 
   async decide(
@@ -314,8 +336,18 @@ class InMemoryApprovalTicketRepository implements ApprovalTicketRepository {
 class InMemoryStageDocumentRepository implements StageDocumentRepository {
   private readonly store = new Map<string, StageDocument>();
 
+  /** 读侧归一化：docType/docKey/docName 缺省回退（旧数据/内存测试数据向后兼容）。 */
+  private normalize(doc: StageDocument): StageDocument {
+    return {
+      ...doc,
+      docType: doc.docType ?? 'default',
+      docKey: doc.docKey ?? doc.id,
+      docName: doc.docName ?? doc.title,
+    };
+  }
+
   async save(doc: StageDocument): Promise<void> {
-    this.store.set(doc.id, { ...doc });
+    this.store.set(doc.id, this.normalize(doc));
   }
 
   async get(id: string): Promise<StageDocument | undefined> {
@@ -326,12 +358,12 @@ class InMemoryStageDocumentRepository implements StageDocumentRepository {
   async listByStage(requirementId: string, stageId: string): Promise<StageDocument[]> {
     return [...this.store.values()]
       .filter((d) => d.requirementId === requirementId && d.stageId === stageId)
+      .map((d) => this.normalize(d))
       // 新→旧（与 Postgres ORDER BY uploaded_at DESC, id DESC 同序）
       .sort(
         (a, b) =>
           b.uploadedAt.localeCompare(a.uploadedAt) || b.id.localeCompare(a.id),
-      )
-      .map((d) => ({ ...d }));
+      );
   }
 
   async latestByStage(requirementId: string, stageId: string): Promise<StageDocument | undefined> {

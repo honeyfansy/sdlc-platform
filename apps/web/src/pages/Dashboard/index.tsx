@@ -15,8 +15,11 @@ import {
   Typography,
 } from 'antd';
 import type {
+  ArtifactRef,
+  GitRef,
   HumanGateConfig,
   PipelineJson,
+  StageAttempt,
   StageConfig,
   StageState,
 } from '@/services/typings';
@@ -37,7 +40,19 @@ import {
 } from '@/utils/statusMeta';
 import { getErrorMessage, getHttpStatus } from '@/utils/error';
 import { loadSavedProjectId, saveProjectId } from '@/utils/storage';
+import { fmtLocalTime } from '@/utils/time';
 import { stageLabel } from '@/utils/stages';
+import StageInputPanel from '@/components/StageInputPanel';
+import ArtifactStageList from '@/components/ArtifactStageList';
+
+/** 需求 lifecycle → 状态展示（与需求列表 LIFECYCLE_META 同语义；未知值原样展示）。 */
+const LIFECYCLE_META: Record<string, { label: string; color: string }> = {
+  draft: { label: '新建', color: 'default' },
+  active: { label: '进行中', color: 'processing' },
+  done: { label: '已完成', color: 'success' },
+  archived: { label: '已归档', color: 'default' },
+  cancelled: { label: '已取消', color: 'error' },
+};
 
 /**
  * 看板：项目执行总览（契约#6 Dashboard 数据协议）。
@@ -46,8 +61,22 @@ import { stageLabel } from '@/utils/stages';
  * 「分层并行」展示各阶段 status：blocked/failed 标红、needs-review 标橙。
  * 模板拉取失败/空 nodes → 回退 sortStageIds 线性排序（每阶段独占一层）。
  * 嵌入模式（传 projectId）：锁定需求、隐藏 projectId 输入、自动加载。
+ *
+ * 顶部状态双 Tag：
+ *  - 需求状态（lifecycle，嵌入时由宿主传入；独立页不显示）——与需求列表「状态」列一致；
+ *  - 引擎运行态（workflow 是否在跑）——独立于需求完成度，completed 项目=未运行但需求可能已完成。
  */
-export default function Dashboard({ projectId: lockedProjectId }: { projectId?: string }) {
+export default function Dashboard({
+  projectId: lockedProjectId,
+  lifecycle,
+  requirementId,
+}: {
+  projectId?: string;
+  /** 需求 lifecycle（draft/active/done/…；与需求列表状态列同源，仅嵌入需求详情时传入）。 */
+  lifecycle?: string;
+  /** 需求 id（嵌入时传入；看板据此读取各阶段人上传文档作为「输入」展示）。 */
+  requirementId?: string;
+}) {
   const { message } = App.useApp();
   const [projectId, setProjectId] = useState<string>(() => {
     if (lockedProjectId) return lockedProjectId;
@@ -208,6 +237,42 @@ export default function Dashboard({ projectId: lockedProjectId }: { projectId?: 
     return order.map((stageId) => [stageId, pipeline.stages[stageId]] as const);
   }, [pipeline, stageLevels]);
 
+  // 每阶段「输入 = 上游已完成阶段产物」（dependsOn done 阶段的 artifacts）。
+  // 与引擎语义一致（buildStageContext 的 stageInputs = 上游 done stages 的 artifacts）。
+  const upstreamArtifactsByStage = useMemo<Record<string, ArtifactRef[]>>(() => {
+    if (!pipeline || !templateNodes) return {};
+    const out: Record<string, ArtifactRef[]> = {};
+    for (const [stageId] of orderedStages) {
+      const node = templateNodes.find((n) => n.stageId === stageId);
+      const deps = node?.dependsOn?.map((d) => d.nodeId) ?? [];
+      const list: ArtifactRef[] = [];
+      for (const dep of deps) {
+        const s = pipeline.stages[dep];
+        if (s?.status === 'done') list.push(...(s.artifacts ?? []));
+      }
+      if (list.length > 0) out[stageId] = list;
+    }
+    return out;
+  }, [pipeline, templateNodes, orderedStages]);
+
+  // S2：每阶段「上游分支引用」（dependsOn done 阶段的 state.gitRef）——git 产物阶段
+  // artifacts 为空，代码输入 = GitLab 分支引用，独立于文件产物透传给输入面板。
+  const upstreamGitRefsByStage = useMemo<Record<string, GitRef[]>>(() => {
+    if (!pipeline || !templateNodes) return {};
+    const out: Record<string, GitRef[]> = {};
+    for (const [stageId] of orderedStages) {
+      const node = templateNodes.find((n) => n.stageId === stageId);
+      const deps = node?.dependsOn?.map((d) => d.nodeId) ?? [];
+      const list: GitRef[] = [];
+      for (const dep of deps) {
+        const s = pipeline.stages[dep];
+        if (s?.status === 'done' && s.gitRef !== undefined) list.push(s.gitRef);
+      }
+      if (list.length > 0) out[stageId] = list;
+    }
+    return out;
+  }, [pipeline, templateNodes, orderedStages]);
+
   return (
     <Space direction="vertical" size="large" style={{ display: 'flex' }}>
       <Card title="项目执行总览">
@@ -235,12 +300,22 @@ export default function Dashboard({ projectId: lockedProjectId }: { projectId?: 
             {backendOk === false && (
               <Tag color="error">后端不可达（请确认 @dlc/api 已启动）</Tag>
             )}
+            {lifecycle !== undefined && (
+              <Tag color={LIFECYCLE_META[lifecycle]?.color ?? 'default'}>
+                需求状态：{LIFECYCLE_META[lifecycle]?.label ?? lifecycle}
+              </Tag>
+            )}
             {running !== null &&
               (running ? (
-                <Tag color="processing">运行中</Tag>
+                <Tag color="processing">引擎运行中</Tag>
               ) : (
-                <Tag>未运行</Tag>
+                <Tag>引擎未运行</Tag>
               ))}
+            {running !== null && (
+              <Typography.Text type="secondary" style={{ fontSize: 12 }}>
+                （引擎运行态 ≠ 需求状态：流程跑完后引擎停止，但需求可能是已完成）
+              </Typography.Text>
+            )}
             {loadedFor && (
               <Tag color="blue">已加载：{loadedFor}</Tag>
             )}
@@ -281,7 +356,7 @@ export default function Dashboard({ projectId: lockedProjectId }: { projectId?: 
                 color: STAGE_STATUS_META[state.status].timelineColor,
                 label: (
                   <Typography.Text type="secondary" style={{ fontSize: 12 }}>
-                    {state.updatedAt}
+                    {fmtLocalTime(state.updatedAt)}
                   </Typography.Text>
                 ),
                 children: (
@@ -289,6 +364,10 @@ export default function Dashboard({ projectId: lockedProjectId }: { projectId?: 
                     stageId={stageId}
                     state={state}
                     stageConfig={stageConfigs?.[stageId]}
+                    projectId={projectId}
+                    requirementId={requirementId}
+                    upstreamArtifacts={upstreamArtifactsByStage[stageId] ?? []}
+                    upstreamGitRefs={upstreamGitRefsByStage[stageId] ?? []}
                   />
                 ),
               }))}
@@ -429,15 +508,27 @@ function LevelConnector() {
   );
 }
 
-/** 单个阶段的详情卡片（状态 / 模式 / 人工把关档位 / 失败信息 / 门禁报告 / 产物）。 */
+/** 单个阶段的详情卡片（状态 / 模式 / 人工把关档位 / 失败信息 / 门禁报告 / 输入 / 产物）。 */
 function StageDetail({
   stageId,
   state,
   stageConfig,
+  projectId,
+  requirementId,
+  upstreamArtifacts,
+  upstreamGitRefs,
 }: {
   stageId: string;
   state: StageState;
   stageConfig?: StageConfig;
+  /** 项目 id：产物查看/下载需要（读取 sidecar 工作区内容）。 */
+  projectId: string;
+  /** 需求 id（嵌入时传入；非空则加载本阶段上传文档作为输入）。 */
+  requirementId?: string;
+  /** 上游已完成阶段产物（本阶段输入）。 */
+  upstreamArtifacts: ArtifactRef[];
+  /** S2：上游 done 阶段的分支引用产物（git 产物阶段输入，随输入面板一并展示）。 */
+  upstreamGitRefs: GitRef[];
 }) {
   const modeLabel = STAGE_MODE_LABEL[state.mode] ?? state.mode;
   const items = [
@@ -456,22 +547,30 @@ function StageDetail({
           },
         ]
       : []),
-    { key: 'updatedAt', label: '更新时间', children: state.updatedAt },
+    { key: 'updatedAt', label: '更新时间', children: fmtLocalTime(state.updatedAt) },
+    {
+      key: 'inputs',
+      label: '输入',
+      children: (
+        <StageInputPanel
+          projectId={projectId}
+          requirementId={requirementId}
+          stageId={stageId}
+          upstreamArtifacts={upstreamArtifacts}
+          upstreamGitRefs={upstreamGitRefs}
+        />
+      ),
+    },
     {
       key: 'artifacts',
       label: '产物',
-      children: state.artifacts.length ? (
-        <Space wrap size={[4, 4]}>
-          {state.artifacts.map((a) => (
-            <Tag key={a.artifactId} color="blue" style={{ maxWidth: 320 }}>
-              <Typography.Text ellipsis style={{ maxWidth: 280 }} title={a.uri}>
-                {a.artifactId}@{a.version}
-              </Typography.Text>
-            </Tag>
-          ))}
-        </Space>
-      ) : (
-        <Typography.Text type="secondary">（无）</Typography.Text>
+      children: (
+        <ArtifactStageList
+          artifacts={state.artifacts}
+          gitRef={state.gitRef}
+          projectId={projectId}
+          stageId={stageId}
+        />
       ),
     },
   ];
@@ -479,7 +578,7 @@ function StageDetail({
   return (
     <Card size="small" title={stageLabel(stageId)}>
       <Descriptions size="small" column={1} items={items} />
-      {state.failure && (
+      {state.failure && (state.status === 'failed' || state.status === 'blocked') && (
         <Alert
           type="error"
           showIcon
@@ -491,13 +590,35 @@ function StageDetail({
               {state.failure.attempts !== undefined && (
                 <Typography.Text type="secondary">
                   尝试次数：{state.failure.attempts}
-                  {state.failure.occurredAt ? ` @ ${state.failure.occurredAt}` : ''}
+                  {state.failure.occurredAt ? ` @ ${fmtLocalTime(state.failure.occurredAt)}` : ''}
                 </Typography.Text>
               )}
             </Space>
           }
         />
       )}
+      {/* 历史失败留痕（成功后 failure 字段保留）：已不是失败态，展示中性提示，避免与门禁 pass 误冲突。 */}
+      {state.failure &&
+        state.status !== 'failed' &&
+        state.status !== 'blocked' && (
+          <Alert
+            type="info"
+            showIcon
+            style={{ marginTop: 8 }}
+            message={`曾失败已恢复（${state.failure.code ?? '未知'}），当前状态：${STAGE_STATUS_META[state.status]?.label ?? state.status}`}
+            description={
+              <Space direction="vertical" size={0}>
+                <div>{state.failure.reason ?? '无失败原因'}</div>
+                {state.failure.attempts !== undefined && (
+                  <Typography.Text type="secondary">
+                    失败尝试次数：{state.failure.attempts}
+                    {state.failure.occurredAt ? ` @ ${fmtLocalTime(state.failure.occurredAt)}` : ''}
+                  </Typography.Text>
+                )}
+              </Space>
+            }
+          />
+        )}
       {state.gateReport && (
         <Descriptions
           size="small"
@@ -557,9 +678,74 @@ function StageDetail({
           ]}
         />
       )}
+      {state.attempts && state.attempts.length > 0 && (
+        <Card size="small" style={{ marginTop: 8 }} title={`尝试记录（${state.attempts.length} 次）`}>
+          <Timeline
+            items={state.attempts.map((attempt) => ({
+              color: STAGE_STATUS_META[attempt.status].timelineColor,
+              children: (
+                <Space direction="vertical" size={4} style={{ display: 'flex' }}>
+                  <Space size={6} wrap>
+                    <Typography.Text strong>#{attempt.seq}</Typography.Text>
+                    {attempt.trigger && (
+                      <Tag color={ATTEMPT_TRIGGER_META[attempt.trigger]?.color ?? 'default'}>
+                        {ATTEMPT_TRIGGER_META[attempt.trigger]?.label ?? attempt.trigger}
+                      </Tag>
+                    )}
+                    <StageStatusTag status={attempt.status} />
+                  </Space>
+                  {attempt.failure && (
+                    <Typography.Text type="danger">
+                      {attempt.failure.code ?? '失败'}
+                      {attempt.failure.reason ? `：${attempt.failure.reason}` : ''}
+                      {attempt.failure.occurredAt ? ` @ ${fmtLocalTime(attempt.failure.occurredAt)}` : ''}
+                    </Typography.Text>
+                  )}
+                  {attempt.gateReport && (
+                    <Space size={4} wrap>
+                      <Tag
+                        color={
+                          attempt.gateReport.decision === 'pass'
+                            ? 'success'
+                            : attempt.gateReport.decision === 'flag'
+                              ? 'orange'
+                              : 'red'
+                        }
+                      >
+                        门禁：{attempt.gateReport.decision}
+                      </Tag>
+                      {attempt.gateReport.l1?.errors?.length ? (
+                        <Typography.Text type="secondary">L1：{attempt.gateReport.l1.errors.join('；')}</Typography.Text>
+                      ) : null}
+                      {attempt.gateReport.l2?.violations?.length ? (
+                        <Typography.Text type="secondary">L2：{attempt.gateReport.l2.violations.join('；')}</Typography.Text>
+                      ) : null}
+                    </Space>
+                  )}
+                  <Typography.Text type="secondary" style={{ fontSize: 12 }}>
+                    {fmtLocalTime(attempt.startedAt)}
+                    {attempt.endedAt !== attempt.startedAt ? ` → ${fmtLocalTime(attempt.endedAt)}` : ''}
+                  </Typography.Text>
+                </Space>
+              ),
+            }))}
+          />
+        </Card>
+      )}
     </Card>
   );
 }
+
+/** 尝试触发来源 → 中文（看板尝试记录标签；未知值原样展示）。 */
+const ATTEMPT_TRIGGER_META: Record<string, { label: string; color: string }> = {
+  initial: { label: '首次执行', color: 'default' },
+  'auto-rework': { label: '自动回退', color: 'orange' },
+  retry: { label: '显式重试', color: 'geekblue' },
+  reject: { label: '人工打回', color: 'red' },
+  'request-changes': { label: '要求修改', color: 'volcano' },
+  transition: { label: '手动流转', color: 'purple' },
+  approve: { label: '人工放行', color: 'green' },
+};
 
 /** 人工把关三档徽标（契约#4 HumanGateConfig.tier，WBS 4.3）。 */
 const HUMAN_GATE_TIER_META: Record<string, { label: string; color: string }> = {

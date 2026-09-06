@@ -127,6 +127,22 @@ function parseFlowNodes(raw: unknown): StageNode[] {
       ...(node.mode === 'manual' || node.mode === 'skip' ? { mode: node.mode } : {}),
     };
     if (typeof node.optional === 'boolean') out.optional = node.optional;
+    // 阶段文档类型（批次3 #4）：docTypes = [{ key, name, required?, audience? }]，模板级配置透传
+    if (Array.isArray(node.docTypes)) {
+      const docTypes: StageNode['docTypes'] = [];
+      for (const [j, dt] of node.docTypes.entries()) {
+        const doc = (dt ?? {}) as Record<string, unknown>;
+        const key = requireString(doc.key, `nodes[${i}].docTypes[${j}].key`);
+        const name = requireString(doc.name, `nodes[${i}].docTypes[${j}].name`);
+        const entry: NonNullable<StageNode['docTypes']>[number] = { key, name };
+        if (typeof doc.required === 'boolean') entry.required = doc.required;
+        if (doc.audience === 'ai' || doc.audience === 'human' || doc.audience === 'both') {
+          entry.audience = doc.audience;
+        }
+        docTypes.push(entry);
+      }
+      if (docTypes.length > 0) out.docTypes = docTypes;
+    }
     return out;
   });
 }
@@ -698,11 +714,21 @@ export function registerOrgRoutes(app: FastifyInstance, deps: OrgRoutesDeps): vo
   // 需求
   // =========================================================================
 
-  app.get<{ Querystring: { teamId?: string } }>('/api/v1/requirements', async (request) => {
-    const list = await org.requirements.list({ teamId: request.query.teamId });
-    // 读侧对账：active 需求按流程引擎进度回写 lifecycle/currentStage（全部 done → done）。
-    return Promise.all(list.map((req) => reconcileRequirement(req)));
-  });
+  app.get<{ Querystring: { teamId?: string; page?: string; pageSize?: string } }>(
+    '/api/v1/requirements',
+    async (request) => {
+      const page = Math.max(1, Number.parseInt(request.query.page ?? '1', 10) || 1);
+      const pageSize = Math.min(100, Math.max(1, Number.parseInt(request.query.pageSize ?? '20', 10) || 20));
+      const filter = { teamId: request.query.teamId };
+      const [rows, total] = await Promise.all([
+        org.requirements.list({ ...filter, limit: pageSize, offset: (page - 1) * pageSize }),
+        org.requirements.count(filter),
+      ]);
+      // 读侧对账：active 需求按流程引擎进度回写 lifecycle/currentStage（全部 done → done）。
+      const items = await Promise.all(rows.map((req) => reconcileRequirement(req)));
+      return { items, total, page, pageSize };
+    },
+  );
 
   app.post('/api/v1/requirements', { preHandler: app.requireAuth }, async (request) => {
     const body = (request.body ?? {}) as CreateRequirementBody;

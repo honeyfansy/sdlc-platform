@@ -194,7 +194,7 @@ export default function ReassignTab({
           loading={loading}
           columns={columns}
           dataSource={stageAssignments}
-          pagination={false}
+          pagination={{ pageSize: 10, showSizeChanger: false, showTotal: (t) => `共 ${t} 条` }}
           locale={{ emptyText: '暂无阶段分工数据' }}
         />
       </Card>
