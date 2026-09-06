@@ -25,7 +25,7 @@ export interface StageState {
   prevStatus?: 'pending' | 'in-progress';
   mode: 'ai' | 'manual' | 'skip';
   artifacts: ArtifactRef[];
-  /** S2：代码阶段（develop 等 git 产物模式）的 GitLab 分支引用产物（可选；旧运行无此字段） */
+  /** git 产物引用（可选；旧运行无此字段）：产码阶段（develop、test-case 等，ADR-002 C3 泛化）的 GitLab 分支引用产物 */
   gitRef?: GitRef;
   gateReport?: GateReport;
   failure?: {
@@ -75,26 +75,24 @@ export type StageStatus =
   | 'skipped'
   | 'back-to-spec-pending';
 
-/** S2：代码产物分支引用（develop 等 git 产物阶段，产物 = GitLab 分支 + commit） */
+/** git 产物分支引用：产码阶段（develop、test-case 等，ADR-002 C3 泛化）产物 = GitLab 分支 + commit */
 export interface GitRef {
   repo: string;
   branch: string;
   /** push 后回查的完整 commit SHA（小写 hex40） */
   commitSha: string;
-  /** GitLab 上该 commit 的网页地址（可选：前端可从 repo+sha 推导） */
+  /**
+   * GitLab 上该 commit 的网页地址（可选：前端从 repo+sha 推导）。
+   * 推导规则见 src/utils/gitRef.ts：后端回填时直接采用；测试仓等可经构建期
+   * 环境变量 DLC_GIT_WEB_BASE 按 clone host 覆盖推导基址（ADR-002 行动 10）。
+   */
   webUrl?: string;
 }
 
 /** 契约#2 产物引用（Claim Check） */
 export interface ArtifactRef {
   artifactId: string;
-  type:
-    | 'req-doc'
-    | 'arch-doc'
-    | 'code'
-    | 'test-case'
-    | 'test-strategy'
-    | 'doc';
+  type: 'req-doc' | 'arch-doc' | 'code' | 'test-case' | 'test-strategy' | 'doc';
   stage: string;
   version: string;
   uri: string;
