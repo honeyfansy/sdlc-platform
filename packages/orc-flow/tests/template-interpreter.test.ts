@@ -78,6 +78,16 @@ describe('buildExecutionPlan（Kahn 拓扑排序 + 环检测）', () => {
     expect(test?.rejectToStepKey).toBe('develop');
   });
 
+  it('ADR-002：默认模板 test-case 显式挂 test-case-review 阻断式 human-gate（模板层 config.humanGate；Temporal 生产路径仅透传节点 config，阶段库 defaultHumanGate 不生效）', () => {
+    const plan = buildExecutionPlan(DEFAULT_TEMPLATE);
+    const tc = plan.nodes.get('test-case');
+    expect(tc?.config?.humanGate).toEqual({
+      enabled: true,
+      blocking: true,
+      nodes: ['test-case-review'],
+    });
+  });
+
   it('确定性：相同输入两次排序结果一致', () => {
     const a = buildExecutionPlan(DEFAULT_TEMPLATE);
     const b = buildExecutionPlan(DEFAULT_TEMPLATE);

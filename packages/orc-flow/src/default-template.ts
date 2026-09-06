@@ -50,6 +50,8 @@ export const DEFAULT_TEMPLATE: FlowTemplate = {
       ],
       optional: false,
       mode: 'ai',
+      // ADR-002：测试用例走流程内 test-case-review human-gate（阻断式）；测试代码评审在 GitLab MR 带外，二者不冲突。
+      config: { humanGate: { enabled: true, blocking: true, nodes: ['test-case-review'] } },
     },
     { stageId: 'develop', libraryRef: 'develop', dependsOn: [{ nodeId: 'architecture', waitFor: 'all' }], optional: false, mode: 'ai' },
     // 小循环（缺口⑦）code-review：develop 之后的独立代码评审（第二双眼睛），产出 CodeReviewResult；
