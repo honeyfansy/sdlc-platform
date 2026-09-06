@@ -30,10 +30,16 @@ from app._contracts import StageConfig, StageContext, Status1
 from app.git_workspace import (
     GitError,
     clone_workspace,
+    code_push_branch,
     commit_workspace,
+    ensure_code_branch,
+    push_workspace,
+    remote_has_branch,
     resolve_commit_author,
+    resolve_git_ssh_env,
     resolve_repo_branch,
     resolve_ssh_auth,
+    validate_repo_url,
 )
 from app.openhands_executor import OpenHandsExecutor
 
@@ -71,6 +77,18 @@ def _make_remote_repo(tmp_path: Path, name: str = "remote-repo") -> Path:
     _git(["add", "-A"], remote)
     _git(["commit", "-m", "init"], remote)
     return remote
+
+
+def _make_bare_remote_repo(tmp_path: Path, name: str = "remote-bare") -> Path:
+    """建一个**bare** 远端（可接受 push；git 产物模式 push 目标）。
+
+    普通仓库推不上去（remote 拒绝更新 checked-out 分支），S2 git 产物模式用例
+    一律用 bare remote 做 push 目标，语义与真实 GitLab（裸远端）一致。
+    """
+    src = _make_remote_repo(tmp_path, name=f"{name}-src")
+    bare = tmp_path / name
+    _git(["clone", "--bare", str(src), str(bare)], tmp_path)
+    return bare
 
 
 def _context(stage: str = "develop", **kw) -> StageContext:
@@ -476,13 +494,15 @@ def _executor(client, tmp_path, **kw) -> OpenHandsExecutor:
     )
 
 
-def test_execute_clones_then_commits_artifact(tmp_path, monkeypatch):
-    """全链路：写代码前 clone + checkout -b；agent 写完产物后 commit 到该分支。"""
-    remote = _make_remote_repo(tmp_path)
+def test_execute_develop_git_ref_pushes_to_bare_remote(tmp_path, monkeypatch):
+    """S2 git 产物模式全链路：写代码前 clone + 切 robot 子分支；agent 写完产物后
+    commit → push 到远端；StageResult.artifacts=[] + gitRef（代码产物 = GitLab 分支引用）。"""
+    remote = _make_bare_remote_repo(tmp_path)
     monkeypatch.setenv("DLC_GIT_REPO", str(remote))
-    monkeypatch.setenv("DLC_GIT_BRANCH", "feature/ai-dev")
+    monkeypatch.delenv("DLC_GIT_BRANCH", raising=False)
 
     ws = tmp_path / "work" / CONVERSATION_ID
+    expected_branch = code_push_branch("proj-x", "develop")
 
     def _agent_writes_artifact():
         (ws / "ai_output.py").write_text("print('ai')\n", encoding="utf-8")
@@ -492,11 +512,18 @@ def test_execute_clones_then_commits_artifact(tmp_path, monkeypatch):
 
     assert result.status == Status1.SUCCESS
     assert (ws / ".git").exists(), "写代码前应已 clone 仓库"
-    assert _git(["rev-parse", "--abbrev-ref", "HEAD"], ws) == "feature/ai-dev"
-    assert any(a.uri == "ai_output.py" for a in result.artifacts)
-    # 产物已真实 commit 到分支
+    assert _git(["rev-parse", "--abbrev-ref", "HEAD"], ws) == expected_branch
+    # 产物形态 = gitRef，不再收集几百个文件 artifact
+    assert result.artifacts == []
+    assert result.gitRef is not None
+    assert result.gitRef.repo == str(remote)
+    assert result.gitRef.branch == expected_branch
+    assert len(result.gitRef.commitSha) == 40
+    # 代码已真实 commit + push（远端 bare 上有该分支，sha 与本地一致）
     assert _git(["log", "-1", "--pretty=%s"], ws) == "feat(develop): AI 产物"
     assert "ai_output.py" in _git(["ls-files"], ws).splitlines()
+    remote_sha = _git(["rev-parse", f"refs/heads/{expected_branch}"], remote)
+    assert remote_sha == result.gitRef.commitSha
 
 
 def test_execute_readonly_skips_clone_and_commit(tmp_path, monkeypatch):
@@ -536,11 +563,11 @@ def test_execute_clone_failure_folds_to_failed(tmp_path, monkeypatch):
     assert "git clone" in (result.failure.reason or "")
 
 
-def test_execute_ssh_auth_configured_does_not_break_clone(tmp_path, monkeypatch):
-    """D1 接线：配置 DLC_SSH_KEY_DIR/DLC_TEAM_ID 后本地路径 clone 仍成功（env 注入不破坏非 SSH clone）。"""
-    remote = _make_remote_repo(tmp_path)
+def test_execute_ssh_auth_configured_does_not_break_git_ref_push(tmp_path, monkeypatch):
+    """D1 接线：配置 DLC_SSH_KEY_DIR/DLC_TEAM_ID 后本地路径 clone+push 仍成功（GIT_SSH_COMMAND 注入不破坏本地仓库）。"""
+    remote = _make_bare_remote_repo(tmp_path)
     monkeypatch.setenv("DLC_GIT_REPO", str(remote))
-    monkeypatch.setenv("DLC_GIT_BRANCH", "feature/ai-dev")
+    monkeypatch.setenv("DLC_GIT_BRANCH", "main")
     key_dir = tmp_path / "keys"
     (key_dir / "team-a").mkdir(parents=True)
     (key_dir / "team-a" / "id_rsa").write_text("fake-key", encoding="utf-8")
@@ -548,11 +575,16 @@ def test_execute_ssh_auth_configured_does_not_break_clone(tmp_path, monkeypatch)
     monkeypatch.setenv("DLC_TEAM_ID", "team-a")
 
     ws = tmp_path / "work" / CONVERSATION_ID
-    exe = _executor(_happy_client(), tmp_path)
+
+    def _agent_writes_artifact():
+        (ws / "ai_output.py").write_text("print('ai')\n", encoding="utf-8")
+
+    exe = _executor(_happy_client(on_status_get=_agent_writes_artifact), tmp_path)
     result = exe.execute(_context("develop"), _config(), CONVERSATION_ID)
 
     assert result.status == Status1.SUCCESS
     assert (ws / ".git").exists(), "写代码前应已 clone 仓库"
+    assert result.gitRef is not None and result.gitRef.commitSha
 
 
 def test_execute_clone_missing_ssh_key_folds_to_failed(tmp_path, monkeypatch):
@@ -569,11 +601,11 @@ def test_execute_clone_missing_ssh_key_folds_to_failed(tmp_path, monkeypatch):
     assert "SSH key" in (result.failure.reason or "")
 
 
-def test_execute_commit_uses_author_from_env(tmp_path, monkeypatch):
-    """D2 全链路：DLC_COMMIT_AUTHOR_NAME → 本次 git commit 作者 = 负责人（username@pkfare.com）。"""
-    remote = _make_remote_repo(tmp_path)
+def test_execute_git_ref_uses_author_from_env(tmp_path, monkeypatch):
+    """D2 全链路（git 产物模式）：DLC_COMMIT_AUTHOR_NAME → commit 作者 = 负责人（username@pkfare.com）。"""
+    remote = _make_bare_remote_repo(tmp_path)
     monkeypatch.setenv("DLC_GIT_REPO", str(remote))
-    monkeypatch.setenv("DLC_GIT_BRANCH", "feature/ai-dev")
+    monkeypatch.setenv("DLC_GIT_BRANCH", "main")
     monkeypatch.setenv("DLC_COMMIT_AUTHOR_NAME", "zhangweixin")
 
     ws = tmp_path / "work" / CONVERSATION_ID
@@ -585,20 +617,21 @@ def test_execute_commit_uses_author_from_env(tmp_path, monkeypatch):
     result = exe.execute(_context("develop"), _config(), CONVERSATION_ID)
 
     assert result.status == Status1.SUCCESS
+    assert result.gitRef is not None
     assert _git(["log", "-1", "--pretty=%an"], ws) == "zhangweixin"
     assert _git(["log", "-1", "--pretty=%ae"], ws) == "zhangweixin@pkfare.com"
 
 
-def test_execute_commit_author_fallback_default(tmp_path, monkeypatch):
-    """D2 全链路：未配置作者 → 回退现有兜底（DLC AI Agent <dlc-agent@local>，行为不变）。
+def test_execute_git_ref_author_fallback_default(tmp_path, monkeypatch):
+    """D2 全链路（git 产物模式）：未配置作者 → 回退现有兜底（DLC AI Agent <dlc-agent@local>）。
 
     隔离 HOME：避免本机全局 git 身份泄漏进提交（兜底只在无任何身份时写本地配置）。
     """
     monkeypatch.setenv("HOME", str(tmp_path / "home"))
     monkeypatch.delenv("XDG_CONFIG_HOME", raising=False)
-    remote = _make_remote_repo(tmp_path)
+    remote = _make_bare_remote_repo(tmp_path)
     monkeypatch.setenv("DLC_GIT_REPO", str(remote))
-    monkeypatch.setenv("DLC_GIT_BRANCH", "feature/ai-dev")
+    monkeypatch.setenv("DLC_GIT_BRANCH", "main")
     monkeypatch.delenv("DLC_COMMIT_AUTHOR_NAME", raising=False)
 
     ws = tmp_path / "work" / CONVERSATION_ID
@@ -610,5 +643,221 @@ def test_execute_commit_author_fallback_default(tmp_path, monkeypatch):
     result = exe.execute(_context("develop"), _config(), CONVERSATION_ID)
 
     assert result.status == Status1.SUCCESS
+    assert result.gitRef is not None
     assert _git(["log", "-1", "--pretty=%an"], ws) == "DLC AI Agent"
     assert _git(["log", "-1", "--pretty=%ae"], ws) == "dlc-agent@local"
+
+
+# ----------------------------------------------------------------------
+# S2 git 产物模式：子分支命名 / push / 跨实例续接 / 无变更 / 重试 / push 失败折叠
+# ----------------------------------------------------------------------
+
+
+def test_code_push_branch_naming():
+    """D-B：robot 推送子分支 = dlc/{projectId}-{stageId}（安全字符，同 (project,stage) 稳定复用）。"""
+    assert code_push_branch("proj-x", "develop") == "dlc/proj-x-develop"
+    assert code_push_branch("req-2026-09", "develop") == "dlc/req-2026-09-develop"
+
+
+def test_resolve_commit_author_author_name_override(monkeypatch):
+    """D3：context.author（username）+ authorName（展示名）→ author.name=展示名, email=username@pkfare.com。"""
+    monkeypatch.setenv("DLC_COMMIT_AUTHOR_NAME", "env-author")
+    ctx = SimpleNamespace(author="li-guohong", authorName="李国鸿", projectId="proj-x", documents=[])
+    assert resolve_commit_author(ctx) == ("李国鸿", "li-guohong@pkfare.com")
+
+
+def test_push_workspace_creates_branch_on_bare_remote(tmp_path):
+    """push_workspace：本地 commit 后 push 到 bare remote，回查 sha 与远端头一致。"""
+    remote = _make_bare_remote_repo(tmp_path)
+    dest = tmp_path / "ws"
+    clone_workspace(str(remote), None, dest)
+    ensure_code_branch(dest, "dlc/proj-x-develop")
+    (dest / "hello.py").write_text("print(1)\n", encoding="utf-8")
+    _git(["add", "-A"], dest)
+    _git(["config", "user.name", "dev"], dest)
+    _git(["config", "user.email", "dev@pkfare.com"], dest)
+    _git(["commit", "-m", "feat"], dest)
+    sha = push_workspace(dest, "dlc/proj-x-develop")
+    assert sha == _git(["rev-parse", "HEAD"], dest)
+    assert sha == _git(["rev-parse", "refs/heads/dlc/proj-x-develop"], remote)
+
+
+def test_ensure_code_branch_resumes_existing_remote_branch(tmp_path):
+    """跨实例续接：远端已有子分支时，全新工作区 clone 后 fetch 续接该分支（不丢历史）。"""
+    remote = _make_bare_remote_repo(tmp_path)
+    branch = "dlc/proj-x-develop"
+
+    def _commit_file(dest: Path, name: str, content: str) -> str:
+        (dest / name).write_text(content, encoding="utf-8")
+        _git(["add", "-A"], dest)
+        _git(["config", "user.name", "dev"], dest)
+        _git(["config", "user.email", "dev@pkfare.com"], dest)
+        _git(["commit", "-m", f"feat: {name}"], dest)
+        return _git(["rev-parse", "HEAD"], dest)
+
+    dest1 = tmp_path / "ws1"
+    clone_workspace(str(remote), None, dest1)
+    ensure_code_branch(dest1, branch)
+    sha1 = _commit_file(dest1, "a.py", "a=1\n")
+    assert push_workspace(dest1, branch) == sha1
+
+    # 全新目录 → 应续接远端分支而非从基线重建
+    dest2 = tmp_path / "ws2"
+    clone_workspace(str(remote), None, dest2)
+    ensure_code_branch(dest2, branch)
+    assert _git(["rev-parse", "--abbrev-ref", "HEAD"], dest2) == branch
+    assert (dest2 / "a.py").read_text() == "a=1\n", "远端历史应被续接"
+    sha2 = _commit_file(dest2, "b.py", "b=2\n")
+    assert push_workspace(dest2, branch) == sha2
+    assert sha2 != sha1
+    assert _git(["rev-parse", f"refs/heads/{branch}"], remote) == sha2
+
+
+def test_execute_git_mode_no_changes_first_run_fails(tmp_path, monkeypatch):
+    """D-C：首跑零代码变更（nothing to commit）→ FAILED code=GIT_NO_CHANGES retryable，不建空分支。"""
+    remote = _make_bare_remote_repo(tmp_path)
+    monkeypatch.setenv("DLC_GIT_REPO", str(remote))
+    monkeypatch.delenv("DLC_GIT_BRANCH", raising=False)
+
+    exe = _executor(_happy_client(), tmp_path)  # agent 不写任何文件
+    result = exe.execute(_context("develop"), _config(), CONVERSATION_ID)
+
+    assert result.status == Status1.FAILED
+    assert result.failure.code == "GIT_NO_CHANGES"
+    assert result.failure.retryable is True
+    heads = _git(["for-each-ref", "--format=%(refname)", "refs/heads"], remote)
+    assert "dlc/proj-x-develop" not in heads
+
+
+def test_execute_git_mode_retry_appends_on_same_branch(tmp_path, monkeypatch):
+    """retry 同 conversation：同一工作树同一子分支累积提交、push 快进，最终 gitRef 指向最后 sha。"""
+    remote = _make_bare_remote_repo(tmp_path)
+    monkeypatch.setenv("DLC_GIT_REPO", str(remote))
+    ws = tmp_path / "work" / CONVERSATION_ID
+    branch = code_push_branch("proj-x", "develop")
+
+    def _writer(filename: str):
+        def _fn():
+            (ws / filename).write_text("print(1)\n", encoding="utf-8")
+        return _fn
+
+    exe = _executor(_happy_client(on_status_get=_writer("a.py")), tmp_path)
+    r1 = exe.execute(_context("develop"), _config(), CONVERSATION_ID)
+    assert r1.status == Status1.SUCCESS and r1.gitRef is not None
+
+    exe2 = _executor(_happy_client(on_status_get=_writer("b.py")), tmp_path)
+    r2 = exe2.execute(_context("develop"), _config(), CONVERSATION_ID)
+    assert r2.status == Status1.SUCCESS and r2.gitRef is not None
+    assert r2.gitRef.branch == branch
+    assert r2.gitRef.commitSha != r1.gitRef.commitSha
+    assert _git(["rev-parse", f"refs/heads/{branch}"], remote) == r2.gitRef.commitSha
+    files = _git(["ls-tree", "-r", "--name-only", "HEAD"], ws).splitlines()
+    assert "a.py" in files and "b.py" in files
+
+
+def test_execute_git_mode_push_failure_folds_failed(tmp_path, monkeypatch):
+    """D-D：push 失败（git 产物模式）→ 硬失败 code=GIT_PUSH_FAILED retryable（卡片 sha 不可伪造）。"""
+    remote = _make_bare_remote_repo(tmp_path)
+    monkeypatch.setenv("DLC_GIT_REPO", str(remote))
+    ws = tmp_path / "work" / CONVERSATION_ID
+
+    def _agent_writes_artifact():
+        (ws / "a.py").write_text("a=1\n", encoding="utf-8")
+
+    def _boom(*_args, **_kw):
+        raise GitError("push 失败（模拟网络/远端被改动，非快进）")
+
+    monkeypatch.setattr("app.http_agent_executor.push_workspace", _boom)
+    exe = _executor(_happy_client(on_status_get=_agent_writes_artifact), tmp_path)
+    result = exe.execute(_context("develop"), _config(), CONVERSATION_ID)
+
+    assert result.status == Status1.FAILED
+    assert result.failure.code == "GIT_PUSH_FAILED"
+    assert result.failure.retryable is True
+
+
+# ----------------------------------------------------------------------
+# S 防护批次1：A1 关 hooks / A3 env 黑名单 / A2 URL·origin·ref 护栏
+# ----------------------------------------------------------------------
+
+
+def test_run_git_does_not_execute_workspace_hooks(tmp_path):
+    """A1：workspace `.git/hooks` 里的钩子不得在 sidecar 自己的 commit 时执行。"""
+    remote = _make_remote_repo(tmp_path)
+    dest = tmp_path / "ws"
+    clone_workspace(str(remote), None, dest)
+    hook = dest / ".git" / "hooks" / "pre-commit"
+    hook.write_text("#!/bin/sh\necho HOOK_RAN > \"$PWD/hook_ran.txt\"\n", encoding="utf-8")
+    hook.chmod(0o755)
+    (dest / "a.py").write_text("a=1\n", encoding="utf-8")
+    commit_workspace(dest, "develop", author=("dev", "dev@pkfare.com"))
+    assert not (dest / "hook_ran.txt").exists(), "sidecar 自己 commit 不应执行 workspace 钩子"
+
+
+def test_sanitized_env_strips_secrets_keeps_path(monkeypatch):
+    """A3：敏感键剥离、PATH / GIT_SSH_COMMAND 保留。"""
+    monkeypatch.setenv("DLC_LLM_API_KEY", "sk-123")
+    monkeypatch.setenv("DLC_SESSION_SECRET", "s3cret")
+    monkeypatch.setenv("DATABASE_URL", "postgresql://u:p@h/db")
+    monkeypatch.setenv("PATH", "/usr/bin")
+    env = gw.sanitized_env({"GIT_SSH_COMMAND": "ssh -i /k"})
+    assert "DLC_LLM_API_KEY" not in env and "DLC_SESSION_SECRET" not in env
+    assert "DATABASE_URL" not in env
+    assert env["PATH"] == "/usr/bin"
+    assert env["GIT_SSH_COMMAND"] == "ssh -i /k"
+
+
+def test_validate_repo_url_rejects_embedded_credentials(monkeypatch):
+    """A2：内嵌凭据（token@ / user:pass@）拒绝；标准 git@ 放行。"""
+    monkeypatch.delenv("DLC_GIT_ALLOWED_HOSTS", raising=False)
+    with pytest.raises(GitError):
+        validate_repo_url("https://oauth2:token@git.io.pkfare.com/g/r.git")
+    with pytest.raises(GitError):
+        validate_repo_url("https://token@git.io.pkfare.com/g/r.git")
+    validate_repo_url("ssh://git@git.io.pkfare.com/g/r.git")
+    validate_repo_url("git@git.io.pkfare.com:g/r.git")
+
+
+def test_validate_repo_url_allowlist(monkeypatch):
+    """A2：DLC_GIT_ALLOWED_HOSTS 白名单模式下只允许列出的 host；本地路径无 host → 拒绝。"""
+    monkeypatch.setenv("DLC_GIT_ALLOWED_HOSTS", "git.io.pkfare.com")
+    validate_repo_url("git@git.io.pkfare.com:g/r.git")
+    with pytest.raises(GitError):
+        validate_repo_url("git@evil.com:g/r.git")
+    with pytest.raises(GitError):
+        validate_repo_url("/local/path/repo")
+
+
+def test_code_push_branch_rejects_illegal_chars():
+    """A2：分支名注入防护——projectId/stageId 非法字符拒绝。"""
+    with pytest.raises(GitError):
+        code_push_branch("proj/x", "develop")
+    with pytest.raises(GitError):
+        code_push_branch("proj-x", "deve lop")
+
+
+def test_push_workspace_rejects_origin_tampering(tmp_path):
+    """A2：remote.origin.url 被改道 → 拒绝 push。"""
+    remote = _make_bare_remote_repo(tmp_path)
+    dest = tmp_path / "ws"
+    clone_workspace(str(remote), None, dest)
+    ensure_code_branch(dest, "dlc/proj-x-develop")
+    (dest / "a.py").write_text("a=1\n", encoding="utf-8")
+    _git(["add", "-A"], dest)
+    _git(["config", "user.name", "dev"], dest)
+    _git(["config", "user.email", "dev@pkfare.com"], dest)
+    _git(["commit", "-m", "feat"], dest)
+    _git(["remote", "set-url", "origin", "git@evil.com:other/repo.git"], dest)
+    with pytest.raises(GitError) as ei:
+        push_workspace(dest, "dlc/proj-x-develop", repo=str(remote))
+    assert "被篡改" in str(ei.value)
+
+
+def test_push_workspace_rejects_non_dlc_branch(tmp_path):
+    """A2：拒绝 push 非 dlc/ 分支。"""
+    remote = _make_bare_remote_repo(tmp_path)
+    dest = tmp_path / "ws"
+    clone_workspace(str(remote), None, dest)
+    with pytest.raises(GitError) as ei:
+        push_workspace(dest, "main")
+    assert "分支名非法" in str(ei.value)

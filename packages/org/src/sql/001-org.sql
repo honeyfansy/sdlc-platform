@@ -209,3 +209,12 @@ CREATE INDEX IF NOT EXISTS idx_reassignment_audit_req_stage ON stage_reassignmen
 ALTER TABLE sys_user DROP CONSTRAINT IF EXISTS sys_user_username_key;
 CREATE UNIQUE INDEX IF NOT EXISTS sys_user_local_username_uniq
   ON sys_user (username) WHERE auth_source = 'local';
+
+-- 阶段文档多类型/多篇演进（批次3 #4，向后兼容）：
+--  - doc_type：文档类型 key（对应 flow 模板阶段 docTypes[].key），旧数据归 'default'；
+--  - doc_key：篇标识（同篇多次上传/粘贴共享，篇内版本链递增），旧数据回填 = 自身 id（单篇）；
+--  - doc_name：篇名（上传=原文件名 / 粘贴=自定义标题），旧数据回填 title；
+--  - 既有 stage_document 索引覆盖 (requirement_id, stage_id)，新增 doc_type/doc_key 不额外建索引（量小）。
+ALTER TABLE stage_document ADD COLUMN IF NOT EXISTS doc_type text;
+ALTER TABLE stage_document ADD COLUMN IF NOT EXISTS doc_key text;
+ALTER TABLE stage_document ADD COLUMN IF NOT EXISTS doc_name text;

@@ -221,10 +221,12 @@ export type StageDocumentContentType = 'paste' | 'file';
 /**
  * 阶段文档（缺口②：人上传/粘贴的阶段文档）。
  *
- * 语义（契约已冻结，只消费不改）：
- *  - 每个阶段一份独立文档，产品随时上传（file）/ 粘贴（paste），二选一；
- *  - 每次上传/粘贴生成一条新记录（追加式历史），version 由服务端自动 v1 / 递增；
- *  - 与 packages/contracts/src/generated/types.ts 的 StageDocument 同构（零契约变更）。
+ * 语义（批次3：#4 多类型/多篇演进，向后兼容）：
+ *  - 每阶段可配置多类文档类型 docType（对应 flow 模板阶段 docTypes[].key，如 schema-doc / spec-doc）；
+ *  - 同类型下可有多篇（docKey 唯一，同篇多次上传/粘贴 = 篇内版本链 version 递增）；
+ *  - 上传（file）docName 用原文件名；粘贴（paste）docName 用自定义标题（即原 title）；
+ *  - 旧数据无 docType/docKey → 读侧回退 docType='default'、docKey=自身 id（单篇单版）；
+ *  - 与 packages/contracts/src/generated/types.ts 的 StageDocument 同构（只消费，字段可选向后兼容）。
  *    org 是叶子包、不新增 @dlc 依赖（锁文件冻结），故本地定义同构类型，不 import contracts。
  */
 export interface StageDocument {
@@ -236,8 +238,14 @@ export interface StageDocument {
   contentType: StageDocumentContentType;
   uploadedBy: string;
   uploadedAt: string;
-  /** 版本号（v1、v2…；服务端按阶段自动递增） */
+  /** 版本号（v1、v2…；服务端按 篇（stageId+docType+docKey）自动递增） */
   version?: string;
+  /** 文档类型 key（对应 flow 模板阶段 docTypes[].key）；缺省 'default' */
+  docType?: string;
+  /** 篇标识：同一篇多次上传/粘贴共享；缺省 = 自身 id（单篇单版，旧数据兼容） */
+  docKey?: string;
+  /** 篇名：上传=原文件名 / 粘贴=自定义标题；缺省回退 title */
+  docName?: string;
 }
 
 /** 换人目标：换负责人 or 换审批人 */

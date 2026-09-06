@@ -2,9 +2,11 @@ import { useEffect, useMemo, useState } from 'react';
 import { Alert, Empty, Space, Spin, Table, Tag, Tooltip, Typography } from 'antd';
 import type { ColumnsType } from 'antd/es/table';
 import { getPipeline } from '@/services/pipeline';
-import type { ArtifactRef, PipelineJson } from '@/services/typings';
+import type { ArtifactRef, GitRef, PipelineJson } from '@/services/typings';
 import { getErrorMessage, getHttpStatus } from '@/utils/error';
 import { stageLabel } from '@/utils/stages';
+import ArtifactContentButton from '@/components/ArtifactContentButton';
+import GitRefCard from '@/components/GitRefCard';
 
 /** 产物类型 → 中文（未知类型原样展示）。 */
 const ARTIFACT_TYPE_LABELS: Record<string, string> = {
@@ -19,16 +21,24 @@ const ARTIFACT_TYPE_LABELS: Record<string, string> = {
 /** 摊平后的产物行：ArtifactRef + 来源阶段 stageId（Record 的 key）。 */
 type PipelineArtifactRow = ArtifactRef & { stageId: string };
 
+/** S2：分支引用产物（git 产物阶段无文件行，独立于摊平表格展示）。 */
+interface PipelineGitRefRow {
+  stageId: string;
+  gitRef: GitRef;
+}
+
 /**
  * 需求产物：读取该需求（projectId）的 pipeline，把所有 stage 的 artifacts
- * 摊平成一张表（每行带 stageId）。未启动（GET pipeline → 404）或启动但无产物
- * 时显示 Empty。
+ * 摊平成一张表（每行带 stageId）；S2 git 产物阶段（develop 等）无文件产物，
+ * 其 GitLab 分支引用在表格上方单独汇总展示。未启动（GET pipeline → 404）或
+ * 无任何产物时显示 Empty。
  */
 export default function RequirementArtifacts({ projectId }: { projectId: string }) {
   const [loading, setLoading] = useState(true);
   const [notStarted, setNotStarted] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const [rows, setRows] = useState<PipelineArtifactRow[]>([]);
+  const [refs, setRefs] = useState<PipelineGitRefRow[]>([]);
 
   useEffect(() => {
     let cancelled = false;
@@ -36,12 +46,18 @@ export default function RequirementArtifacts({ projectId }: { projectId: string 
     setNotStarted(false);
     setError(null);
     setRows([]);
+    setRefs([]);
     getPipeline(projectId)
       .then((pipeline: PipelineJson) => {
         if (cancelled) return;
         setRows(
           Object.entries(pipeline.stages).flatMap(([stageId, state]) =>
             (state.artifacts ?? []).map((artifact) => ({ ...artifact, stageId })),
+          ),
+        );
+        setRefs(
+          Object.entries(pipeline.stages).flatMap(([stageId, state]) =>
+            state.gitRef !== undefined ? [{ stageId, gitRef: state.gitRef }] : [],
           ),
         );
       })
@@ -135,8 +151,16 @@ export default function RequirementArtifacts({ projectId }: { projectId: string 
           </Tooltip>
         ),
       },
+      {
+        title: '操作',
+        key: 'action',
+        width: 170,
+        render: (_, row) => (
+          <ArtifactContentButton projectId={projectId} artifact={row} stageId={row.stageId} />
+        ),
+      },
     ],
-    [],
+    [projectId],
   );
 
   if (loading) {
@@ -152,16 +176,33 @@ export default function RequirementArtifacts({ projectId }: { projectId: string 
   if (error) {
     return <Alert type="error" showIcon message="产物加载失败" description={error} />;
   }
-  if (rows.length === 0) {
+  if (rows.length === 0 && refs.length === 0) {
     return <Empty description="该需求暂无产物" />;
   }
   return (
-    <Table<PipelineArtifactRow>
-      rowKey={(row) => `${row.stageId}:${row.artifactId}:${row.version}`}
-      size="small"
-      columns={columns}
-      dataSource={rows}
-      pagination={{ pageSize: 10, showSizeChanger: false }}
-    />
+    <Space direction="vertical" style={{ display: 'flex', width: '100%' }} size={8}>
+      {refs.length > 0 && (
+        <Space direction="vertical" size={4} style={{ display: 'flex' }}>
+          <Typography.Text type="secondary" style={{ fontSize: 12 }}>
+            分支引用产物（代码已入 GitLab，可在对应阶段卡片查看/跳转）：
+          </Typography.Text>
+          {refs.map(({ stageId, gitRef }) => (
+            <Space key={`${stageId}:${gitRef.commitSha}`} size={6} wrap align="start">
+              <Tag color="purple">{stageLabel(stageId)}</Tag>
+              <GitRefCard gitRef={gitRef} />
+            </Space>
+          ))}
+        </Space>
+      )}
+      {rows.length > 0 && (
+        <Table<PipelineArtifactRow>
+          rowKey={(row) => `${row.stageId}:${row.artifactId}:${row.version}`}
+          size="small"
+          columns={columns}
+          dataSource={rows}
+          pagination={{ pageSize: 10, showSizeChanger: false }}
+        />
+      )}
+    </Space>
   );
 }

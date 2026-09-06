@@ -54,10 +54,12 @@ import type { TemplateRepository } from '@dlc/orc-config';
 import type { PromptLibrary } from '@dlc/prompt-library';
 import type { KnowledgeLibrary } from '@dlc/knowledge-base';
 import type { RequirementLearningArchive } from '@dlc/quality-archive';
+import type { InMemoryAgentProfileStore } from './agent-profile-store.js';
 import { registerOrgRoutes } from './org-routes.js';
 import { registerDingtalkRoutes } from './dingtalk.js';
 import { registerDingtalkSyncRoutes } from './dingtalk-sync.js';
 import { registerMetricsRoutes } from './metrics-routes.js';
+import { registerAgentProfileRoutes } from './agent-profile-routes.js';
 import { registerHttpTrafficMetrics } from './http-metrics.js';
 import { registerPromptRoutes } from './prompt-routes.js';
 import { registerKnowledgeRoutes } from './knowledge-routes.js';
@@ -87,6 +89,8 @@ export interface AppDeps {
   templateRepository: TemplateRepository;
   /** 会话签名密钥（registerAuth 签发/校验 token；来自 assemble().sessionSecret）。 */
   sessionSecret: string;
+  /** Agent Profile 配置存储（目录 + 默认链；内存 MVP，UI/API 读写）。 */
+  agentProfileStore: InMemoryAgentProfileStore;
 }
 
 export interface BuildAppOptions {
@@ -185,7 +189,7 @@ export async function buildApp(deps: AppDeps, options: BuildAppOptions = {}): Pr
   app.get<{ Params: { projectId: string } }>(
     '/api/v1/projects/:projectId/running',
     { schema: { params: paramsSchema('projectId') } },
-    async (request) => ({ running: deps.flowEngine.isRunning(request.params.projectId) }),
+    async (request) => ({ running: await deps.flowEngine.isRunning(request.params.projectId) }),
   );
 
   app.get<{ Params: { projectId: string } }>(
@@ -279,6 +283,56 @@ export async function buildApp(deps: AppDeps, options: BuildAppOptions = {}): Pr
   );
 
   // =========================================================================
+  // 产物内容读取（批次4：#3 产物可查看/下载）
+  // -------------------------------------------------------------------------
+  // pipeline 产物只有引用（artifactId/uri），真实文件在 sidecar 工作区
+  // （openhands-workspace / sandbox 按 conversation_id 分子目录）。sidecar 持有
+  // 工作区卷，故本端点代理到 sidecar 的 GET /v1/artifacts/content 读取内容，
+  // 供前端产物 Tab / 看板弹窗查看与下载（文本或 base64）。
+  // =========================================================================
+  const sidecarBase = process.env.DLC_SIDECAR_BASE ?? 'http://localhost:8000';
+
+  app.get<{
+    Params: { projectId: string };
+    Querystring: { stageId?: string; uri?: string; goalRef?: string };
+  }>(
+    '/api/v1/projects/:projectId/artifacts/content',
+    { schema: { params: paramsSchema('projectId') } },
+    async (request, reply) => {
+      const { projectId } = request.params;
+      const stageId = request.query.stageId?.trim();
+      const uri = request.query.uri?.trim();
+      if (!stageId || !uri) {
+        throw Object.assign(new Error('stageId 与 uri 必填（产物相对路径）'), {
+          statusCode: 400,
+        });
+      }
+      let res: Response;
+      try {
+        const qs = new URLSearchParams({ projectId, stageId, uri });
+        if (request.query.goalRef) qs.set('goalRef', request.query.goalRef);
+        res = await fetch(`${sidecarBase}/v1/artifacts/content?${qs.toString()}`);
+      } catch (err) {
+        throw Object.assign(
+          new Error(`产物服务不可达（${err instanceof Error ? err.message : String(err)}）`),
+          { statusCode: 502 },
+        );
+      }
+      if (res.status === 404) {
+        throw new ApiResourceNotFoundError(`产物文件不存在: ${uri}`);
+      }
+      if (!res.ok) {
+        const body = await res.text().catch(() => '');
+        throw Object.assign(new Error(`产物服务错误 ${res.status}${body ? `: ${body}` : ''}`), {
+          statusCode: 502,
+        });
+      }
+      reply.header('content-type', 'application/json; charset=utf-8');
+      return res.json();
+    },
+  );
+
+  // =========================================================================
   // 组织与需求管理域（认证 / 团队 / 成员 / 需求 / 阶段分配 / 用户）
   // =========================================================================
 
@@ -297,6 +351,12 @@ export async function buildApp(deps: AppDeps, options: BuildAppOptions = {}): Pr
   // =========================================================================
 
   registerMetricsRoutes(app, { observability: deps.observability, org: deps.org });
+
+  // =========================================================================
+  // 段 A Agent Profile 配置（目录 CRUD + 默认链 + 解析预览）
+  // =========================================================================
+
+  registerAgentProfileRoutes(app, { agentProfileStore: deps.agentProfileStore, org: deps.org });
 
   // =========================================================================
   // G-20 prompt 模板库（WBS 3.6/5.4：list / by-stage / get / save）
@@ -348,6 +408,29 @@ export async function buildApp(deps: AppDeps, options: BuildAppOptions = {}): Pr
     const recentAudit = deps.auditRepository ? await deps.auditRepository.list({}) : [];
     return { diagnostics, recentAudit: recentAudit.slice(-100).reverse() };
   });
+
+  // 审计记录分页查询（最近在前；替代 diagnostics 里「最近 100 条倒序」的全量截断）。
+  app.get<{ Querystring: { page?: string; pageSize?: string; projectId?: string; stageId?: string } }>(
+    '/api/v1/audit',
+    async ({ query }) => {
+      const page = Math.max(1, Number.parseInt(query.page ?? '1', 10) || 1);
+      const pageSize = Math.min(100, Math.max(1, Number.parseInt(query.pageSize ?? '20', 10) || 20));
+      const filter = { projectId: query.projectId, stageId: query.stageId };
+      if (deps.auditRepository === undefined) {
+        return { items: [], total: 0, page, pageSize };
+      }
+      const [items, total] = await Promise.all([
+        deps.auditRepository.list({
+          ...filter,
+          order: 'desc',
+          limit: pageSize,
+          offset: (page - 1) * pageSize,
+        }),
+        deps.auditRepository.count(filter),
+      ]);
+      return { items, total, page, pageSize };
+    },
+  );
 
   // =========================================================================
   // 统一错误映射（AT-6：业务状态不进这里；这里只处理协议/校验/领域冲突）

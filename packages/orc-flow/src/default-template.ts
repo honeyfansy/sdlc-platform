@@ -26,8 +26,13 @@ export const DEFAULT_TEMPLATE: FlowTemplate = {
   status: 'active',
   nodes: [
     { stageId: 'prepare', libraryRef: 'prepare', dependsOn: [], optional: false, mode: 'manual' },
-    { stageId: 'requirement', libraryRef: 'requirement', dependsOn: [{ nodeId: 'prepare', waitFor: 'all' }], optional: false, mode: 'manual' },
-    { stageId: 'architecture', libraryRef: 'architecture', dependsOn: [{ nodeId: 'requirement', waitFor: 'all' }], optional: false, mode: 'manual' },
+    { stageId: 'requirement', libraryRef: 'requirement', dependsOn: [{ nodeId: 'prepare', waitFor: 'all' }], optional: false, mode: 'manual', docTypes: [
+      { key: 'schema-doc', name: 'schema 文档', required: true, audience: 'ai' },
+      { key: 'spec-doc', name: '内容 Spec 文档', required: true, audience: 'human' },
+    ] },
+    { stageId: 'architecture', libraryRef: 'architecture', dependsOn: [{ nodeId: 'requirement', waitFor: 'all' }], optional: false, mode: 'manual', docTypes: [
+      { key: 'design-doc', name: '架构设计文档', required: true, audience: 'both' },
+    ] },
     {
       stageId: 'test-strategy',
       libraryRef: 'test-strategy',

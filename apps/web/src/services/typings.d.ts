@@ -25,6 +25,8 @@ export interface StageState {
   prevStatus?: 'pending' | 'in-progress';
   mode: 'ai' | 'manual' | 'skip';
   artifacts: ArtifactRef[];
+  /** S2：代码阶段（develop 等 git 产物模式）的 GitLab 分支引用产物（可选；旧运行无此字段） */
+  gitRef?: GitRef;
   gateReport?: GateReport;
   failure?: {
     code?: string;
@@ -35,7 +37,32 @@ export interface StageState {
   };
   basedOn?: Record<string, string>;
   l3BlockStreak?: number;
+  /** 阶段执行尝试历史（追加式、只读展示）：初始执行 + 每次重试/打回各一条 */
+  attempts?: StageAttempt[];
   updatedAt: string;
+}
+
+/** 契约#2 阶段单次执行尝试记录（pipeline.json 内只读历史，成功后仍保留失败留痕） */
+export interface StageAttempt {
+  seq: number;
+  startedAt: string;
+  endedAt: string;
+  status: StageStatus;
+  failure?: {
+    code?: string;
+    reason?: string;
+    retryable?: boolean;
+    occurredAt?: string;
+  };
+  gateReport?: GateReport;
+  trigger?:
+    | 'initial'
+    | 'auto-rework'
+    | 'retry'
+    | 'reject'
+    | 'request-changes'
+    | 'transition'
+    | 'approve';
 }
 
 export type StageStatus =
@@ -45,7 +72,18 @@ export type StageStatus =
   | 'done'
   | 'blocked'
   | 'failed'
-  | 'skipped';
+  | 'skipped'
+  | 'back-to-spec-pending';
+
+/** S2：代码产物分支引用（develop 等 git 产物阶段，产物 = GitLab 分支 + commit） */
+export interface GitRef {
+  repo: string;
+  branch: string;
+  /** push 后回查的完整 commit SHA（小写 hex40） */
+  commitSha: string;
+  /** GitLab 上该 commit 的网页地址（可选：前端可从 repo+sha 推导） */
+  webUrl?: string;
+}
 
 /** 契约#2 产物引用（Claim Check） */
 export interface ArtifactRef {

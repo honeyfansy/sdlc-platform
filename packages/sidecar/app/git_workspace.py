@@ -37,8 +37,10 @@ from __future__ import annotations
 
 import logging
 import os
+import re
 import shlex
 import subprocess
+import tempfile
 from pathlib import Path
 
 from ._contracts import ArchitectureSchema, StageContext
@@ -68,9 +70,117 @@ _COMMIT_AUTHOR_EMAIL_DOMAIN = "pkfare.com"
 _ARCH_DOC_STAGE_IDS = {"arch", "architecture"}
 _ARCH_TITLE_KEYWORDS = ("架构", "architecture", "design")
 
-# git 命令超时（秒）：clone 大仓库放宽，其余命令 60s 足够。
+# git 命令超时（秒）：clone/push 大仓库放宽，其余命令 60s 足够。
 _CLONE_TIMEOUT_S = 300
+_PUSH_TIMEOUT_S = 300
 _CMD_TIMEOUT_S = 60
+
+# git 产物模式（develop/test）：robot 推送的独立子分支（前缀 dlc/，gitlab 分支分组约定）。
+# 分支名 = {_CODE_PUSH_PREFIX}{projectId}-{stageId}：同一 (project, stage) 的 retry 复用
+# 同一 conversation/工作树 → 同一子分支累积提交、快进 push；不同 project/repo 天然隔离。
+_CODE_PUSH_PREFIX = "dlc/"
+
+# ----------------------------------------------------------------------
+# 防护（S 防护批次1）：A1 关 hooks / A3 env 黑名单 / A2 URL·origin·ref 护栏
+# ----------------------------------------------------------------------
+# A1：agent 可写 workspace 内 `.git/hooks`（置 +x 后 sidecar 自己 commit/push 触发=持钥
+# 任意代码）；_run_git 统一注入 `-c core.hooksPath=<空目录>`（命令行 -c 优先级高于
+# agent 改写的 config）。空目录按进程隔离建在 /tmp，不落 workspace。
+# A3：_run_git 子进程环境按「敏感前缀/精确名」黑名单剥离（防 DLC_*_API_KEY/DSN 进
+# ps eww / 子进程可见域），再叠加调用方注入的 GIT_SSH_COMMAND。
+# A2：repo URL 校验（禁内嵌凭据；可选 DLC_GIT_ALLOWED_HOSTS 白名单）+ push 前 origin
+# 对账 + push 分支名/当前分支护栏。
+_SENSITIVE_ENV_MARKERS = (
+    "TOKEN", "SECRET", "PASSWORD", "PASSWD", "CREDENTIAL", "PRIVATE_KEY",
+    "API_KEY", "DSN", "PASSPHRASE",
+)
+_SENSITIVE_ENV_EXACT = {"DATABASE_URL", "DATABASE_DSN"}
+_ALLOWED_HOSTS_ENV = "DLC_GIT_ALLOWED_HOSTS"
+
+_SAFE_ID_RE = re.compile(r"^[A-Za-z0-9._-]+$")
+_SAFE_PUSH_BRANCH_RE = re.compile(r"^dlc/[A-Za-z0-9._-]+$")
+
+_EMPTY_HOOKS_DIR: Path | None = None
+
+
+def _empty_hooks_dir() -> str:
+    """返回一个**空的** hooks 目录（A1）：git 子进程 `core.hooksPath` 指向它 → 永不执行
+    workspace `.git/hooks`。按进程隔离创建一次，惰性初始化。"""
+    global _EMPTY_HOOKS_DIR
+    if _EMPTY_HOOKS_DIR is None:
+        d = Path(tempfile.gettempdir()) / f"dlc-nohooks-{os.getpid()}"
+        d.mkdir(parents=True, exist_ok=True)
+        _EMPTY_HOOKS_DIR = d
+    return str(_EMPTY_HOOKS_DIR)
+
+
+def sanitized_env(extra: dict[str, str] | None = None) -> dict[str, str]:
+    """A3：构造 git/build 子进程环境——复制 os.environ 但剥离敏感键，再叠加 ``extra``。
+
+    黑名单判据：精确名（DATABASE_URL 等）或含敏感标记（TOKEN/SECRET/API_KEY…）。
+    ``PATH`` 等常规键不受影响；调用方注入的 ``GIT_SSH_COMMAND`` 经 extra 追加。
+    """
+    base: dict[str, str] = {}
+    for key, value in os.environ.items():
+        uk = key.upper()
+        if key in _SENSITIVE_ENV_EXACT or uk in _SENSITIVE_ENV_EXACT:
+            continue
+        if any(marker in uk for marker in _SENSITIVE_ENV_MARKERS):
+            continue
+        # PAT：单独处理，避免误杀 PATH
+        if "PAT" in uk and "PATH" not in uk:
+            continue
+        base[key] = value
+    if extra:
+        base.update(extra)
+    return base
+
+
+def _repo_host(repo: str) -> str | None:
+    """提取 repo 的 host（含端口）；本地路径（无 host）→ None。"""
+    r = (repo or "").strip()
+    if r.startswith(("http://", "https://", "ssh://")):
+        return r.split("://", 1)[1].split("/", 1)[0].rsplit("@", 1)[-1]
+    if "@" in r and ":" in r and not r.startswith(("/", ".")):
+        return r.split(":", 1)[0].rsplit("@", 1)[-1]
+    return None
+
+
+def validate_repo_url(repo: str) -> None:
+    """A2：校验 repo URL 形态。
+
+    - 拒绝内嵌凭据（``scheme://user:pass@host`` / ``scheme://token@host``）；
+    - 配置了 ``DLC_GIT_ALLOWED_HOSTS``（逗号/空白分隔）时：本地路径/未在白名单的 host
+      一律拒绝（白名单模式 = 只允许列出的远程 host）。
+    未配置白名单时保持向后兼容（本地 bare-remote 测试 / 内网自由 clone）。
+    """
+    r = (repo or "").strip()
+    if not r:
+        raise GitError("git repo URL 为空")
+    if "://" in r:
+        authority = r.split("://", 1)[1].split("/", 1)[0]
+        if "@" in authority:
+            userinfo = authority.rsplit("@", 1)[0]
+            # 允许标准 ``ssh://git@host/…``（用户名 git）；拒绝 token@/user:pass@/oauth2:token@
+            if userinfo != "git":
+                raise GitError("git repo URL 不得内嵌凭据（token@ / user:pass@）")
+    allowed = os.environ.get(_ALLOWED_HOSTS_ENV, "").strip()
+    if allowed:
+        allowed_hosts = {h for h in re.split(r"[,\s]+", allowed) if h}
+        host = _repo_host(r)
+        if host is None or host not in allowed_hosts:
+            raise GitError(
+                f"git repo host 不在白名单：{host!r}（DLC_GIT_ALLOWED_HOSTS={allowed}）"
+            )
+
+
+def _normalize_url(url: str) -> str:
+    """归一化 repo URL 供对账（去尾斜杠与 .git 尾缀）。"""
+    u = (url or "").strip().rstrip("/")
+    if u.endswith(".git"):
+        u = u[:-4]
+    return u
+
 
 # commit 本地 user 配置兜底：git clone 不携带 user.name/user.email，缺失时 commit 会
 # 报 "Please tell me who you are"。只在**本次克隆的工作区**写本地配置，不碰全局配置。
@@ -89,14 +199,21 @@ def _run_git(
     timeout: int = _CMD_TIMEOUT_S,
     env: dict[str, str] | None = None,
 ) -> subprocess.CompletedProcess:
-    """执行系统 git（``git -C cwd args``）。check=True 时非 0 退出抛 GitError。
+    """执行系统 git（``git -C cwd -c core.hooksPath=… args``）。check=True 时非 0 退出抛 GitError。
 
-    ``env`` 为**追加**到当前环境的子进程环境（如 D1 的 ``GIT_SSH_COMMAND``，只注入
-    本次子进程，不写全局配置）；超时（TimeoutExpired）/ git 缺失（OSError）也统一
-    折叠为 :class:`GitError`，保证 clone 阶段的失败语义单一（调用方只 catch GitError 即可）。
+    - A1：统一注入 ``-c core.hooksPath=<空目录>``，使 workspace `.git/hooks` 永不执行
+      （防 agent 写钩子在 sidecar commit/push 时 RCE）；
+    - A3：子进程环境用 :func:`_sanitized_env`（剥敏感键），再叠加 ``env`` 里调用方注入的
+      凭据（如 D1 的 ``GIT_SSH_COMMAND``，只注入本次子进程，不写全局配置）；
+    - 超时（TimeoutExpired）/ git 缺失（OSError）统一折叠 :class:`GitError`。
     """
-    cmd = ["git", "-C", str(cwd), *args] if cwd is not None else ["git", *args]
-    full_env = {**os.environ, **(env or {})} if env else None
+    hook_opt = f"core.hooksPath={_empty_hooks_dir()}"
+    cmd = (
+        ["git", "-C", str(cwd), "-c", hook_opt, *args]
+        if cwd is not None
+        else ["git", "-c", hook_opt, *args]
+    )
+    full_env = sanitized_env(env)
     try:
         proc = subprocess.run(
             cmd,
@@ -270,6 +387,27 @@ def _git_ssh_env(dest: Path, key: Path, known_hosts_source: str | None) -> dict[
     return {"GIT_SSH_COMMAND": " ".join(shlex.quote(o) for o in opts)}
 
 
+def resolve_git_ssh_env(
+    dest: Path,
+    repo: str | None,
+    ssh_key: Path | None,
+    ssh_known_hosts: str | None,
+) -> dict[str, str] | None:
+    """解析 git 子进程的 SSH 环境（D1），供 clone **与后续 fetch/push 复用**。
+
+    - ``ssh_key`` 为 None（未配置按团队 key）→ 返回 None（不注入 GIT_SSH_COMMAND）；
+    - key 配置了但文件不存在 → 抛 GitError（凭据配置了却不可用，诚实失败）；
+    - known_hosts 缺省且仓库是 SSH 形态 URL 时，自动取该 host（:func:`_ssh_host_spec`），
+      clone/后续 push 阶段由 :func:`_known_hosts_file` 生成 per-task 指纹文件。
+    """
+    if ssh_key is None:
+        return None
+    if not ssh_key.exists():
+        raise GitError(f"SSH key 不存在（D1 凭据配置了却不可用）：{ssh_key}")
+    kh_source = ssh_known_hosts or _ssh_host_spec(repo or "")
+    return _git_ssh_env(dest, ssh_key, kh_source)
+
+
 # ----------------------------------------------------------------------
 # clone → checkout branch（写代码前）
 # ----------------------------------------------------------------------
@@ -295,6 +433,7 @@ def clone_workspace(
     缺省且仓库是 SSH 形态 URL 时，自动 ssh-keyscan 该 host 生成 per-task 指纹文件
     （指纹默认锁定，防中间人/任务互改）。
     """
+    validate_repo_url(repo)  # A2：URL 形态/白名单护栏（禁内嵌凭据、可选 host 白名单）
     git_dir = dest / ".git"
     if git_dir.exists():
         logger.info("workspace %s 已 clone（.git 存在），跳过 clone", dest)
@@ -305,12 +444,7 @@ def clone_workspace(
             )
         else:
             dest.parent.mkdir(parents=True, exist_ok=True)
-            env = None
-            if ssh_key is not None:
-                if not ssh_key.exists():
-                    raise GitError(f"SSH key 不存在（D1 凭据配置了却不可用）：{ssh_key}")
-                kh_source = ssh_known_hosts or _ssh_host_spec(repo)
-                env = _git_ssh_env(dest, ssh_key, kh_source)
+            env = resolve_git_ssh_env(dest, repo, ssh_key, ssh_known_hosts)
             _run_git(["clone", repo, str(dest)], timeout=_CLONE_TIMEOUT_S, env=env)
             logger.info("git clone %s → %s", repo, dest)
 
@@ -329,18 +463,29 @@ def clone_workspace(
 
 
 def resolve_commit_author(context) -> tuple[str, str] | None:
-    """commit 作者 = 架构/设计阶段负责人（D2），邮箱 ``{name}@pkfare.com``。
+    """commit 作者 = **当前阶段负责人**（D2/D3），邮箱 ``{username}@pkfare.com``。
 
-    MVP 来源分层（**钉钉打通后负责人流转进 schema author 字段**）：
-    1. ``context.author``（若 schema 有该字段）；
+    身份模型（用户已拍板）：commit author 按**各阶段已设置的负责人**（stage assignment
+    owner），不再写死为架构负责人；推送凭据（robot SSH key）与 author 分离。
+
+    MVP 来源分层（负责人由编排层从 org.stageAssignments 注入，见 stage-context schema）：
+    1. ``context.author``（当前阶段负责人 username）+ ``context.authorName``（展示名，
+       commit author.name，GitLab 页面按此展示为本人；缺省回落 username）；
     2. 环境变量 ``DLC_COMMIT_AUTHOR_NAME``；
     3. 均未配置 → None（commit_workspace 回退现有兜底 ``DLC AI Agent <dlc-agent@local>``）。
+
+    返回 ``(author.name, author.email)``；email = ``{username}@pkfare.com``
+    （username 来自 context.author / env，**不用展示名拼邮箱**，防中文名邮箱）。
     """
-    name = getattr(context, "author", None) or os.environ.get(_COMMIT_AUTHOR_ENV) or ""
-    name = str(name).strip()
-    if not name:
+    username = str(
+        getattr(context, "author", None) or os.environ.get(_COMMIT_AUTHOR_ENV) or ""
+    ).strip()
+    if not username:
         return None
-    return (name, f"{name}@{_COMMIT_AUTHOR_EMAIL_DOMAIN}")
+    display = str(
+        getattr(context, "authorName", None) or username
+    ).strip() or username
+    return (display, f"{username}@{_COMMIT_AUTHOR_EMAIL_DOMAIN}")
 
 
 def commit_workspace(
@@ -406,3 +551,150 @@ def commit_workspace(
     except (GitError, OSError, subprocess.SubprocessError) as exc:
         logger.warning("git commit 异常（旁路，不阻断产物收集）：%s", exc)
         return False
+
+
+# ----------------------------------------------------------------------
+# git 产物模式（develop/test = GitLab 分支引用）：子分支准备 + push + 回查
+# ----------------------------------------------------------------------
+#
+# 语义（S2，真实 GitLab）：
+# - robot（通用账号 developer）用团队 SSH key 推送**独立子分支**，不在受保护集成
+#   分支（架构文档声明的 branch，通常 main/dev）上直接提交——推子分支、人合 main；
+# - commit author = 当前阶段负责人（git author 字段，与推送账号分离，GitLab 按此展示）；
+# - push 失败是**硬失败**（抛 GitError → 契约 FAILED code=GIT_PUSH_FAILED retryable），
+#   与 doc 归档的旁路 commit 语义严格区分（卡片 sha 必须可信）；
+# - 同一 (projectId, stageId) 的 retry 复用同一 conversation/工作树 → 子分支累积提交、
+#   快进 push；跨实例/清空工作区后重跑 → 远端已有子分支时 fetch 续接（非快进冲突由
+#   retry 上层处理，不强推）。
+
+
+def code_push_branch(project_id: str, stage_id: str) -> str:
+    """git 产物模式的推送子分支名：``dlc/{projectId}-{stageId}``。
+
+    projectId/stageId 仅允许 ``[A-Za-z0-9._-]``（A2 护栏：分支名注入防护），非法即抛
+    GitError；不同 project/repo 天然隔离，同一 (project, stage) 重试/打回复用同一子分支。
+    """
+    for label, value in (("projectId", project_id), ("stageId", stage_id)):
+        if not _SAFE_ID_RE.match(value or ""):
+            raise GitError(
+                f"{label} 含非法字符（仅允许 [A-Za-z0-9._-]）：{value!r}"
+            )
+    return f"{_CODE_PUSH_PREFIX}{project_id}-{stage_id}"
+
+
+def head_sha(workspace_dir: Path) -> str:
+    """回读当前 HEAD 的完整 commit SHA（小写 hex40）。非 git 仓库抛 GitError。"""
+    proc = _run_git(["rev-parse", "HEAD"], cwd=workspace_dir)
+    return proc.stdout.strip().lower()
+
+
+def has_working_changes(workspace_dir: Path) -> bool:
+    """工作区是否有未提交变更（git status --porcelain 非空）。非 git 仓库抛 GitError。"""
+    proc = _run_git(["status", "--porcelain"], cwd=workspace_dir)
+    return bool(proc.stdout.strip())
+
+
+def remote_has_branch(workspace_dir: Path, branch: str, ssh_env: dict[str, str] | None) -> bool:
+    """远端是否已存在该分支（git ls-remote --heads）。网络失败按 False 处理（由 push 再报）。"""
+    proc = _run_git(
+        ["ls-remote", "--heads", "origin", branch],
+        cwd=workspace_dir,
+        check=False,
+        timeout=_PUSH_TIMEOUT_S,
+        env=ssh_env,
+    )
+    return proc.returncode == 0 and branch in proc.stdout
+
+
+def ensure_code_branch(
+    workspace_dir: Path,
+    push_branch: str,
+    ssh_env: dict[str, str] | None = None,
+) -> None:
+    """AI 写码前把工作区切到 git 产物模式的子分支（在集成声明分支 clone 之后调用）。
+
+    - 本地已有该分支 → 直接切（retry 同工作树复用）；
+    - 本地没有、远端已有 → fetch 后从 ``origin/{push_branch}`` 建本地分支续接
+      （跨实例/清空工作区后重跑同一子分支，不丢历史）；
+    - 都没有 → 从当前 HEAD（集成分支基线）新建。
+    失败抛 GitError（git 产物模式下分支不可用 = 工作区不可用，诚实失败）。
+    """
+    local_exists = (
+        _run_git(
+            ["rev-parse", "--verify", f"refs/heads/{push_branch}"],
+            cwd=workspace_dir,
+            check=False,
+        ).returncode
+        == 0
+    )
+    if local_exists:
+        current = _run_git(["rev-parse", "--abbrev-ref", "HEAD"], cwd=workspace_dir).stdout.strip()
+        if current != push_branch:
+            _run_git(["switch", push_branch], cwd=workspace_dir)
+        return
+    if remote_has_branch(workspace_dir, push_branch, ssh_env):
+        _run_git(
+            ["fetch", "origin", f"{push_branch}:refs/remotes/origin/{push_branch}"],
+            cwd=workspace_dir,
+            timeout=_PUSH_TIMEOUT_S,
+            env=ssh_env,
+        )
+        _run_git(
+            ["switch", "-c", push_branch, f"origin/{push_branch}"],
+            cwd=workspace_dir,
+        )
+        return
+    _run_git(["switch", "-c", push_branch], cwd=workspace_dir)
+
+
+def push_workspace(
+    workspace_dir: Path,
+    push_branch: str,
+    ssh_env: dict[str, str] | None = None,
+    repo: str | None = None,
+) -> str:
+    """push 当前子分支到远端并回查：返回远端分支头的 commit SHA（小写 hex40）。
+
+    A2 护栏（push 前全部强制）：
+    - 分支名必须匹配 ``dlc/[A-Za-z0-9._-]+``（拒绝推 tag/受保护/任意分支）；
+    - 当前 HEAD 分支必须等于 ``push_branch``（防推错分支/推分支头≠产物）；
+    - ``repo`` 非空时校验 URL + 对账 ``remote.origin.url`` == 期望 repo（防 origin 改道）。
+
+    - push 失败抛 GitError（**硬失败**：git 产物模式卡片 sha 必须可信）；
+    - push 成功后 ``ls-remote`` 回查远端头 == 本地 HEAD（不一致 → GitError）。
+    """
+    if not _SAFE_PUSH_BRANCH_RE.match(push_branch or ""):
+        raise GitError(f"拒绝 push：分支名非法（必须 dlc/ 前缀 + 安全字符）：{push_branch!r}")
+    current = _run_git(["rev-parse", "--abbrev-ref", "HEAD"], cwd=workspace_dir).stdout.strip()
+    if current != push_branch:
+        raise GitError(f"拒绝 push：当前分支 {current!r} != 期望 {push_branch!r}")
+    if repo:
+        validate_repo_url(repo)
+        origin = _run_git(
+            ["config", "--get", "remote.origin.url"], cwd=workspace_dir, check=False
+        ).stdout.strip()
+        if not origin or _normalize_url(origin) != _normalize_url(repo):
+            raise GitError(
+                f"拒绝 push：remote.origin.url 被篡改（期望 {repo!r}，实际 {origin!r}）"
+            )
+    _run_git(
+        ["push", "-u", "origin", push_branch],
+        cwd=workspace_dir,
+        timeout=_PUSH_TIMEOUT_S,
+        env=ssh_env,
+    )
+    sha = head_sha(workspace_dir)
+    proc = _run_git(
+        ["ls-remote", "origin", f"refs/heads/{push_branch}"],
+        cwd=workspace_dir,
+        timeout=_PUSH_TIMEOUT_S,
+        env=ssh_env,
+        check=False,
+    )
+    if proc.returncode != 0 or sha not in proc.stdout:
+        raise GitError(
+            f"git push 后回查不一致：本地 HEAD={sha}，远端 refs/heads/{push_branch} "
+            f"= {(proc.stdout or proc.stderr).strip()[-200:]}"
+        )
+    logger.info("git push %s → origin/%s sha=%s", workspace_dir, push_branch, sha)
+    return sha

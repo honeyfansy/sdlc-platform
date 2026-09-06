@@ -32,9 +32,53 @@ describe('StageDocumentRepository (InMemory)', () => {
       makeDoc('d2', { contentType: 'file', title: '架构方案.pdf', content: 'PDF 文本', version: 'v2' }),
     );
 
-    expect(await repo.stageDocuments.get('d1')).toEqual(makeDoc('d1'));
+    expect(await repo.stageDocuments.get('d1')).toEqual({
+      ...makeDoc('d1'),
+      docType: 'default',
+      docKey: 'd1',
+      docName: '需求说明书',
+    });
     expect((await repo.stageDocuments.get('d2'))?.contentType).toBe('file');
     expect(await repo.stageDocuments.get('missing')).toBeUndefined();
+  });
+
+  it('docType/docKey/docName：新语义字段保存并读回（多类型/多篇演进）', async () => {
+    const repo = createInMemoryOrgRepository();
+    await repo.stageDocuments.save(
+      makeDoc('d1', {
+        docType: 'schema-doc',
+        docKey: 'doc-1',
+        docName: '需求 Schema',
+        version: 'v1',
+      }),
+    );
+    await repo.stageDocuments.save(
+      makeDoc('d2', {
+        docType: 'schema-doc',
+        docKey: 'doc-1',
+        docName: '需求 Schema',
+        version: 'v2',
+      }),
+    );
+    await repo.stageDocuments.save(
+      makeDoc('d3', {
+        docType: 'spec-doc',
+        docKey: 'doc-2',
+        docName: '需求 Spec',
+        version: 'v1',
+      }),
+    );
+
+    const got = await repo.stageDocuments.get('d1');
+    expect(got?.docType).toBe('schema-doc');
+    expect(got?.docKey).toBe('doc-1');
+    expect(got?.docName).toBe('需求 Schema');
+    expect(got?.version).toBe('v1');
+
+    // 按 docType/docKey 分组（前端展示基础）：同 docKey 版本链 + 不同类型隔离
+    const all = await repo.stageDocuments.listByStage('req-1', 'requirement');
+    expect(all.filter((d) => d.docType === 'schema-doc' && d.docKey === 'doc-1')).toHaveLength(2);
+    expect(all.filter((d) => d.docType === 'spec-doc')).toHaveLength(1);
   });
 
   it('listByStage：按 requirementId + stageId 过滤，跨需求/跨阶段隔离', async () => {

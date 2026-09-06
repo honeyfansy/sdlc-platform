@@ -57,6 +57,7 @@ from __future__ import annotations
 import hashlib
 import logging
 import os
+import shutil
 import stat
 import time
 from abc import abstractmethod
@@ -68,6 +69,7 @@ import httpx
 from ._contracts import (
     ArtifactRef,
     Failure,
+    GitRef,
     MetaHeader,
     Metrics,
     StageConfig,
@@ -77,12 +79,23 @@ from ._contracts import (
     Type,
 )
 from .executor import StageExecutor
-from .ci_build import BuildError, resolve_build_command, run_build
+from .ci_build import (
+    BUILD_SOURCE_DOC,
+    BuildError,
+    resolve_build_command_sourced,
+    run_build,
+)
 from .git_workspace import (
     GitError,
     clone_workspace,
+    code_push_branch,
     commit_workspace,
+    ensure_code_branch,
+    has_working_changes,
+    push_workspace,
+    remote_has_branch,
     resolve_commit_author,
+    resolve_git_ssh_env,
     resolve_repo_branch,
     resolve_ssh_auth,
 )
@@ -331,6 +344,20 @@ class HttpAgentExecutor(StageExecutor):
                 ssh_key=ssh_key,
                 ssh_known_hosts=ssh_known_hosts,
             )
+            # S2 git 产物模式（develop + repo + 非只读）：AI 写码前把工作区切到 robot
+            # 推送的**独立子分支**（dlc/{projectId}-{stageId}），不从受保护集成分支直接
+            # 提交/推送；分支准备失败 → 硬失败（code=GIT_PUSH_FAILED，retryable）。
+            git_plan: dict | None = None
+            if self._git_ref_mode(context, repo):
+                try:
+                    ssh_env = resolve_git_ssh_env(workspace_dir, repo, ssh_key, ssh_known_hosts)
+                    push_branch = code_push_branch(context.projectId, context.stageId.value)
+                    ensure_code_branch(workspace_dir, push_branch, ssh_env)
+                    git_plan = {"push_branch": push_branch, "ssh_env": ssh_env}
+                except GitError as exc:
+                    return self._failure(
+                        f"git 产物分支准备失败：{exc}", started, code="GIT_PUSH_FAILED"
+                    )
             # G-16 沙箱只读：readOnly 时把可写根限定到 sandbox_root，工作区本体只读。
             sandbox_dir = (
                 self._ensure_sandbox(context.projectId, conversation_id)
@@ -359,6 +386,18 @@ class HttpAgentExecutor(StageExecutor):
                 reason = reason.format(name=self.executor_name)
             return self._failure(reason, started)
 
+        # S2 git 产物模式（develop + repo + 非只读）：产物形态 = GitLab 分支引用
+        # （artifacts=[] + gitRef）；顺序 build → commit+push → 回查 sha → StageResult。
+        if git_plan is not None:
+            return self._finish_git_artifact(
+                context,
+                workspace_dir,
+                repo,
+                git_plan["push_branch"],
+                git_plan["ssh_env"],
+                started,
+            )
+
         # readOnly：只从沙箱收产物（workspace 只读，产物不得落在工作区）；
         # 非 readOnly：保持原行为，从 workspace 收。
         collect_root = sandbox_dir if sandbox_dir is not None else workspace_dir
@@ -376,14 +415,9 @@ class HttpAgentExecutor(StageExecutor):
         # CD 暂不做（见 app/ci_build.py）。
         if context.stageId.value in _CODE_STAGES:
             build_dir = sandbox_dir if sandbox_dir is not None else workspace_dir
-            build_command = resolve_build_command(context)
-            if build_command:
-                try:
-                    run_build(build_command, build_dir)
-                except BuildError as exc:
-                    return self._failure(
-                        f"CI 构建失败：{exc}", started, code="CI_BUILD_FAILED"
-                    )
+            build_result = self._build_or_fail(context, build_dir, started)
+            if build_result is not None:
+                return build_result
         # 缺口⑧：AI 写完产物后 git commit（git add -A && git commit -m "feat({stageId}): AI 产物"）。
         # 缺口⑮：doc 阶段是「整理归档」——归档文件（archive/ + ARCHIVE.md）作为 doc 阶段
         # 产物已收集，此处随 doc 阶段 git commit 提交（message 用 docs(archive): 阶段文档归档，
@@ -409,6 +443,109 @@ class HttpAgentExecutor(StageExecutor):
         return StageResult(
             status=Status1.SUCCESS,
             artifacts=artifacts,
+            metrics=Metrics(tokens=0, durationMs=duration_ms, retries=self._retries_used),
+        )
+
+    # ------------------------------------------------------------------
+    # S2 git 产物模式（develop + repo + 非只读 = GitLab 分支引用产物）
+    # ------------------------------------------------------------------
+
+    def _git_ref_mode(self, context: StageContext, repo: str | None) -> bool:
+        """git 产物模式判定：develop + 配置了 repo + 非只读。
+
+        - test 阶段产物形态待 D1（测试代码是否入库）定夺后再接入，当前仅 develop；
+        - readOnly / 未配置 repo → False（维持文件产物原路径）。
+        """
+        return (
+            bool(repo)
+            and not self.read_only
+            and context.stageId.value == "develop"
+        )
+
+    def _build_or_fail(
+        self, context: StageContext, build_dir: Path, started: float
+    ) -> StageResult | None:
+        """A4：构建入口收口——解析来源并分流；文档来源（不可信）拒绝静默执行。
+
+        返回 None = 无 buildCommand 或已构建成功（继续主流程）；返回 StageResult =
+        需立刻折叠（BUILD_COMMAND_UNTRUSTED / CI_BUILD_FAILED）。
+        """
+        command, source = resolve_build_command_sourced(context)
+        if not command:
+            return None
+        if source == BUILD_SOURCE_DOC:
+            return self._failure(
+                "buildCommand 来自上游文档（不可信来源），拒绝静默执行；"
+                "请把 buildCommand 放入架构 schema(archSchema) 或环境变量 DLC_BUILD_COMMAND 后重试",
+                started,
+                code="BUILD_COMMAND_UNTRUSTED",
+                retryable=False,
+            )
+        try:
+            run_build(command, build_dir)
+        except BuildError as exc:
+            return self._failure(f"CI 构建失败：{exc}", started, code="CI_BUILD_FAILED")
+        return None
+
+    def _finish_git_artifact(
+        self,
+        context: StageContext,
+        workspace_dir: Path,
+        repo: str,
+        push_branch: str,
+        ssh_env: dict[str, str] | None,
+        started: float,
+    ) -> StageResult:
+        """git 产物模式收尾：build（如有）→ commit → push → 回查 sha → GitRef。
+
+        - push 成功才 SUCCESS，``artifacts=[]`` + ``gitRef``（代码产物 = GitLab 分支引用）；
+        - push / 回查失败 → 硬失败 ``GIT_PUSH_FAILED``（retryable，卡片 sha 必须可信）；
+        - 首跑零变更（nothing to commit 且远端无该子分支）→ ``GIT_NO_CHANGES``（retryable，
+          不建空分支）；远端已有子分支时幂等 push HEAD（retry 同一 conversation 累积提交）。
+        """
+        build_result = self._build_or_fail(context, workspace_dir, started)
+        if build_result is not None:
+            return build_result
+        try:
+            # D2/D3：commit 作者 = 当前阶段负责人（context.author/authorName，见
+            # git_workspace.resolve_commit_author）；推送凭据 = robot SSH key，两者分离。
+            committed = commit_workspace(
+                workspace_dir,
+                context.stageId.value,
+                author=resolve_commit_author(context),
+            )
+            if committed:
+                sha = push_workspace(workspace_dir, push_branch, ssh_env, repo=repo)
+            elif has_working_changes(workspace_dir):
+                # commit 返回 False 但工作区仍有未提交变更 → commit 真失败（非无变更）。
+                raise GitError("git commit 失败（git 产物模式：工作区仍有未提交变更）")
+            elif remote_has_branch(workspace_dir, push_branch, ssh_env):
+                # 无新变更但远端子分支已存在（retry/幂等）：push HEAD 即可，不产生空提交。
+                sha = push_workspace(workspace_dir, push_branch, ssh_env, repo=repo)
+            else:
+                return self._failure(
+                    "develop 阶段无任何代码变更（nothing to commit），"
+                    "git 产物模式拒绝空推送（不建空分支）",
+                    started,
+                    code="GIT_NO_CHANGES",
+                )
+        except GitError as exc:
+            return self._failure(
+                f"git 产物推送失败：{exc}", started, code="GIT_PUSH_FAILED"
+            )
+        git_ref = GitRef(repo=repo, branch=push_branch, commitSha=sha)
+        duration_ms = int((time.monotonic() - started) * 1000)
+        logger.info(
+            "git 产物模式完成 stage=%s %s@%s sha=%s",
+            context.stageId.value,
+            repo,
+            push_branch,
+            sha,
+        )
+        return StageResult(
+            status=Status1.SUCCESS,
+            artifacts=[],
+            gitRef=git_ref,
             metrics=Metrics(tokens=0, durationMs=duration_ms, retries=self._retries_used),
         )
 
@@ -584,8 +721,11 @@ class HttpAgentExecutor(StageExecutor):
         """G-16 沙箱可写根（默认 /tmp/dlc-sandbox）：readOnly 模式下产物只允许写到这里。
 
         执行前校验：沙箱目录必须位于 sandbox_root 内（越权即 OpenHandsError）。
+        A6：每 conversation 子目录，**起始即清空**（阶段起止清理，防陈旧文件/上一轮
+        残留被当产物读走；同 conversation 重试重新生成产物）。
         """
         d = self.sandbox_root / conversation_id
+        shutil.rmtree(d, ignore_errors=True)
         d.mkdir(parents=True, exist_ok=True)
         self._assert_within_root(self.sandbox_root, d, "sandbox 目录")
         return d
@@ -650,7 +790,13 @@ class HttpAgentExecutor(StageExecutor):
             )
         return artifacts
 
-    def _failure(self, reason: str, started: float, code: str | None = None) -> StageResult:
+    def _failure(
+        self,
+        reason: str,
+        started: float,
+        code: str | None = None,
+        retryable: bool = True,
+    ) -> StageResult:
         if code is None:
             code = f"{self.executor_name.replace('-', '_').upper()}_FAILED"
         duration_ms = int((time.monotonic() - started) * 1000)
@@ -658,6 +804,6 @@ class HttpAgentExecutor(StageExecutor):
         return StageResult(
             status=Status1.FAILED,
             artifacts=[],
-            failure=Failure(code=code, reason=reason, retryable=True),
+            failure=Failure(code=code, reason=reason, retryable=retryable),
             metrics=Metrics(tokens=0, durationMs=duration_ms, retries=self._retries_used),
         )

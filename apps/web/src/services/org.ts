@@ -205,6 +205,24 @@ export function getRequirements(teamId?: string): Promise<Requirement[]> {
   return dlcRequest<Requirement[]>(`/api/v1/requirements${qs}`, { method: 'GET' });
 }
 
+export interface RequirementPage {
+  items: Requirement[];
+  total: number;
+  page: number;
+  pageSize: number;
+}
+
+/** 需求列表服务端分页查询（主列表用；getRequirements 仍用于需要全量的小上下文）。 */
+export function getRequirementsPage(
+  page: number,
+  pageSize: number,
+  teamId?: string,
+): Promise<RequirementPage> {
+  const qs = new URLSearchParams({ page: String(page), pageSize: String(pageSize) });
+  if (teamId) qs.set('teamId', teamId);
+  return dlcRequest<RequirementPage>(`/api/v1/requirements?${qs.toString()}`, { method: 'GET' });
+}
+
 export function createRequirement(input: CreateRequirementInput): Promise<Requirement> {
   return dlcRequest<Requirement>('/api/v1/requirements', { method: 'POST', data: input });
 }
@@ -351,6 +369,18 @@ export function syncDingtalkUsers(): Promise<DingtalkSyncStats> {
 export type FlowTemplateScope = 'global' | 'team' | 'project';
 export type FlowTemplateStatus = 'draft' | 'in-review' | 'active' | 'superseded';
 
+/** FlowTemplate 阶段文档类型（对齐 @dlc/contracts StageDocType；模板级每阶段可配多类，供上传页下拉）。 */
+export interface FlowStageDocType {
+  /** 类型唯一标识（如 schema-doc / spec-doc；同版本阶段内唯一） */
+  key: string;
+  /** 类型显示名（如 schema 文档 / 内容 Spec 文档） */
+  name: string;
+  /** 该阶段是否必须至少一篇此类型 */
+  required?: boolean;
+  /** 面向：ai=给 AI / human=给人 / both */
+  audience?: 'ai' | 'human' | 'both';
+}
+
 /** FlowTemplate 阶段节点（对齐 @dlc/contracts StageNode；前端不 import 后端包，见 typings.d.ts 约定）。 */
 export interface FlowTemplateNode {
   stageId: string;
@@ -358,6 +388,8 @@ export interface FlowTemplateNode {
   dependsOn: { nodeId: string; waitFor: 'all' | 'any'; optional?: boolean; artifactTypes?: string[] }[];
   optional?: boolean;
   mode?: 'ai' | 'manual' | 'skip';
+  /** 该阶段需上传/粘贴的文档类型（可空；上传页按此渲染下拉 + 校验必填） */
+  docTypes?: FlowStageDocType[];
 }
 
 /** FlowTemplate（对齐 @dlc/contracts FlowTemplate；状态只经 publish 流转）。 */

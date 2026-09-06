@@ -29,6 +29,7 @@ import type {
   ArtifactRef,
   Failure,
   GateReport,
+  GitRef,
   Metrics,
   StageConfig,
   StageContext,
@@ -116,9 +117,9 @@ async function readBodySummary(res: Response): Promise<string> {
 
 /**
  * 把边车响应 JSON 解析为 StageResult：
- * - 只挑选契约五字段（status/artifacts/gateReport/failure/metrics），额外字段
+ * - 只挑选契约字段（status/artifacts/gitRef/gateReport/failure/metrics），额外字段
  *   （如 conversationId）一律剥离 —— 不破坏 StageResult 契约（schema additionalProperties=false）。
- * - 可选字段（gateReport/failure）遇 null/undefined 时省略（Python 侧 model_dump 可能带 null）。
+ * - 可选字段（gitRef/gateReport/failure）遇 null/undefined 时省略（Python 侧 model_dump 可能带 null）。
  * - 挑完后做 L1 ajv 校验（@dlc/contracts validateStageResult），不过抛 SidecarProtocolError。
  */
 function parseStageResult(data: unknown): StageResult {
@@ -142,6 +143,7 @@ function parseStageResult(data: unknown): StageResult {
     artifacts: record['artifacts'] ?? [],
     metrics: record['metrics'],
   };
+  if (record['gitRef'] != null) picked['gitRef'] = record['gitRef'];
   if (record['gateReport'] != null) picked['gateReport'] = record['gateReport'];
   if (record['failure'] != null) picked['failure'] = record['failure'];
 
@@ -158,6 +160,7 @@ function parseStageResult(data: unknown): StageResult {
     status: status as StageResult['status'],
     artifacts: picked['artifacts'] as ArtifactRef[],
     metrics: picked['metrics'] as Metrics,
+    ...(picked['gitRef'] !== undefined ? { gitRef: picked['gitRef'] as GitRef } : {}),
     ...(picked['gateReport'] !== undefined ? { gateReport: picked['gateReport'] as GateReport } : {}),
     ...(picked['failure'] !== undefined ? { failure: picked['failure'] as Failure } : {}),
   };

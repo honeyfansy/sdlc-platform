@@ -16,10 +16,12 @@ import {
   Typography,
 } from 'antd';
 import type { ColumnsType } from 'antd/es/table';
+import { history } from '@umijs/max';
 import {
   createRequirement,
   getApprovals,
-  getRequirements,
+  getRequirement,
+  getRequirementsPage,
   getTeamMembers,
   getTemplates,
   getUsers,
@@ -35,6 +37,11 @@ import {
 import { loadCurrentUser } from '@/utils/auth';
 import { userLabel } from '@/utils/users';
 import { STAGE_IDS, stageLabel } from '@/utils/stages';
+import {
+  listAgentProfiles,
+  setRequirementStage,
+  type AgentProfileDef,
+} from '@/services/agent-profile';
 import StageDocuments from '@/pages/StageDocuments';
 import ValidationHistory from '@/pages/ValidationHistory';
 import RequirementArtifacts from '@/pages/RequirementArtifacts';
@@ -51,6 +58,9 @@ const LIFECYCLE_META: Record<string, { label: string; color: string }> = {
   cancelled: { label: '已取消', color: 'error' },
 };
 
+/** AI 执行阶段（可配 Agent Profile 模型；manual 阶段不跑 AI 不选）。 */
+const AI_STAGES = new Set(['test-strategy', 'test-case', 'develop', 'code-review', 'test', 'document']);
+
 function stagesFromTemplate(template?: RequirementTemplate): StageAssignmentInput[] {
   const stages = template?.stages ?? STAGE_IDS.map((stageId) => ({ stageId }));
   return stages.map((s) => ({
@@ -66,6 +76,9 @@ export default function Requirements() {
   const { message } = App.useApp();
   const currentUser = useMemo(() => loadCurrentUser(), []);
   const [requirements, setRequirements] = useState<Requirement[]>([]);
+  const [reqTotal, setReqTotal] = useState(0);
+  const [reqPage, setReqPage] = useState(1);
+  const [reqPageSize, setReqPageSize] = useState(10);
   const [users, setUsers] = useState<User[]>([]);
   const [loading, setLoading] = useState(false);
   const [createOpen, setCreateOpen] = useState(false);
@@ -82,19 +95,29 @@ export default function Requirements() {
   const [detailReq, setDetailReq] = useState<Requirement>();
   /** 当前打开详情需求的团队成员（换人权限判定用；无团队 = 空数组）。 */
   const [teamMembers, setTeamMembers] = useState<TeamMember[]>([]);
+  const [profiles, setProfiles] = useState<AgentProfileDef[]>([]);
+  const [stageProfiles, setStageProfiles] = useState<Record<string, string>>({});
 
   useEffect(() => {
     getTemplates()
       .then(setTemplates)
       .catch(() => setTemplates([]));
+    listAgentProfiles()
+      .then(setProfiles)
+      .catch(() => setProfiles([]));
   }, []);
 
-  const loadRequirements = useCallback(async () => {
+  const loadRequirements = useCallback(async (page = 1, pageSize = 10) => {
     setLoading(true);
     try {
-      setRequirements(await getRequirements());
+      const res = await getRequirementsPage(page, pageSize);
+      setRequirements(res.items);
+      setReqTotal(res.total);
+      setReqPage(res.page);
+      setReqPageSize(res.pageSize);
     } catch {
       setRequirements([]);
+      setReqTotal(0);
     } finally {
       setLoading(false);
     }
@@ -112,6 +135,24 @@ export default function Requirements() {
     void loadRequirements();
     void loadUsers();
   }, [loadRequirements, loadUsers]);
+
+  // 跨页跳转：`/requirements?openDetail=<需求ID>` 自动打开需求详情抽屉（含看板/产物/评审等 Tab）。
+  useEffect(() => {
+    const params = new URLSearchParams(history.location.search);
+    const openId = params.get('openDetail');
+    if (!openId) return;
+    getRequirement(openId)
+      .then((req) => {
+        setDetailReq(req);
+        // 清除参数，避免刷新重复弹窗 / URL 残留。
+        params.delete('openDetail');
+        const next = params.toString();
+        history.replace(`${history.location.pathname}${next ? `?${next}` : ''}`);
+      })
+      .catch(() => message.error('未找到该需求，无法打开详情'));
+    // 仅挂载时读取一次
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, []);
 
   // 打开详情抽屉后，按需求团队拉团队成员（无团队则空数组）
   useEffect(() => {
@@ -149,6 +190,7 @@ export default function Requirements() {
     const tpl = templates[0];
     form.setFieldValue('templateId', tpl?.id);
     setStageAssignments(stagesFromTemplate(tpl));
+    setStageProfiles({});
     setCreateOpen(true);
   };
 
@@ -161,7 +203,14 @@ export default function Requirements() {
     }
     setSaving(true);
     try {
-      await createRequirement({ ...values, stageAssignments: validAssignments });
+      const created = await createRequirement({ ...values, stageAssignments: validAssignments });
+      // 段 A：AI 阶段所选 Agent Profile 落到「需求×阶段」默认（未选阶段回落团队/全局默认）。
+      const stageProfilePairs = Object.entries(stageProfiles).filter(([, pid]) => pid);
+      await Promise.all(
+        stageProfilePairs.map(([stageId, profileId]) =>
+          setRequirementStage(created.projectId, stageId, profileId).catch(() => undefined),
+        ),
+      );
       message.success('需求已创建');
       setCreateOpen(false);
       void loadRequirements();
@@ -302,6 +351,24 @@ export default function Requirements() {
       ),
     },
     {
+      title: 'AI 模型（可选）',
+      dataIndex: 'stageId',
+      width: 220,
+      render: (v: string) =>
+        AI_STAGES.has(v) ? (
+          <Select
+            allowClear
+            style={{ width: '100%' }}
+            placeholder="沿用默认"
+            value={stageProfiles[v]}
+            options={profiles.map((p) => ({ value: p.profileId, label: p.profileId }))}
+            onChange={(pv) => setStageProfiles((prev) => ({ ...prev, [v]: pv }))}
+          />
+        ) : (
+          <Typography.Text type="secondary">—</Typography.Text>
+        ),
+    },
+    {
       title: '机器阶段要 review',
       dataIndex: 'reviewRequired',
       width: 130,
@@ -335,7 +402,14 @@ export default function Requirements() {
         columns={columns}
         dataSource={requirements}
         loading={loading}
-        pagination={false}
+        pagination={{
+          current: reqPage,
+          pageSize: reqPageSize,
+          total: reqTotal,
+          showSizeChanger: true,
+          showTotal: (t) => `共 ${t} 条`,
+          onChange: (page, pageSize) => void loadRequirements(page, pageSize),
+        }}
       />
 
       <Modal
@@ -485,7 +559,13 @@ export default function Requirements() {
               {
                 key: 'dashboard',
                 label: '看板',
-                children: <Dashboard projectId={detailReq.projectId} />,
+                children: (
+                  <Dashboard
+                    projectId={detailReq.projectId}
+                    lifecycle={detailReq.lifecycle}
+                    requirementId={detailReq.id}
+                  />
+                ),
               },
               {
                 key: 'assignment',

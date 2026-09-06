@@ -17,9 +17,12 @@ Phase 4 并发信号量超限返回 **429 + Retry-After**（协议层可重试�
 
 from __future__ import annotations
 
+import base64
 import logging
+import mimetypes
 import os
 from datetime import datetime, timezone
+from pathlib import Path
 
 from fastapi import FastAPI
 from fastapi.responses import JSONResponse
@@ -29,7 +32,7 @@ from . import __version__
 from ._contracts import StageConfig, StageContext, StageResult
 from .concurrency import get_stage_limiter
 from .conversation import generate_conversation_id
-from .executor import get_executor
+from .executor import ExecParams, get_executor
 from .gate import build_pr_report, run_l1_check, summarize_l1
 from .metrics import get_in_flight_gauge
 
@@ -170,7 +173,16 @@ def run_stage(payload: StageRunRequest) -> StageRunResponse | JSONResponse:
             payload.context.stageId.value,
             payload.context.goalRef,
         )
-        result = get_executor().execute(
+        # 段 A：编排层解析的 Agent Profile 决议（唯一决策）→ 逐请求选择执行体+模型；
+        # 无决议时 get_executor(None, None) 完全沿用 env 默认（零配置行为不变）。
+        profile = getattr(payload.context, "agentProfile", None)
+        agent_id = profile.agentId if profile is not None else None
+        exec_params = (
+            ExecParams(agent_id=agent_id, model_id=profile.modelId)
+            if profile is not None
+            else None
+        )
+        result = get_executor(agent_id, exec_params).execute(
             payload.context, payload.config, conversation_id
         )
         return StageRunResponse(**result.model_dump(), conversationId=conversation_id)
@@ -246,6 +258,120 @@ def metrics_in_flight() -> InFlightMetricsResponse:
     sidecar HPA（deploy/k8s/hpa-example.yaml；阈值见 deploy/SCALING.md §3）。
     """
     return InFlightMetricsResponse(**get_in_flight_gauge().snapshot())
+
+
+class ArtifactContentResponse(BaseModel):
+    """GET /v1/artifacts/content 响应：产物文件内容（文本 base64 二选一）。"""
+
+    ok: bool
+    fileName: str
+    size: int
+    encoding: str  # 'text' | 'base64'
+    content: str
+    contentType: str
+    mime: str
+
+
+# 产物读取可寻址根：workspace（默认 openhands-workspace / DLC_OPENHANDS_WORKSPACE）
+# 与只读沙箱（DLC_SANDBOX_ROOT，默认 /tmp/dlc-sandbox）——两者都按 conversation_id 分子目录。
+def _artifact_roots() -> list[Path]:
+    roots: list[Path] = []
+    ws = os.environ.get("DLC_OPENHANDS_WORKSPACE") or "openhands-workspace"
+    roots.append(Path(ws).expanduser())
+    sb = os.environ.get("DLC_SANDBOX_ROOT") or "/tmp/dlc-sandbox"
+    roots.append(Path(sb).expanduser())
+    return roots
+
+
+# A6：产物内容端点拒读的敏感文件（`.git` 元数据 / 凭据 / 私钥等）。精确名 + 特定后缀，
+# 不做「.env*」前缀匹配，避免误伤 `.env.example` / `xxx_config.json` 等正常产物。
+_SENSITIVE_PATH_PARTS = {
+    ".git", ".env", "id_rsa", "id_ed25519", "id_ecdsa", "id_dsa",
+    "known_hosts", "authorized_keys",
+}
+_SENSITIVE_PATH_SUFFIXES = (".pem", ".ppk")
+
+
+def _safe_child(root: Path, conversation_id: str, uri: str) -> Path:
+    """conversation 目录内按 uri 解析子文件；越权（../ 逃逸 / 敏感文件）抛 ValueError。
+
+    - 路径逃逸：resolve 后必须仍在 conv_dir 内且为文件；
+    - A6：拒绝读取 `.git` 元数据与凭据/私钥类文件（防经 artifact 端点外泄）。
+    """
+    conv_dir = (root / conversation_id).resolve()
+    target = (conv_dir / uri).resolve()
+    if not (target.is_relative_to(conv_dir) and target.is_file()):
+        raise ValueError(f"产物路径越权或不存在: {uri}")
+    parts = Path(uri).parts
+    if any(
+        part in _SENSITIVE_PATH_PARTS or part.endswith(_SENSITIVE_PATH_SUFFIXES)
+        for part in parts
+    ):
+        raise ValueError(f"产物路径命中敏感文件，拒绝读取: {uri}")
+    return target
+
+
+@app.get(
+    "/v1/artifacts/content",
+    response_model=ArtifactContentResponse,
+    summary="读取阶段产物文件内容（workspace/sandbox 按 conversation_id 定位）",
+)
+def artifact_content(
+    projectId: str, stageId: str, uri: str, goalRef: str | None = None
+) -> ArtifactContentResponse:
+    """读取某阶段最近执行会话产物文件内容。
+
+    产物文件真实落在 sidecar 可寻址根（openhands-workspace 或 sandbox）下的
+    ``{conversation_id}/{uri}`` 目录；conversation_id 由 (projectId, stageId) 确定性推导，
+    uri 为产物收集时的相对路径（如 ``docs/code-review/code-review-report.md``）。
+    sidecar 持有工作区卷，故由本端点负责读内容——编排层/看板不直接碰文件系统。
+
+    返回：文本类文件 encoding=text（content 为 utf-8 原文）；
+    二进制（pdf/png 等）encoding=base64（content 为 base64，下载端解码）。
+    """
+    conversation_id = generate_conversation_id(projectId, stageId, goalRef)
+    last_err: Exception | None = None
+    for root in _artifact_roots():
+        try:
+            path = _safe_child(root, conversation_id, uri)
+        except (ValueError, OSError):
+            continue
+        try:
+            data = path.read_bytes()
+            name = path.name
+            mime, _ = mimetypes.guess_type(path.name)
+            if mime is None:
+                mime = "application/octet-stream"
+            try:
+                text = data.decode("utf-8")
+                return ArtifactContentResponse(
+                    ok=True,
+                    fileName=name,
+                    size=len(data),
+                    encoding="text",
+                    content=text,
+                    contentType=mime,
+                    mime=mime,
+                )
+            except UnicodeDecodeError:
+                return ArtifactContentResponse(
+                    ok=True,
+                    fileName=name,
+                    size=len(data),
+                    encoding="base64",
+                    content=base64.b64encode(data).decode("ascii"),
+                    contentType=mime,
+                    mime=mime,
+                )
+        except OSError as exc:
+            last_err = exc
+    if last_err is not None:
+        logger.warning("artifact read failed project=%s stage=%s uri=%s: %s", projectId, stageId, uri, last_err)
+        raise last_err
+    return JSONResponse(
+        status_code=404,
+        content={"ok": False, "error": {"name": "ArtifactNotFoundError", "message": f"产物文件不存在: {uri}"}},
+    )
 
 
 @app.post(

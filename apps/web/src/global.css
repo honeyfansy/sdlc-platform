@@ -1,0 +1,96 @@
+/* 阶段产物 Markdown 渲染基础样式（组件 .dlc-markdown 作用域）。
+ * 只做最基础的排版约束；复杂样式用户后续可按需覆盖。 */
+.dlc-markdown {
+  font-size: 14px;
+  line-height: 1.7;
+  color: rgba(0, 0, 0, 0.88);
+}
+
+.dlc-markdown h1,
+.dlc-markdown h2,
+.dlc-markdown h3,
+.dlc-markdown h4 {
+  font-weight: 600;
+  margin: 1em 0 0.5em;
+  line-height: 1.4;
+}
+
+.dlc-markdown h1 {
+  font-size: 1.5em;
+  border-bottom: 1px solid #e8e8e8;
+  padding-bottom: 0.3em;
+}
+
+.dlc-markdown h2 {
+  font-size: 1.25em;
+  border-bottom: 1px solid #f0f0f0;
+  padding-bottom: 0.25em;
+}
+
+.dlc-markdown h3 {
+  font-size: 1.1em;
+}
+
+.dlc-markdown ul,
+.dlc-markdown ol {
+  padding-left: 1.6em;
+  margin: 0.4em 0;
+}
+
+.dlc-markdown li {
+  margin: 0.15em 0;
+}
+
+.dlc-markdown p {
+  margin: 0.5em 0;
+}
+
+.dlc-markdown pre {
+  background: #f6f8fa;
+  border: 1px solid #e6e6e6;
+  border-radius: 6px;
+  padding: 8px 12px;
+  overflow: auto;
+  font-size: 12.5px;
+  line-height: 1.5;
+}
+
+.dlc-markdown code {
+  background: rgba(175, 184, 193, 0.2);
+  border-radius: 4px;
+  padding: 0.1em 0.35em;
+  font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
+  font-size: 0.9em;
+}
+
+.dlc-markdown pre code {
+  background: none;
+  padding: 0;
+}
+
+.dlc-markdown table {
+  border-collapse: collapse;
+  margin: 0.6em 0;
+  width: 100%;
+}
+
+.dlc-markdown th,
+.dlc-markdown td {
+  border: 1px solid #e0e0e0;
+  padding: 4px 10px;
+}
+
+.dlc-markdown th {
+  background: #fafafa;
+}
+
+.dlc-markdown blockquote {
+  border-left: 3px solid #d9d9d9;
+  margin: 0.5em 0;
+  padding: 0.1em 0.8em;
+  color: rgba(0, 0, 0, 0.55);
+}
+
+.dlc-markdown img {
+  max-width: 100%;
+}
