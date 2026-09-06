@@ -1139,11 +1139,18 @@ export class FlowEngineImpl implements FlowEngine {
       // 先记录本轮产物（审查对象），再进入 needs-review（prevStatus 记录在状态机内）。
       // S2：gitRef（develop 等 git 产物阶段的 GitLab 分支引用）随 state 一并落态，
       // 保证 needs-review 人工评审能看到分支卡片；approve 后经状态机 spread 保留。
+      // ADR-002 行动12：testCodeIntent（test-strategy 两拍第一拍粗筛意图）与 gitRef 同理
+      // 独立落态 —— sidecar 只在 test-strategy SUCCESS 产出上声明该字段，落态仅当 result
+      // 携带（result.testCodeIntent !== undefined）才写入，保持 StageState.testCodeIntent
+      // optional（缺字段 = none 语义，存量/非 test-strategy 阶段零影响）。
       const stored = await this.storeArtifacts(runtime, stageId, result.artifacts);
       const reviewState: StageState = {
         ...state,
         artifacts: stored,
         ...(result.gitRef !== undefined ? { gitRef: result.gitRef } : {}),
+        ...(result.testCodeIntent !== undefined
+          ? { testCodeIntent: result.testCodeIntent }
+          : {}),
       };
       runtime.stages[stageId] = this.machine.enterNeedsReview(reviewState, now);
       const artifactId = result.artifacts[0]?.artifactId ?? `${runtime.projectId}:${stageId}`;
@@ -1200,10 +1207,16 @@ export class FlowEngineImpl implements FlowEngine {
     const stored = await this.storeArtifacts(runtime, stageId, result.artifacts);
     // S2：gitRef（develop 等 git 产物阶段的 GitLab 分支引用）随 done 状态一并落态，
     // artifacts=[] + gitRef —— 看板分支引用卡片的数据来源（gitRef 不进产物库）。
+    // ADR-002 行动12：testCodeIntent 与 gitRef 同理随 done 一并落态（result 携带才写入，
+    // optional；缺字段 = none 语义）。needs-review → approve 路径已由 reviewState 落态并经
+    // 状态机 spread 保留，此处覆盖直达 done 的成功路径。
     const withArtifacts: StageState = {
       ...state,
       artifacts: stored,
       ...(result.gitRef !== undefined ? { gitRef: result.gitRef } : {}),
+      ...(result.testCodeIntent !== undefined
+        ? { testCodeIntent: result.testCodeIntent }
+        : {}),
     };
     runtime.stages[stageId] = this.machine.complete(withArtifacts, now);
     await this.emit(runtime, 'stage-end', stageId, 'done', {
@@ -1262,10 +1275,21 @@ export class FlowEngineImpl implements FlowEngine {
   private async buildStageContext(runtime: WorkflowRuntime, stageId: string): Promise<StageContext> {
     const stageInputs: ArtifactRef[] = [];
     const upstreamStageIds: string[] = [];
+    // ADR-002 行动12：test-strategy 两拍第一拍粗筛的 testCodeIntent 需透传给下游（test-case 等
+    // 决定是否走 git 侧车）—— 扫描 dependsOn 上游 stage-state，取**首个**（dependsOn 声明序）
+    // done 且 testCodeIntent !== undefined 的上游，其值填入返回 ctx 的 testCodeIntent 字段
+    // （camelCase，与 StageContext 契约一致）；上游无/缺失 → 不填（sidecar 回落 env / 默认 none）。
+    // 语义对齐 worker 侧 f1863b8（Temporal 路径），此处用 orc-flow 内存引擎的 runtime.stages。
+    let upstreamTestCodeIntent: StageState['testCodeIntent'];
     for (const dep of runtime.plan.nodes.get(stageId)?.dependsOn ?? []) {
       upstreamStageIds.push(dep.nodeId);
       const upstream = runtime.stages[dep.nodeId];
-      if (upstream?.status === 'done') stageInputs.push(...upstream.artifacts);
+      if (upstream?.status === 'done') {
+        stageInputs.push(...upstream.artifacts);
+        if (upstreamTestCodeIntent === undefined && upstream.testCodeIntent !== undefined) {
+          upstreamTestCodeIntent = upstream.testCodeIntent;
+        }
+      }
     }
     // 缺口⑥：注入的 stageInputFilter 返回非空白名单时，只收集 type ∈ 白名单 的上游产物。
     const whitelist = this.resolveStageInputFilter?.(stageId);
@@ -1353,6 +1377,7 @@ export class FlowEngineImpl implements FlowEngine {
       // 联合类型（'prepare'|'requirement'|...）。P1 用 as 断言；集成阶段需裁决是否放宽 StageContext。
       stageId: stageId as StageContext['stageId'],
       stageInputs: inputs,
+      ...(upstreamTestCodeIntent !== undefined ? { testCodeIntent: upstreamTestCodeIntent } : {}),
       ...(documents.length > 0 ? { documents } : {}),
       ...(archSchema !== undefined ? { archSchema } : {}),
       ...(stageSchema !== undefined ? { stageSchema } : {}),
