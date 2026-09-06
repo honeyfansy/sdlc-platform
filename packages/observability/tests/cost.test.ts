@@ -22,6 +22,7 @@ import {
   softLimitFromHard,
   sumTokens,
   tokensByTrace,
+  tokensByTeam,
   CostGovernor,
 } from '../src/index.js';
 
@@ -250,5 +251,22 @@ describe('CostGovernor 组合流程（F-701→F-704）', () => {
     expect(r.costUsd).toBe(2);
     expect(r.soft.breach).toBe(false);
     expect(r.pauseCommand).toBeNull();
+  });
+});
+
+describe('tokensByTeam（团队归因）', () => {
+  it('按 projectId → 团队聚合；未挂团队/无 projectId 归孤儿桶', () => {
+    const events = [
+      ev({ spanId: 'a', projectId: 'p1', metrics: { tokens: 1000 } }),
+      ev({ spanId: 'b', projectId: 'p1', metrics: { tokens: 500 } }),
+      ev({ spanId: 'c', projectId: 'p2', metrics: { tokens: 700 } }),
+      ev({ spanId: 'd', projectId: 'p3', metrics: { tokens: 300 } }), // p3 无团队
+      ev({ spanId: 'e', metrics: { tokens: 100 } }), // 无 projectId
+    ];
+    expect(tokensByTeam(events, { p1: '机票团队', p2: '酒店团队' })).toEqual({
+      机票团队: 1500,
+      酒店团队: 700,
+      '(未归团队)': 400,
+    });
   });
 });

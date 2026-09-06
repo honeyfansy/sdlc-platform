@@ -34,9 +34,10 @@ import {
   crHumanGateTemplate,
   gateBlockedResult,
   makeMockDeps,
+  MOCK_SUCCESS,
   singleStageTemplate,
-  templateInput,
-  TASK_QUEUE,
+  successResult,
+  templateInput,  TASK_QUEUE,
   twoStageTemplate,
   waitForPipeline,
 } from './helpers.js';
@@ -263,6 +264,107 @@ describe('sdlcPipelineWorkflow 端到端', () => {
       expect(mocks.tool.calls.filter((c) => c.stageId === 'prepare').length).toBe(1);
       // 工具自带 gateReport=block → GateChain 不再跑
       expect(mocks.gate.calls).toEqual([]);
+    },
+    TEST_TIMEOUT,
+  );
+
+  // =========================================================================
+  // 3b. 产物落态：成功阶段把本轮 result.artifacts 合并进 stage state（产物页非空）
+  // =========================================================================
+
+  it(
+    'SUCCESS 带产物 → done 阶段 artifacts 落态非空（修：worker 路径产物丢失）',
+    async () => {
+      const projectId = 'proj-artifacts';
+      const template = singleStageTemplate();
+      mocks.tool.results['prepare'] = successResult({
+        status: 'SUCCESS',
+        artifacts: [
+          {
+            artifactId: 'sidecar-prepare-a1b2c3',
+            type: 'doc',
+            stage: 'prepare',
+            version: 'v1',
+            uri: 'docs/需求说明书.md',
+            checksum: 'abc123',
+            producedBy: 'sidecar:test-executor',
+            metaHeader: {
+              type: 'document',
+              stage: 'prepare',
+              generated_at: new Date().toISOString(),
+              contractVersion: 'v1',
+              based_on: { projectId },
+            },
+          },
+        ],
+      });
+
+      const { handle } = await startPipeline(client, projectId, templateInput(template), {
+        taskQueue: TASK_QUEUE,
+      });
+      const final = await handle.result();
+      expect(final.stages.prepare?.status).toBe('done');
+      expect(final.stages.prepare?.artifacts).toHaveLength(1);
+      expect(final.stages.prepare?.artifacts[0]?.artifactId).toBe('sidecar-prepare-a1b2c3');
+      expect(final.stages.prepare?.artifacts[0]?.uri).toBe('docs/需求说明书.md');
+    },
+    TEST_TIMEOUT,
+  );
+
+  // =========================================================================
+  // 3c. 尝试日志（attempts）：失败 → 显式重试 → 成功，每次执行一条留痕
+  // =========================================================================
+
+  it(
+    'attempts 留痕：首次执行失败 → retry-stage 重试成功 → attempts=[failed, done]',
+    async () => {
+      const projectId = 'proj-attempts';
+      // 双阶段链：prepare 失败时 build 依赖未满足保持 pending → workflow 存活可收 retry signal
+      const template = twoStageTemplate();
+      // prepare：首次 FAILED（可重试），第二次 SUCCESS；build 缺省 SUCCESS
+      mocks.tool.resultsQueue['prepare'] = [
+        {
+          status: 'FAILED',
+          artifacts: [],
+          failure: {
+            code: 'OPENHANDS_FAILED',
+            reason: 'openhands 等待 agent 完成超时（>600s）',
+            retryable: true,
+          },
+          metrics: { tokens: 0, durationMs: 0, retries: 0 },
+        },
+        MOCK_SUCCESS,
+      ];
+
+      const { handle } = await startPipeline(client, projectId, templateInput(template), {
+        taskQueue: TASK_QUEUE,
+      });
+      // 首次执行失败 → prepare failed（build 未启动 → workflow 存活）
+      const failed = await waitForPipeline(handle, (p) => p.stages.prepare?.status === 'failed');
+      expect(failed.stages.prepare?.failure?.code).toBe('OPENHANDS_FAILED');
+      expect(failed.stages.prepare?.attempts?.length).toBe(1);
+      expect(failed.stages.prepare?.attempts?.[0]?.status).toBe('failed');
+      expect(failed.stages.build?.status).toBe('pending');
+      expect(await handle.query(isRunningQuery)).toBe(true);
+
+      // retry-stage → prepare 第二次执行成功 → build 自动完成
+      await handle.signal(retryStageSignal, {
+        requestId: 'r-retry-attempt',
+        projectId,
+        stageId: 'prepare',
+        reason: '重试',
+      });
+      const final = await handle.result();
+      expect(final.stages.prepare?.status).toBe('done');
+      expect(final.stages.prepare?.attempts).toHaveLength(2);
+      expect(final.stages.prepare?.attempts?.[0]?.status).toBe('failed');
+      expect(final.stages.prepare?.attempts?.[0]?.failure?.code).toBe('OPENHANDS_FAILED');
+      expect(final.stages.prepare?.attempts?.[1]?.status).toBe('done');
+      expect(final.stages.prepare?.attempts?.[1]?.trigger).toBe('retry');
+      expect(final.stages.build?.status).toBe('done');
+      // 工具被调 2 次 prepare（一次失败一次成功）+ build 1 次
+      expect(mocks.tool.calls.filter((c) => c.stageId === 'prepare').length).toBe(2);
+      expect(mocks.tool.calls.filter((c) => c.stageId === 'build').length).toBe(1);
     },
     TEST_TIMEOUT,
   );

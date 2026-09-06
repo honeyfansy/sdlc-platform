@@ -16,7 +16,7 @@
  */
 import { readFileSync } from 'node:fs';
 import pg from 'pg';
-import type { AuditAction, AuditRecord, AuditRepository } from './audit-repository.js';
+import type { AuditAction, AuditListFilter, AuditRecord, AuditRepository } from './audit-repository.js';
 
 /** 本地开发默认连接串（密码为本地测试值，仅缺省 DATABASE_URL 时兜底；生产必须用 env 注入） */
 const DEFAULT_DATABASE_URL = 'postgresql://dlc:dlc-dev-password@127.0.0.1:5432/dlc';
@@ -120,8 +120,8 @@ export class PostgresAuditRepository implements AuditRepository {
     );
   }
 
-  /** 按 filter 查询（projectId / stageId），ORDER BY timestamp ASC, id ASC */
-  async list(filter?: { projectId?: string; stageId?: string }): Promise<AuditRecord[]> {
+  /** 按 filter 查询（projectId / stageId / order / limit / offset），ORDER BY timestamp {asc|desc}, id {asc|desc} */
+  async list(filter?: AuditListFilter): Promise<AuditRecord[]> {
     const conditions: string[] = [];
     const params: unknown[] = [];
     if (filter?.projectId !== undefined) {
@@ -133,14 +133,41 @@ export class PostgresAuditRepository implements AuditRepository {
       conditions.push(`stage_id = $${params.length}`);
     }
     const where = conditions.length > 0 ? `WHERE ${conditions.join(' AND ')}` : '';
-    const { rows } = await this.pool.query<AuditLogRow>(
-      `SELECT id, action, actor, project_id, stage_id, request_id, decision, reason, timestamp
+    const dir = filter?.order === 'desc' ? 'DESC' : 'ASC';
+    let sql = `SELECT id, action, actor, project_id, stage_id, request_id, decision, reason, timestamp
        FROM audit_log
        ${where}
-       ORDER BY timestamp ASC, id ASC`,
+       ORDER BY timestamp ${dir}, id ${dir}`;
+    if (filter?.limit !== undefined) {
+      params.push(filter.limit);
+      sql += ` LIMIT $${params.length}`;
+    }
+    if (filter?.offset !== undefined) {
+      params.push(filter.offset);
+      sql += ` OFFSET $${params.length}`;
+    }
+    const { rows } = await this.pool.query<AuditLogRow>(sql, params);
+    return rows.map(toAuditRecord);
+  }
+
+  /** 命中数（COUNT，与 list 同过滤，不含 limit/offset）。 */
+  async count(filter?: { projectId?: string; stageId?: string }): Promise<number> {
+    const conditions: string[] = [];
+    const params: unknown[] = [];
+    if (filter?.projectId !== undefined) {
+      params.push(filter.projectId);
+      conditions.push(`project_id = $${params.length}`);
+    }
+    if (filter?.stageId !== undefined) {
+      params.push(filter.stageId);
+      conditions.push(`stage_id = $${params.length}`);
+    }
+    const where = conditions.length > 0 ? `WHERE ${conditions.join(' AND ')}` : '';
+    const { rows } = await this.pool.query<{ n: string }>(
+      `SELECT COUNT(*) AS n FROM audit_log ${where}`,
       params,
     );
-    return rows.map(toAuditRecord);
+    return Number(rows[0]?.n ?? 0);
   }
 }
 

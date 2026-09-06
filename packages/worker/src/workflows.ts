@@ -45,6 +45,7 @@ import {
 } from '@temporalio/workflow';
 import type {
   PipelineJson,
+  StageAttempt,
   StageConfig,
   StageContext,
   StageNode,
@@ -132,6 +133,12 @@ export interface PipelineWorkflowInput {
    * （语义对齐 orc-flow reworkLimitsFor）。
    */
   reworkLimits?: ReworkLimitsByStage;
+  /**
+   * Agent Profile 决议快照（段 A，纯数据映射）：stageId → {profileId, agentId, modelId}。
+   * workflow 是 sandbox 不能传函数，由组合根（api）在 start 前按项目解析好展开传入；
+   * buildStageContext 据此填 StageContext.agentProfile（缺省/未命中 → sidecar 回落 env 默认）。
+   */
+  agentProfiles?: Record<string, NonNullable<StageContext['agentProfile']>>;
 }
 
 /** submitDecision Signal 载荷（AT-5 命令信封：requestId 幂等）。 */
@@ -263,6 +270,125 @@ export async function sdlcPipelineWorkflow(input: PipelineWorkflowInput): Promis
   const rollbackCounts = new Map<string, number>();
   /** CR 阶段 → 已打回次数（E1：verdict=reject 自动回流 / 人工 reject 裁决，独立于 rollbackCounts）。 */
   const crRejectCounts = new Map<string, number>();
+  /**
+   * 阶段执行尝试日志（stageId → 追加式历史）：每次进入执行（runStage/手动流转）记一条
+   * 「in-progress」，落终态时补 status/failure/gateReport/endedAt。独立于 stages 状态 ——
+   * rollbackTo 复位、重试、done 后都保留，供看板展示「第几次失败 / 重试成功」。
+   *
+   * 语义（attempt = 一次真实执行）：
+   *  - runStage 执行结束 → endAttempt(该轮结果状态 done/failed/blocked/needs-review)；
+   *  - needs-review（执行成功、等人工）→ endAttempt(needs-review)；随后人工 approve 把同一条
+   *    needs-review 收口为 done（finalizeAttempt）；打回（reject/request-changes）保持该条
+   *    needs-review（评审未过），下一次 runStage 自然开新条；
+   *  - 显式重试（retryStage）/自动回流（rollbackTo 复位后重跑）→ runStage 开新条。
+   */
+  // ===========================================================================
+  // 阶段执行尝试日志（attempts，批次2：#2 重试留痕）
+  // 语义：一条 attempt = 一次真实执行轮次（runStage 的一次 agent/工具执行，或 manual 阶段的
+  // 一次手动流转）。随 workflow durable；rollbackTo 复位、重试、done 后都保留，供看板展示
+  // 「第几次执行、失败原因、重试成功」。读侧经 pipelineJson() 合并进各 stage.attempts。
+  //   - runStage 执行开始 openAttempt；执行落态（done/failed/blocked/needs-review）endAttempt 收口；
+  //   - needs-review（执行完成等人工）先收口为 needs-review，approve → 同一 seq 改 done，
+  //     reject/request-changes → 该条标 failure 留痕，随后 runStage 重入自动开新 seq；
+  //   - retryStage / auto-rework / reject 打回后阶段回 in-progress → 下一次 runStage 开新 seq。
+  // ===========================================================================
+  const attemptsByStage = new Map<string, StageAttempt[]>();
+  /** stageId → 下一次 runStage 的触发原因（retry/auto-rework），open 时消费。 */
+  const reentryTriggerByStage = new Map<string, NonNullable<StageAttempt['trigger']>>();
+
+  /** 开启一次尝试：末条不是 in-progress 时 push 新条（防 runStage 重入重复开）。 */
+  function openAttempt(stageId: string): void {
+    const list = attemptsByStage.get(stageId) ?? [];
+    if (list.length > 0 && list[list.length - 1]!.status === 'in-progress') return;
+    const seq = list.length + 1;
+    const trigger = reentryTriggerByStage.get(stageId);
+    if (trigger !== undefined) reentryTriggerByStage.delete(stageId);
+    const startedAt = workflowNow();
+    const attempt: StageAttempt = {
+      seq,
+      status: 'in-progress',
+      startedAt,
+      endedAt: startedAt,
+      ...(trigger !== undefined ? { trigger } : {}),
+    };
+    list.push(attempt);
+    attemptsByStage.set(stageId, list);
+  }
+
+  /** 收口进行中的尝试为某终态（done/failed/blocked/needs-review），带本轮 failure/gateReport/trigger。 */
+  function endAttempt(
+    stageId: string,
+    status: Exclude<StageAttempt['status'], 'in-progress'>,
+    extra?: {
+      failure?: StageAttempt['failure'];
+      gateReport?: StageAttempt['gateReport'];
+      trigger?: StageAttempt['trigger'];
+    },
+  ): void {
+    const list = attemptsByStage.get(stageId);
+    if (list === undefined || list.length === 0) return;
+    const last = list[list.length - 1]!;
+    if (last.status !== 'in-progress') return;
+    list[list.length - 1] = {
+      ...last,
+      status,
+      endedAt: workflowNow(),
+      ...(extra?.failure !== undefined ? { failure: extra.failure } : {}),
+      ...(extra?.gateReport !== undefined ? { gateReport: extra.gateReport } : {}),
+      ...(extra?.trigger !== undefined ? { trigger: extra.trigger } : {}),
+    };
+    attemptsByStage.set(stageId, list);
+  }
+
+  /**
+   * 人工裁决收口：仅作用于末条 needs-review/in-progress 尝试：
+   *  - approve → 同一 seq 收口为 done（执行成功 + 人工放行，不新增轮次）；
+   *  - reject/request-changes → 该条留 failure（评审未过）+ trigger，保持 needs-review 语义，
+   *    后续 runStage 重入自然开新 seq。
+   */
+  function finalizeAttempt(
+    stageId: string,
+    decision: Extract<HumanGateDecision['decision'], 'approve' | 'reject' | 'request-changes'>,
+    comment?: string,
+  ): void {
+    const list = attemptsByStage.get(stageId);
+    if (list === undefined || list.length === 0) return;
+    const last = list[list.length - 1]!;
+    if (last.status === 'done' || last.status === 'failed' || last.status === 'blocked') return;
+    if (decision === 'approve') {
+      list[list.length - 1] = { ...last, status: 'done', endedAt: workflowNow(), trigger: 'approve' };
+    } else {
+      const code = decision === 'reject' ? 'REJECTED' : 'REQUEST_CHANGES';
+      list[list.length - 1] = {
+        ...last,
+        status: 'needs-review',
+        endedAt: workflowNow(),
+        failure: {
+          code,
+          reason: comment?.trim() || `人工打回：${decision}`,
+          retryable: true,
+          occurredAt: workflowNow(),
+        },
+        trigger: decision === 'reject' ? 'reject' : 'request-changes',
+      };
+    }
+    attemptsByStage.set(stageId, list);
+  }
+
+  /**
+   * PipelineJson（读侧）：把 attemptsByStage 合并进各阶段输出。
+   * attempts 独立于 stages 状态机（rollback 不清空、done 后仍保留），仅读侧合并，
+   * 供看板展示「第几次执行、失败原因、重试成功」而不影响 stage 状态机。
+   */
+  function pipelineJson(): PipelineJson {
+    const base = buildPipelineJson(projectId, snapshot.templateRef, stages);
+    const merged: Record<string, StageState> = {};
+    for (const [stageId, state] of Object.entries(base.stages)) {
+      const attempts = attemptsByStage.get(stageId);
+      merged[stageId] = attempts !== undefined && attempts.length > 0 ? { ...state, attempts } : state;
+    }
+    return { ...base, stages: merged };
+  }
 
   // ---- Signal / Query 处理器（同步、确定性；只改内存状态，不做 I/O）----
   setHandler(submitDecisionSignal, (sig: SubmitDecisionSignalInput) => {
@@ -286,6 +412,13 @@ export async function sdlcPipelineWorkflow(input: PipelineWorkflowInput): Promis
       }
       // 决策落态（approve→done / reject·request-changes→in-progress attempts+1）。
       stages[sig.stageId] = applyDecision(cur, sig.decision);
+      // 尝试日志：approve = 该轮执行产物被放行 → 末条 needs-review/in-progress 尝试收口 done；
+      // reject / request-changes = 打回 → 末条尝试标 needs-review + failure 留痕（评审未过），
+      // 并预置下一次 runStage 的 trigger（新轮次重执行）。
+      finalizeAttempt(sig.stageId, sig.decision.decision, sig.decision.comment);
+      if (sig.decision.decision === 'reject' || sig.decision.decision === 'request-changes') {
+        reentryTriggerByStage.set(sig.stageId, sig.decision.decision);
+      }
       decided.add(sig.stageId);
       processedRequests.add(sig.requestId);
     } else {
@@ -299,6 +432,8 @@ export async function sdlcPipelineWorkflow(input: PipelineWorkflowInput): Promis
     const cur = stages[sig.stageId];
     if (cur === undefined) return;
     if (cur.status === 'failed' || cur.status === 'blocked') {
+      // 显式重试：预置尝试日志 trigger=retry（下一次 runStage 开新轮时消费）。
+      reentryTriggerByStage.set(sig.stageId, 'retry');
       stages[sig.stageId] = retryState(cur, sig.reason);
     }
   });
@@ -326,12 +461,21 @@ export async function sdlcPipelineWorkflow(input: PipelineWorkflowInput): Promis
     if (sig.prevCheckResult !== undefined && sig.prevCheckResult.ok === false) {
       processedRequests.add(sig.requestId);
       const now = workflowNow();
-      stages[sig.stageId] = prevCheckBlockedState(cur, sig.prevCheckResult.violations, now);
+      const blocked = prevCheckBlockedState(cur, sig.prevCheckResult.violations, now);
+      stages[sig.stageId] = blocked;
+      // 尝试日志：手动流转前置自检未过 → 该轮尝试收口 blocked（HOOK_PRE_BLOCKED）。
+      openAttempt(sig.stageId);
+      endAttempt(sig.stageId, 'blocked', {
+        failure: blocked.failure,
+        trigger: 'transition',
+      });
       return;
     }
     processedRequests.add(sig.requestId);
     const now = workflowNow();
+    openAttempt(sig.stageId);
     stages[sig.stageId] = completeManualState(startState(cur, now), now);
+    endAttempt(sig.stageId, 'done', { trigger: 'transition' });
   });
 
   setHandler(pauseStageSignal, (sig: PauseStageSignalInput) => {
@@ -346,7 +490,7 @@ export async function sdlcPipelineWorkflow(input: PipelineWorkflowInput): Promis
     paused.delete(sig.stageId);
   });
 
-  setHandler(getPipelineQuery, () => buildPipelineJson(projectId, snapshot.templateRef, stages));
+  setHandler(getPipelineQuery, () => pipelineJson());
   setHandler(isRunningQuery, () => !isAllTerminal(stages));
   // 快照的合并后 StageConfig（含 humanGate.tier 三档；对齐 FlowEngineImpl.getStageConfigs）。
   setHandler(getStageConfigsQuery, () => snapshot.stageConfigs);
@@ -389,7 +533,7 @@ export async function sdlcPipelineWorkflow(input: PipelineWorkflowInput): Promis
     }
   }
 
-  return buildPipelineJson(projectId, snapshot.templateRef, stages);
+  return pipelineJson();
 
   // -------------------------------------------------------------------------
   // 内部实现（闭包内，workflow 确定性）
@@ -399,6 +543,8 @@ export async function sdlcPipelineWorkflow(input: PipelineWorkflowInput): Promis
   async function runStage(stageId: string): Promise<void> {
     const cur = stages[stageId];
     if (cur === undefined) return;
+    // 尝试日志：新一轮执行（pending 首跑 / failed·blocked 重跑 / reject·打回后重入）开一条。
+    openAttempt(stageId);
     if (cur.status === 'pending') {
       stages[stageId] = startState(cur, workflowNow());
     }
@@ -412,7 +558,10 @@ export async function sdlcPipelineWorkflow(input: PipelineWorkflowInput): Promis
       // 重试；仍失败（持续超时/断网）→ 阶段 failed（ACTIVITY_ERROR），显式 retry-stage 恢复。
       const current = stages[stageId];
       if (current !== undefined) {
-        stages[stageId] = failState(current, err);
+        const failed = failState(current, err);
+        stages[stageId] = failed;
+        // 尝试日志：本轮执行 infra 失败收口（ACTIVITY_ERROR）。
+        endAttempt(stageId, 'failed', { failure: failed.failure, trigger: 'initial' });
       }
       return;
     }
@@ -422,16 +571,44 @@ export async function sdlcPipelineWorkflow(input: PipelineWorkflowInput): Promis
     }
     const current = stages[stageId];
     if (current !== undefined) {
-      stages[stageId] = nextStatus(
-        current,
-        result,
-        shouldHumanGate(
-          result.status,
-          cfg.humanGate,
-          stageId,
-          hash32hex(`${workflowInfo().workflowId}:${stageId}`),
-        ),
+      const needsHuman = shouldHumanGate(
+        result.status,
+        cfg.humanGate,
+        stageId,
+        hash32hex(`${workflowInfo().workflowId}:${stageId}`),
       );
+      const next = nextStatus(current, result, needsHuman);
+      // 产物落态：needs-review / done 携带本轮执行产物（对齐 flow-engine storeArtifacts →
+      // machine.enterNeedsReview/complete 的语义）；failed/blocked 不覆盖（保持上一轮产物，
+      // 状态机以 status 区分）。未携带产物 = 保持原 state.artifacts（空或历史）。
+      // S2：gitRef（develop 等 git 产物阶段的 GitLab 分支引用）与 artifacts **独立落态**——
+      // develop 改 git 产物模式后 artifacts=[] 但 gitRef 有值，不能因 artifacts.length>0
+      // 门槛而丢 gitRef（否则看板/评审拿不到分支卡片）。
+      const landedOk = next.status === 'needs-review' || next.status === 'done';
+      if (landedOk) {
+        const withArtifacts =
+          result.artifacts.length > 0 ? { ...next, artifacts: result.artifacts } : next;
+        stages[stageId] =
+          result.gitRef !== undefined
+            ? { ...withArtifacts, gitRef: result.gitRef }
+            : withArtifacts;
+      } else {
+        stages[stageId] = next;
+      }
+      // 尝试日志：本轮执行按落态收口 —— done/failed/blocked/needs-review 都是本轮执行的结果
+      // （needs-review = 产物已生成、等人工放行；approve 会把同一条 needs-review 收口为 done）。
+      const landed = stages[stageId];
+      if (
+        landed.status === 'done' ||
+        landed.status === 'failed' ||
+        landed.status === 'blocked' ||
+        landed.status === 'needs-review'
+      ) {
+        endAttempt(stageId, landed.status, {
+          ...(landed.failure !== undefined ? { failure: landed.failure as StageAttempt['failure'] } : {}),
+          ...(landed.gateReport !== undefined ? { gateReport: landed.gateReport } : {}),
+        });
+      }
     }
     // 小循环自动回流（#2）：failed/blocked 可重试 + 节点配置 rejectToStepKey + autoRework
     // → 自动回退重跑（受 maxRollbacks 防死循环，见 maybeAutoRework）。
@@ -506,6 +683,10 @@ export async function sdlcPipelineWorkflow(input: PipelineWorkflowInput): Promis
           }
         }
         stages[stageId] = applyDecision(cur, early);
+        finalizeAttempt(stageId, early.decision, early.comment);
+        if (early.decision === 'reject' || early.decision === 'request-changes') {
+          reentryTriggerByStage.set(stageId, early.decision);
+        }
       }
       return;
     }
@@ -533,6 +714,9 @@ export async function sdlcPipelineWorkflow(input: PipelineWorkflowInput): Promis
       // 与 orc-flow 同款 as 断言，集成阶段裁决是否放宽（见 packages/worker/REPORT.md）。
       stageId: stageId as StageContext['stageId'],
       stageInputs,
+      ...(input.agentProfiles?.[stageId] !== undefined
+        ? { agentProfile: input.agentProfiles[stageId] }
+        : {}),
       traceId: hash32hex(`${workflowInfo().workflowId}:${stageId}`),
     };
   }

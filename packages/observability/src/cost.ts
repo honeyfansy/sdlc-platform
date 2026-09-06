@@ -58,6 +58,24 @@ export function tokensByPerson(
   return out;
 }
 
+/**
+ * 按「团队」汇总 token 数：TraceEvent.projectId → projectIdToTeam（需求所属团队）归到团队；
+ * 未挂团队 / 无 projectId 的事件归 '(未归团队)'（孤儿桶常驻，防漏账）。token 按团队归因的落点。
+ */
+export function tokensByTeam(
+  events: TraceEvent[],
+  projectIdToTeam: Record<string, string>,
+): Record<string, number> {
+  const ORPHAN = '(未归团队)';
+  const out: Record<string, number> = {};
+  for (const event of events) {
+    const tokens = event.metrics?.tokens ?? 0;
+    const team = event.projectId ? (projectIdToTeam[event.projectId] ?? ORPHAN) : ORPHAN;
+    out[team] = (out[team] ?? 0) + tokens;
+  }
+  return out;
+}
+
 export interface CostBreakdown {
   traceId: string;
   tokens: number;

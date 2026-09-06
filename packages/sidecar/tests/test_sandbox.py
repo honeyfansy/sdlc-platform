@@ -40,8 +40,9 @@ class _FakeResponse:
 class _FakeClient:
     """按 (method, url 前缀) 路由到预设响应（与 test_openhands_executor 同构，最小化自包含）。"""
 
-    def __init__(self):
+    def __init__(self, on_status_get=None):
         self.handlers: dict[tuple[str, str], _FakeResponse] = {}
+        self.on_status_get = on_status_get
 
     def set(self, method: str, url_contains: str, resp: _FakeResponse):
         self.handlers[(method, url_contains)] = resp
@@ -58,6 +59,8 @@ class _FakeClient:
         return self._find("POST", url)
 
     def get(self, url, headers=None):
+        if self.on_status_get is not None:
+            self.on_status_get()
         return self._find("GET", url)
 
     def request(self, method, url, **kwargs):
@@ -77,8 +80,8 @@ def _config() -> StageConfig:
     return StageConfig(templateRef={"id": "tpl", "version": "v1.0.0"}, gates=[])
 
 
-def _finished_client() -> _FakeClient:
-    client = _FakeClient()
+def _finished_client(on_status_get=None) -> _FakeClient:
+    client = _FakeClient(on_status_get=on_status_get)
     client.set("POST", "/api/conversations", _FakeResponse(201, {"conversation_id": CONVERSATION_ID}))
     client.set("POST", "/api/conversations/%s/run" % CONVERSATION_ID, _FakeResponse(200, {}))
     client.set("GET", "/api/conversations/%s" % CONVERSATION_ID, _FakeResponse(200, {"execution_status": "finished"}))
@@ -103,18 +106,19 @@ def _executor(client: _FakeClient, tmp_path, **kw) -> OpenHandsExecutor:
 
 
 def test_read_only_collects_artifacts_from_sandbox_only(tmp_path):
-    client = _finished_client()
+    sb = tmp_path / "sandbox" / CONVERSATION_ID
+
+    def _agent_writes():
+        sb.mkdir(parents=True, exist_ok=True)
+        (sb / "output.md").write_text("# sandbox artifact", encoding="utf-8")
+
+    client = _finished_client(on_status_get=_agent_writes)
     exe = _executor(client, tmp_path, read_only=True)
 
     # workspace 里预置「既有文件」（只读，模拟生产工作区，不应被当产物收走）
     ws = tmp_path / "workspace" / CONVERSATION_ID
     ws.mkdir(parents=True, exist_ok=True)
     (ws / "existing.md").write_text("pre-existing read-only file", encoding="utf-8")
-
-    # 沙箱里是 agent 真实写入的产物
-    sb = tmp_path / "sandbox" / CONVERSATION_ID
-    sb.mkdir(parents=True, exist_ok=True)
-    (sb / "output.md").write_text("# sandbox artifact", encoding="utf-8")
 
     result = exe.execute(_context("requirement"), _config(), CONVERSATION_ID)
 
@@ -255,13 +259,16 @@ def test_read_only_false_explicit_same_as_default(tmp_path):
 
 def test_read_only_env_var_enables(monkeypatch, tmp_path):
     monkeypatch.setenv("DLC_WORKSPACE_READONLY", "1")
-    client = _finished_client()
+    sb = tmp_path / "sandbox" / CONVERSATION_ID
+
+    def _agent_writes():
+        sb.mkdir(parents=True, exist_ok=True)
+        (sb / "out.md").write_text("x", encoding="utf-8")
+
+    client = _finished_client(on_status_get=_agent_writes)
     exe = _executor(client, tmp_path)  # 构造参数未给 → 读环境变量
     assert exe.read_only is True
 
-    sb = tmp_path / "sandbox" / CONVERSATION_ID
-    sb.mkdir(parents=True, exist_ok=True)
-    (sb / "out.md").write_text("x", encoding="utf-8")
     result = exe.execute(_context("requirement"), _config(), CONVERSATION_ID)
     assert [a.uri for a in result.artifacts] == ["out.md"]
 

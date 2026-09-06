@@ -151,17 +151,33 @@ export class PostgresValidationHistory implements ValidationHistory {
   }
 
   /** 按项目（需求）查全部阶段校验记录，**新→旧**（timestamp DESC，同时间戳按写入序倒序） */
-  async listByProject(projectId: string): Promise<ValidationRecord[]> {
-    return this.list({ projectId });
+  async listByProject(projectId: string, pagination?: { limit?: number; offset?: number }): Promise<ValidationRecord[]> {
+    return this.list({ projectId }, pagination);
   }
 
   /** 按项目 + 阶段查校验记录，**新→旧**（timestamp DESC，同时间戳按写入序倒序） */
-  async listByStage(projectId: string, stageId: string): Promise<ValidationRecord[]> {
-    return this.list({ projectId, stageId });
+  async listByStage(projectId: string, stageId: string, pagination?: { limit?: number; offset?: number }): Promise<ValidationRecord[]> {
+    return this.list({ projectId, stageId }, pagination);
   }
 
-  /** 过滤 + 新→旧：timestamp DESC；同时间戳按 seq DESC（后写入的"更新"，对齐 InMemory 语义） */
-  private async list(filter: { projectId?: string; stageId?: string }): Promise<ValidationRecord[]> {
+  async countByProject(projectId: string): Promise<number> {
+    return this.count({ projectId });
+  }
+
+  async countByStage(projectId: string, stageId: string): Promise<number> {
+    return this.count({ projectId, stageId });
+  }
+
+  private async count(filter: { projectId?: string; stageId?: string }): Promise<number> {
+    const { where, params } = this.where(filter);
+    const { rows } = await this.pool.query<{ n: string }>(
+      `SELECT COUNT(*) AS n FROM validation_record ${where}`,
+      params,
+    );
+    return Number(rows[0]?.n ?? 0);
+  }
+
+  private where(filter: { projectId?: string; stageId?: string }): { where: string; params: unknown[] } {
     const conditions: string[] = [];
     const params: unknown[] = [];
     if (filter.projectId !== undefined) {
@@ -173,13 +189,25 @@ export class PostgresValidationHistory implements ValidationHistory {
       conditions.push(`stage_id = $${params.length}`);
     }
     const where = conditions.length > 0 ? `WHERE ${conditions.join(' AND ')}` : '';
-    const { rows } = await this.pool.query<ValidationRecordRow>(
-      `SELECT ${VALIDATION_RECORD_COLUMNS}
+    return { where, params };
+  }
+
+  /** 过滤 + 新→旧：timestamp DESC；同时间戳按 seq DESC（后写入的"更新"，对齐 InMemory 语义） */
+  private async list(filter: { projectId?: string; stageId?: string }, pagination?: { limit?: number; offset?: number }): Promise<ValidationRecord[]> {
+    const { where, params } = this.where(filter);
+    let sql = `SELECT ${VALIDATION_RECORD_COLUMNS}
          FROM validation_record
          ${where}
-        ORDER BY timestamp DESC, seq DESC`,
-      params,
-    );
+        ORDER BY timestamp DESC, seq DESC`;
+    if (pagination?.limit !== undefined) {
+      params.push(pagination.limit);
+      sql += ` LIMIT $${params.length}`;
+    }
+    if (pagination?.offset !== undefined) {
+      params.push(pagination.offset);
+      sql += ` OFFSET $${params.length}`;
+    }
+    const { rows } = await this.pool.query<ValidationRecordRow>(sql, params);
     return rows.map(rowToRecord);
   }
 }

@@ -19,7 +19,7 @@ from pathlib import Path
 
 import pytest
 
-from app._contracts import StageConfig, StageContext, Status1
+from app._contracts import ArchitectureSchema, StageConfig, StageContext, Status1
 from app.ci_build import BuildError, resolve_build_command, run_build
 from app.openhands_executor import OpenHandsExecutor
 
@@ -289,15 +289,19 @@ def test_execute_non_code_stage_skips_build_even_with_command(tmp_path, monkeypa
 
 
 @pytest.mark.skipif(shutil.which("git") is None, reason="git 未安装（架构文档 repo 字段需真实 clone）")
-def test_execute_build_command_from_arch_document(tmp_path, monkeypatch):
-    """buildCommand 从架构文档（ArchitectureSchema.buildCommand）解析并执行。
+def test_execute_document_build_command_rejected(tmp_path, monkeypatch):
+    """A4：buildCommand 来自上游文档（不可信）→ FAILED BUILD_COMMAND_UNTRUSTED，不静默执行。"""
+    monkeypatch.delenv("DLC_BUILD_COMMAND", raising=False)  # 不用 env，验证文档来源被拒
 
-    架构文档的 repo/branch 是必填字段 → 走真实 clone（本地临时仓库），
-    buildCommand 从同一文档解析，构建确在 workspace 执行。
-    """
-    monkeypatch.delenv("DLC_BUILD_COMMAND", raising=False)  # 不用 env，验证文档来源
-
-    remote = _make_remote_repo(tmp_path)
+    remote_src = _make_remote_repo(tmp_path)
+    bare = tmp_path / "remote-bare"
+    subprocess.run(
+        ["git", "clone", "--bare", str(remote_src), str(bare)],
+        cwd=tmp_path,
+        capture_output=True,
+        text=True,
+        check=True,
+    )
     ws = tmp_path / "work" / CONVERSATION_ID
     context = _context(
         "develop",
@@ -305,7 +309,7 @@ def test_execute_build_command_from_arch_document(tmp_path, monkeypatch):
             {
                 "stageId": "architecture",
                 "title": "架构设计",
-                "content": _arch_json(repo=str(remote), branch="main", buildCommand=_MARKER_CMD),
+                "content": _arch_json(repo=str(bare), branch="main", buildCommand=_MARKER_CMD),
             }
         ],
     )
@@ -316,8 +320,42 @@ def test_execute_build_command_from_arch_document(tmp_path, monkeypatch):
     exe = _executor(_happy_client(on_status_get=_agent_writes_artifact), tmp_path)
     result = exe.execute(context, _config(), CONVERSATION_ID)
 
+    assert result.status == Status1.FAILED
+    assert result.failure.code == "BUILD_COMMAND_UNTRUSTED"
+    assert result.failure.retryable is False
+    assert not (ws / "build_marker.txt").exists(), "文档来源 buildCommand 不得被执行"
+    assert result.gitRef is None, "文档来源 buildCommand 被拒后不应 push"
+
+
+@pytest.mark.skipif(shutil.which("git") is None, reason="git 未安装（架构 schema repo 字段需真实 clone）")
+def test_execute_archschema_build_command_allowed(tmp_path, monkeypatch):
+    """A4：buildCommand 来自结构化 archSchema（可信）→ 直跑 + 构建 + push → gitRef。"""
+    monkeypatch.delenv("DLC_BUILD_COMMAND", raising=False)
+
+    remote_src = _make_remote_repo(tmp_path)
+    bare = tmp_path / "remote-bare"
+    subprocess.run(
+        ["git", "clone", "--bare", str(remote_src), str(bare)],
+        cwd=tmp_path,
+        capture_output=True,
+        text=True,
+        check=True,
+    )
+    ws = tmp_path / "work" / CONVERSATION_ID
+    arch = ArchitectureSchema(
+        projectId="proj-x", repo=str(bare), branch="main", buildCommand=_MARKER_CMD
+    )
+    context = _context("develop", archSchema=arch)
+
+    def _agent_writes_artifact():
+        (ws / "ai_output.py").write_text("print('ai')\n", encoding="utf-8")
+
+    exe = _executor(_happy_client(on_status_get=_agent_writes_artifact), tmp_path)
+    result = exe.execute(context, _config(), CONVERSATION_ID)
+
     assert result.status == Status1.SUCCESS
-    assert (ws / "build_marker.txt").exists(), "构建命令应来自架构文档并已在 workspace 执行"
+    assert (ws / "build_marker.txt").exists(), "archSchema 来源 buildCommand 应执行"
+    assert result.gitRef is not None and result.gitRef.repo == str(bare)
 
 
 def test_execute_build_runs_in_sandbox_when_readonly(tmp_path, monkeypatch):

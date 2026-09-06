@@ -133,6 +133,10 @@ class OpenHandsExecutor(HttpAgentExecutor):
                     "model": self.llm_model,
                     "api_key": self.llm_api_key,
                     "base_url": self.llm_base_url,
+                    # token 真源前置：OpenHands 按 usage_id 记账（LLM(usage_id=...)），
+                    # 用平台 conversation_id（= projectId/stageId/goalRef）关联，网关/OpenHands
+                    # 侧按此键出账单可回写团队归因。
+                    "usage_id": conversation_id,
                 },
                 "tools": _DEFAULT_TOOLS,
             },

@@ -42,12 +42,26 @@ export interface AuditRecord {
   timestamp: string;
 }
 
-/** 审计仓储接缝（append / list；实现：InMemoryAuditRepository / PostgresAuditRepository）。 */
+/** 审计仓储查询过滤（append / list / count；实现：InMemoryAuditRepository / PostgresAuditRepository）。 */
+export interface AuditListFilter {
+  projectId?: string;
+  stageId?: string;
+  /** 分页：条数上限（缺省 = 全量，向后兼容）。 */
+  limit?: number;
+  /** 分页：偏移（缺省 0）。 */
+  offset?: number;
+  /** 排序：asc = 时间升序（缺省）；desc = 时间降序（最近在前）。 */
+  order?: 'asc' | 'desc';
+}
+
+/** 审计仓储接缝（append / list / count；实现：InMemoryAuditRepository / PostgresAuditRepository）。 */
 export interface AuditRepository {
   /** append-only：追加一条审计记录（永不 UPDATE/DELETE）。 */
   append(record: AuditRecord): Promise<void>;
-  /** 按 projectId / stageId 过滤查询，timestamp 升序（同时间戳按写入序稳定）。 */
-  list(filter?: { projectId?: string; stageId?: string }): Promise<AuditRecord[]>;
+  /** 按 projectId / stageId 过滤 + 排序/分页查询。 */
+  list(filter?: AuditListFilter): Promise<AuditRecord[]>;
+  /** 命中数（供分页 total；与 list 同过滤，不含 limit/offset）。 */
+  count(filter?: { projectId?: string; stageId?: string }): Promise<number>;
 }
 
 /**
@@ -62,7 +76,7 @@ export class InMemoryAuditRepository implements AuditRepository {
     this.records.push({ ...record });
   }
 
-  async list(filter?: { projectId?: string; stageId?: string }): Promise<AuditRecord[]> {
+  private filtered(filter?: AuditListFilter): AuditRecord[] {
     let records = this.records;
     if (filter?.projectId !== undefined) {
       records = records.filter((r) => r.projectId === filter.projectId);
@@ -70,7 +84,22 @@ export class InMemoryAuditRepository implements AuditRepository {
     if (filter?.stageId !== undefined) {
       records = records.filter((r) => r.stageId === filter.stageId);
     }
-    // 按 timestamp 升序；同时间戳靠 Array.prototype.sort 稳定性保持写入序（= append-only 的 id 序语义）。
-    return records.map((r) => ({ ...r })).sort((a, b) => a.timestamp.localeCompare(b.timestamp));
+    return records;
+  }
+
+  async list(filter?: AuditListFilter): Promise<AuditRecord[]> {
+    const desc = filter?.order === 'desc';
+    const sorted = this.filtered(filter)
+      .slice()
+      .sort((a, b) =>
+        desc ? b.timestamp.localeCompare(a.timestamp) : a.timestamp.localeCompare(b.timestamp),
+      );
+    const offset = filter?.offset ?? 0;
+    const end = filter?.limit !== undefined ? offset + filter.limit : undefined;
+    return sorted.slice(offset, end).map((r) => ({ ...r }));
+  }
+
+  async count(filter?: { projectId?: string; stageId?: string }): Promise<number> {
+    return this.filtered(filter).length;
   }
 }

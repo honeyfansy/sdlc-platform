@@ -44,10 +44,13 @@ export interface ValidationHistory {
   append(record: ValidationRecord): Promise<void>;
   /** 按 id 取单条（供详情/导出；不存在 → undefined）。 */
   get(id: string): Promise<ValidationRecord | undefined>;
-  /** 按项目（需求）查全部阶段校验记录，**新→旧**（timestamp 降序）。 */
-  listByProject(projectId: string): Promise<ValidationRecord[]>;
-  /** 按项目 + 阶段查校验记录，**新→旧**（timestamp 降序）。 */
-  listByStage(projectId: string, stageId: string): Promise<ValidationRecord[]>;
+  /** 按项目（需求）查全部阶段校验记录，**新→旧**（timestamp 降序）；limit/offset 服务端分页。 */
+  listByProject(projectId: string, pagination?: { limit?: number; offset?: number }): Promise<ValidationRecord[]>;
+  /** 按项目 + 阶段查校验记录，**新→旧**（timestamp 降序）；limit/offset 服务端分页。 */
+  listByStage(projectId: string, stageId: string, pagination?: { limit?: number; offset?: number }): Promise<ValidationRecord[]>;
+  /** 命中数（分页 total）。 */
+  countByProject(projectId: string): Promise<number>;
+  countByStage(projectId: string, stageId: string): Promise<number>;
 }
 
 /**
@@ -74,16 +77,37 @@ export class InMemoryValidationHistory implements ValidationHistory {
     return record === undefined ? undefined : cloneRecord(record);
   }
 
-  async listByProject(projectId: string): Promise<ValidationRecord[]> {
-    return this.list({ projectId });
+  async listByProject(projectId: string, pagination?: { limit?: number; offset?: number }): Promise<ValidationRecord[]> {
+    return this.list({ projectId }, pagination);
   }
 
-  async listByStage(projectId: string, stageId: string): Promise<ValidationRecord[]> {
-    return this.list({ projectId, stageId });
+  async listByStage(projectId: string, stageId: string, pagination?: { limit?: number; offset?: number }): Promise<ValidationRecord[]> {
+    return this.list({ projectId, stageId }, pagination);
+  }
+
+  async countByProject(projectId: string): Promise<number> {
+    return this.matched({ projectId }).length;
+  }
+
+  async countByStage(projectId: string, stageId: string): Promise<number> {
+    return this.matched({ projectId, stageId }).length;
+  }
+
+  /** 过滤（不分页/不排序）。 */
+  private matched(filter: { projectId?: string; stageId?: string }): ValidationRecord[] {
+    const out: ValidationRecord[] = [];
+    for (const id of this.order) {
+      const record = this.records.get(id);
+      if (record === undefined) continue;
+      if (filter.projectId !== undefined && record.projectId !== filter.projectId) continue;
+      if (filter.stageId !== undefined && record.stageId !== filter.stageId) continue;
+      out.push(record);
+    }
+    return out;
   }
 
   /** 过滤 + 新→旧：timestamp 降序；同时间戳按 append 序倒序（后写入的"更新"，对齐新→旧语义）。 */
-  private list(filter: { projectId?: string; stageId?: string }): ValidationRecord[] {
+  private list(filter: { projectId?: string; stageId?: string }, pagination?: { limit?: number; offset?: number }): ValidationRecord[] {
     const matched: Array<{ record: ValidationRecord; index: number }> = [];
     for (let i = 0; i < this.order.length; i += 1) {
       const record = this.records.get(this.order[i]!);
@@ -96,7 +120,9 @@ export class InMemoryValidationHistory implements ValidationHistory {
       const byTime = b.record.timestamp.localeCompare(a.record.timestamp);
       return byTime !== 0 ? byTime : b.index - a.index;
     });
-    return matched.map(({ record }) => cloneRecord(record));
+    const offset = pagination?.offset ?? 0;
+    const end = pagination?.limit !== undefined ? offset + pagination.limit : undefined;
+    return matched.slice(offset, end).map(({ record }) => cloneRecord(record));
   }
 }
 
