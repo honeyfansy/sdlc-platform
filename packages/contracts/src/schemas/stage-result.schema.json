@@ -9,6 +9,7 @@
   "properties": {
     "status": { "type": "string", "enum": ["SUCCESS", "FAILED", "GATE_BLOCKED", "NEEDS_REVIEW"] },
     "artifacts": { "type": "array", "items": { "$ref": "artifact-ref.schema.json" } },
+    "gitRef": { "$ref": "git-ref.schema.json", "description": "代码产物分支引用（develop 等 git 产物阶段：artifacts 为空、产物在 GitLab 分支；可选，非 git 阶段缺省）" },
     "gateReport": { "$ref": "gate-report.schema.json" },
     "failure": { "$ref": "failure.schema.json" },
     "metrics": { "$ref": "metrics.schema.json" }

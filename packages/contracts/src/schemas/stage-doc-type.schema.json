@@ -1,0 +1,19 @@
+{
+  "$schema": "http://json-schema.org/draft-07/schema#",
+  "$id": "https://dlc/contracts/stage-doc-type.schema.json",
+  "title": "StageDocType",
+  "description": "流程模板中某阶段需要上传/粘贴的文档类型定义（如 需求阶段 = schema 文档 + 内容 Spec 文档），在 FlowTemplate 节点顶层 config 声明",
+  "type": "object",
+  "required": ["key", "name"],
+  "additionalProperties": false,
+  "properties": {
+    "key": { "type": "string", "description": "类型唯一标识（如 schema-doc / spec-doc；同一模板版本内阶段级唯一）" },
+    "name": { "type": "string", "description": "类型显示名（如 schema 文档 / 内容 Spec 文档）" },
+    "required": { "type": "boolean", "description": "该阶段是否必须至少提供一篇此类型文档" },
+    "audience": {
+      "type": "string",
+      "enum": ["ai", "human", "both"],
+      "description": "文档面向：ai=给 AI 看 / human=给人看 / both=两者"
+    }
+  }
+}

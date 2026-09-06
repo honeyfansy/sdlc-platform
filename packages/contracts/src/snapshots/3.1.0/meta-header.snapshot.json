@@ -1,0 +1,37 @@
+{
+  "contractVersion": "3.1.0",
+  "schema": "meta-header.schema.json",
+  "capturedAt": "2026-09-05T02:32:31.405Z",
+  "signature": {
+    "type": "object",
+    "required": [
+      "based_on",
+      "contractVersion",
+      "generated_at",
+      "stage",
+      "type"
+    ],
+    "additionalProperties": false,
+    "properties": {
+      "type": {
+        "type": "string"
+      },
+      "stage": {
+        "type": "string"
+      },
+      "generated_at": {
+        "type": "string",
+        "format": "date-time"
+      },
+      "contractVersion": {
+        "type": "string"
+      },
+      "based_on": {
+        "type": "object",
+        "additionalProperties": {
+          "type": "string"
+        }
+      }
+    }
+  }
+}

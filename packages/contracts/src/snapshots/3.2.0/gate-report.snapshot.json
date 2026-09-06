@@ -1,0 +1,87 @@
+{
+  "contractVersion": "3.2.0",
+  "schema": "gate-report.schema.json",
+  "capturedAt": "2026-09-05T09:35:58.925Z",
+  "signature": {
+    "type": "object",
+    "required": [
+      "decidedBy",
+      "decision"
+    ],
+    "additionalProperties": false,
+    "properties": {
+      "l1": {
+        "type": "object",
+        "additionalProperties": false,
+        "properties": {
+          "passed": {
+            "type": "boolean"
+          },
+          "errors": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            }
+          }
+        }
+      },
+      "l2": {
+        "type": "object",
+        "additionalProperties": false,
+        "properties": {
+          "passed": {
+            "type": "boolean"
+          },
+          "violations": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            }
+          }
+        }
+      },
+      "l3": {
+        "type": "object",
+        "additionalProperties": false,
+        "properties": {
+          "score": {
+            "type": "number",
+            "minimum": 0,
+            "maximum": 100
+          },
+          "risk": {
+            "type": "string",
+            "enum": [
+              "high",
+              "low",
+              "medium"
+            ]
+          },
+          "flagged": {
+            "type": "boolean"
+          }
+        }
+      },
+      "decision": {
+        "type": "string",
+        "enum": [
+          "block",
+          "flag",
+          "pass"
+        ]
+      },
+      "decidedBy": {
+        "type": "string",
+        "enum": [
+          "human",
+          "l1",
+          "l2",
+          "l3"
+        ]
+      },
+      "evidenceRef": {
+        "type": "string"
+      }
+    }
+  }
+}

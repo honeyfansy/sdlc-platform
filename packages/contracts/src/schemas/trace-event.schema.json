@@ -15,6 +15,17 @@
     "projectId": { "type": "string", "description": "项目/需求 ID（token 按人归因：stageId→阶段负责人→人）" },
     "status": { "type": "string" },
     "channel": { "type": "string", "enum": ["orchestration", "sidecar"] },
+    "agentProfile": {
+      "type": "object",
+      "description": "本次执行选定的 Agent Profile 决议快照（profileId=agent+model 原子绑定；审计/成本归因按此定格，不二次解析）",
+      "additionalProperties": false,
+      "required": ["profileId", "agentId", "modelId"],
+      "properties": {
+        "profileId": { "type": "string" },
+        "agentId": { "type": "string" },
+        "modelId": { "type": "string" }
+      }
+    },
     "metrics": {
       "type": "object",
       "additionalProperties": false,

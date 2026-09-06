@@ -1,0 +1,28 @@
+{
+  "$schema": "http://json-schema.org/draft-07/schema#",
+  "$id": "https://dlc/contracts/git-ref.schema.json",
+  "title": "GitRef",
+  "description": "代码产物引用（develop/test 等代码阶段产物 = GitLab 分支 + commit，Claim Check：状态只存仓库引用，内容在 GitLab）",
+  "type": "object",
+  "required": ["repo", "branch", "commitSha"],
+  "additionalProperties": false,
+  "properties": {
+    "repo": {
+      "type": "string",
+      "description": "git 仓库地址（与 clone 用同一串，SSH 或 HTTPS 形态）"
+    },
+    "branch": {
+      "type": "string",
+      "description": "推送分支（robot 独立子分支，非受保护集成声明分支）"
+    },
+    "commitSha": {
+      "type": "string",
+      "pattern": "^[0-9a-f]{40}$",
+      "description": "push 后回查的完整 commit SHA（小写 hex40；git rev-parse HEAD 归一化）"
+    },
+    "webUrl": {
+      "type": "string",
+      "description": "GitLab 上该 commit 的网页地址（可选：侧车不填，前端从 repo+sha 推导或配置注入）"
+    }
+  }
+}

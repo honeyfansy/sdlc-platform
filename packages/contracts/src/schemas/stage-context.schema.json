@@ -36,6 +36,25 @@
       "$ref": "stage-schema-definition.schema.json",
       "description": "当前阶段的 schema 定义文件（C1：每阶段各一套给 AI 的结构定义，默认+可覆盖，随模板快照）"
     },
+    "author": {
+      "type": "string",
+      "description": "当前阶段负责人用户名（C2/D2：commit 作者按阶段负责人，邮箱 username@pkfare.com；不再写死为架构负责人）"
+    },
+    "authorName": {
+      "type": "string",
+      "description": "当前阶段负责人展示名（commit author.name，GitLab 页面展示为本人；缺省回落 author）"
+    },
+    "agentProfile": {
+      "type": "object",
+      "description": "本次执行选定的 Agent Profile（编排层解析的唯一决议：profileId=agent+model 原子绑定；缺省=未解析，sidecar 回落全局 env 默认）",
+      "additionalProperties": false,
+      "required": ["profileId", "agentId", "modelId"],
+      "properties": {
+        "profileId": { "type": "string" },
+        "agentId": { "type": "string", "description": "执行体 provider id（openhands/claude-code/codex/mock…）" },
+        "modelId": { "type": "string", "description": "模型标识（LiteLLM provider-qualified，如 openai/deepseek-v4-pro#oai）" }
+      }
+    },
     "traceId": { "type": "string", "pattern": "^[0-9a-fA-F]{32}$" }
   }
 }

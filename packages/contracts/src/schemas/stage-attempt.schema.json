@@ -1,0 +1,34 @@
+{
+  "$schema": "http://json-schema.org/draft-07/schema#",
+  "$id": "https://dlc/contracts/stage-attempt.schema.json",
+  "title": "StageAttempt",
+  "description": "阶段单次执行尝试记录（初始执行与每次重试各一条；pipeline.json 内 stage 只读历史，失败留痕不随状态清除）",
+  "type": "object",
+  "required": ["seq", "startedAt", "endedAt", "status"],
+  "additionalProperties": false,
+  "properties": {
+    "seq": { "type": "integer", "minimum": 1 },
+    "startedAt": { "type": "string", "format": "date-time" },
+    "endedAt": { "type": "string", "format": "date-time" },
+    "status": {
+      "type": "string",
+      "enum": ["pending", "in-progress", "needs-review", "done", "blocked", "failed", "skipped", "back-to-spec-pending"]
+    },
+    "failure": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "code": { "type": "string" },
+        "reason": { "type": "string" },
+        "retryable": { "type": "boolean" },
+        "occurredAt": { "type": "string", "format": "date-time" }
+      }
+    },
+    "gateReport": { "$ref": "gate-report.schema.json" },
+    "trigger": {
+      "type": "string",
+      "enum": ["initial", "auto-rework", "retry", "reject", "request-changes", "transition", "approve"],
+      "description": "本次尝试触发来源：initial=首次执行 / auto-rework=小循环自动回退 / retry=显式重试 / reject·request-changes=人工打回 / transition=手动流转 / approve=人工放行后重入"
+    }
+  }
+}

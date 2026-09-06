@@ -1,0 +1,71 @@
+{
+  "contractVersion": "3.1.0",
+  "schema": "trace-event.schema.json",
+  "capturedAt": "2026-09-05T02:32:31.407Z",
+  "signature": {
+    "type": "object",
+    "required": [
+      "spanId",
+      "timestamp",
+      "traceId",
+      "type"
+    ],
+    "additionalProperties": false,
+    "properties": {
+      "traceId": {
+        "type": "string"
+      },
+      "spanId": {
+        "type": "string"
+      },
+      "parentSpanId": {
+        "type": "string"
+      },
+      "type": {
+        "type": "string",
+        "enum": [
+          "back-to-spec",
+          "gate",
+          "human-gate",
+          "stage-end",
+          "stage-start",
+          "tool-call"
+        ]
+      },
+      "stageId": {
+        "type": "string"
+      },
+      "projectId": {
+        "type": "string"
+      },
+      "status": {
+        "type": "string"
+      },
+      "channel": {
+        "type": "string",
+        "enum": [
+          "orchestration",
+          "sidecar"
+        ]
+      },
+      "metrics": {
+        "type": "object",
+        "additionalProperties": false,
+        "properties": {
+          "tokens": {
+            "type": "integer",
+            "minimum": 0
+          },
+          "durationMs": {
+            "type": "integer",
+            "minimum": 0
+          }
+        }
+      },
+      "timestamp": {
+        "type": "string",
+        "format": "date-time"
+      }
+    }
+  }
+}

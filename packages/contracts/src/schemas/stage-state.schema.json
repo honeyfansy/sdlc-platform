@@ -14,6 +14,7 @@
     "prevStatus": { "type": "string", "enum": ["pending", "in-progress"] },
     "mode": { "type": "string", "enum": ["ai", "manual", "skip"] },
     "artifacts": { "type": "array", "items": { "$ref": "artifact-ref.schema.json" } },
+    "gitRef": { "$ref": "git-ref.schema.json", "description": "代码产物分支引用（develop 等 git 产物阶段：看板渲染分支引用卡片；可选，旧运行无此字段）" },
     "gateReport": { "$ref": "gate-report.schema.json" },
     "failure": {
       "type": "object",
@@ -28,6 +29,11 @@
     },
     "basedOn": { "type": "object", "additionalProperties": { "type": "string" } },
     "l3BlockStreak": { "type": "integer", "minimum": 0 },
+    "attempts": {
+      "type": "array",
+      "description": "阶段执行尝试历史（追加式、只读展示）：初始执行 + 每次重试/打回各一条；成功后仍保留失败留痕，供追溯重试过程",
+      "items": { "$ref": "stage-attempt.schema.json" }
+    },
     "updatedAt": { "type": "string", "format": "date-time" }
   }
 }

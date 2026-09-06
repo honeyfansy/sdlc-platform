@@ -225,6 +225,26 @@ class GateReport(BaseModel):
     evidenceRef: str | None = None
 
 
+class GitRef(BaseModel):
+    model_config = ConfigDict(
+        extra='forbid',
+    )
+    repo: str = Field(
+        ..., description='git 仓库地址（与 clone 用同一串，SSH 或 HTTPS 形态）'
+    )
+    branch: str = Field(
+        ..., description='推送分支（robot 独立子分支，非受保护集成声明分支）'
+    )
+    commitSha: constr(pattern=r'^[0-9a-f]{40}$') = Field(
+        ...,
+        description='push 后回查的完整 commit SHA（小写 hex40；git rev-parse HEAD 归一化）',
+    )
+    webUrl: str | None = Field(
+        None,
+        description='GitLab 上该 commit 的网页地址（可选：侧车不填，前端从 repo+sha 推导或配置注入）',
+    )
+
+
 class Tier(Enum):
     AUTO = 'auto'
     CONDITIONAL = 'conditional'
@@ -302,6 +322,53 @@ class Metrics(BaseModel):
     retries: conint(ge=0)
 
 
+class Status1(Enum):
+    PENDING = 'pending'
+    IN_PROGRESS = 'in-progress'
+    NEEDS_REVIEW = 'needs-review'
+    DONE = 'done'
+    BLOCKED = 'blocked'
+    FAILED = 'failed'
+    SKIPPED = 'skipped'
+    BACK_TO_SPEC_PENDING = 'back-to-spec-pending'
+
+
+class Failure1(BaseModel):
+    model_config = ConfigDict(
+        extra='forbid',
+    )
+    code: str | None = None
+    reason: str | None = None
+    retryable: bool | None = None
+    occurredAt: AwareDatetime | None = None
+
+
+class Trigger(Enum):
+    INITIAL = 'initial'
+    AUTO_REWORK = 'auto-rework'
+    RETRY = 'retry'
+    REJECT = 'reject'
+    REQUEST_CHANGES = 'request-changes'
+    TRANSITION = 'transition'
+    APPROVE = 'approve'
+
+
+class StageAttempt(BaseModel):
+    model_config = ConfigDict(
+        extra='forbid',
+    )
+    seq: conint(ge=1)
+    startedAt: AwareDatetime
+    endedAt: AwareDatetime
+    status: Status1
+    failure: Failure1 | None = None
+    gateReport: GateReport | None = None
+    trigger: Trigger | None = Field(
+        None,
+        description='本次尝试触发来源：initial=首次执行 / auto-rework=小循环自动回退 / retry=显式重试 / reject·request-changes=人工打回 / transition=手动流转 / approve=人工放行后重入',
+    )
+
+
 class StageConfigOverride(BaseModel):
     model_config = ConfigDict(
         extra='forbid',
@@ -341,6 +408,43 @@ class Document(BaseModel):
     content: str
 
 
+class AgentProfile(BaseModel):
+    model_config = ConfigDict(
+        extra='forbid',
+    )
+    profileId: str
+    agentId: str = Field(
+        ..., description='执行体 provider id（openhands/claude-code/codex/mock…）'
+    )
+    modelId: str = Field(
+        ...,
+        description='模型标识（LiteLLM provider-qualified，如 openai/deepseek-v4-pro#oai）',
+    )
+
+
+class Audience(Enum):
+    AI = 'ai'
+    HUMAN = 'human'
+    BOTH = 'both'
+
+
+class StageDocType(BaseModel):
+    model_config = ConfigDict(
+        extra='forbid',
+    )
+    key: str = Field(
+        ...,
+        description='类型唯一标识（如 schema-doc / spec-doc；同一模板版本内阶段级唯一）',
+    )
+    name: str = Field(..., description='类型显示名（如 schema 文档 / 内容 Spec 文档）')
+    required: bool | None = Field(
+        None, description='该阶段是否必须至少提供一篇此类型文档'
+    )
+    audience: Audience | None = Field(
+        None, description='文档面向：ai=给 AI 看 / human=给人看 / both=两者'
+    )
+
+
 class ContentType(Enum):
     PASTE = 'paste'
     FILE = 'file'
@@ -353,7 +457,20 @@ class StageDocument(BaseModel):
     id: str
     requirementId: str
     stageId: str
-    title: str
+    title: str = Field(
+        ..., description='兼容标题（旧数据/文档名兜底；新上传以 docName 为准）'
+    )
+    docType: str | None = Field(
+        None,
+        description="文档类型 key（对应模板阶段 docTypes[].key，如 schema-doc / spec-doc）；缺省 'default'",
+    )
+    docKey: str | None = Field(
+        None,
+        description='篇标识：同一篇多次上传/粘贴共享 docKey，篇内版本链 version 递增；缺省 = 自身 id（单篇单版）',
+    )
+    docName: str | None = Field(
+        None, description='篇名：上传=原文件名；粘贴=用户自定义标题'
+    )
     content: str
     contentType: ContentType = Field(
         ..., description='paste=粘贴文本框 / file=上传文件（二选一）'
@@ -383,9 +500,13 @@ class StageNode(BaseModel):
         description='打回/回退目标阶段：request-changes/reject 时回退到该阶段（如 test 失败回退到 dev 而非 code-review）；缺省=重做当前阶段',
     )
     config: StageConfigOverride | None = None
+    docTypes: list[StageDocType] | None = Field(
+        None,
+        description='该阶段需要上传/粘贴的文档类型（如 需求阶段 = schema 文档 + 内容 Spec 文档）；由模板配置，需求侧上传页按此渲染下拉',
+    )
 
 
-class Status1(Enum):
+class Status2(Enum):
     SUCCESS = 'SUCCESS'
     FAILED = 'FAILED'
     GATE_BLOCKED = 'GATE_BLOCKED'
@@ -409,23 +530,12 @@ class StageSchemaDefinition(BaseModel):
     version: str | None = None
 
 
-class Status2(Enum):
-    PENDING = 'pending'
-    IN_PROGRESS = 'in-progress'
-    NEEDS_REVIEW = 'needs-review'
-    DONE = 'done'
-    BLOCKED = 'blocked'
-    FAILED = 'failed'
-    SKIPPED = 'skipped'
-    BACK_TO_SPEC_PENDING = 'back-to-spec-pending'
-
-
 class PrevStatus(Enum):
     PENDING = 'pending'
     IN_PROGRESS = 'in-progress'
 
 
-class Failure1(BaseModel):
+class Failure2(BaseModel):
     model_config = ConfigDict(
         extra='forbid',
     )
@@ -444,7 +554,7 @@ class TemplateRef(BaseModel):
     version: constr(pattern=r'^v[0-9]+\.[0-9]+\.[0-9]+$')
 
 
-class Status3(Enum):
+class Status4(Enum):
     PASSED = 'passed'
     FAILED = 'failed'
     SKIPPED = 'skipped'
@@ -455,7 +565,7 @@ class Case(BaseModel):
         extra='forbid',
     )
     name: str
-    status: Status3
+    status: Status4
     message: str | None = None
 
 
@@ -487,6 +597,15 @@ class Channel(Enum):
     SIDECAR = 'sidecar'
 
 
+class AgentProfile1(BaseModel):
+    model_config = ConfigDict(
+        extra='forbid',
+    )
+    profileId: str
+    agentId: str
+    modelId: str
+
+
 class Metrics1(BaseModel):
     model_config = ConfigDict(
         extra='forbid',
@@ -509,6 +628,10 @@ class TraceEvent(BaseModel):
     )
     status: str | None = None
     channel: Channel | None = None
+    agentProfile: AgentProfile1 | None = Field(
+        None,
+        description='本次执行选定的 Agent Profile 决议快照（profileId=agent+model 原子绑定；审计/成本归因按此定格，不二次解析）',
+    )
     metrics: Metrics1 | None = None
     timestamp: AwareDatetime
 
@@ -584,6 +707,18 @@ class StageContext(BaseModel):
         None,
         description='当前阶段的 schema 定义文件（C1：每阶段各一套给 AI 的结构定义，默认+可覆盖，随模板快照）',
     )
+    author: str | None = Field(
+        None,
+        description='当前阶段负责人用户名（C2/D2：commit 作者按阶段负责人，邮箱 username@pkfare.com；不再写死为架构负责人）',
+    )
+    authorName: str | None = Field(
+        None,
+        description='当前阶段负责人展示名（commit author.name，GitLab 页面展示为本人；缺省回落 author）',
+    )
+    agentProfile: AgentProfile | None = Field(
+        None,
+        description='本次执行选定的 Agent Profile（编排层解析的唯一决议：profileId=agent+model 原子绑定；缺省=未解析，sidecar 回落全局 env 默认）',
+    )
     traceId: constr(pattern=r'^[0-9a-fA-F]{32}$')
 
 
@@ -591,8 +726,12 @@ class StageResult(BaseModel):
     model_config = ConfigDict(
         extra='forbid',
     )
-    status: Status1
+    status: Status2
     artifacts: list[ArtifactRef]
+    gitRef: GitRef | None = Field(
+        None,
+        description='代码产物分支引用（develop 等 git 产物阶段：artifacts 为空、产物在 GitLab 分支；可选，非 git 阶段缺省）',
+    )
     gateReport: GateReport | None = None
     failure: Failure | None = None
     metrics: Metrics
@@ -602,14 +741,22 @@ class StageState(BaseModel):
     model_config = ConfigDict(
         extra='forbid',
     )
-    status: Status2
+    status: Status1
     prevStatus: PrevStatus | None = None
     mode: Mode1
     artifacts: list[ArtifactRef]
+    gitRef: GitRef | None = Field(
+        None,
+        description='代码产物分支引用（develop 等 git 产物阶段：看板渲染分支引用卡片；可选，旧运行无此字段）',
+    )
     gateReport: GateReport | None = None
-    failure: Failure1 | None = None
+    failure: Failure2 | None = None
     basedOn: dict[str, str] | None = None
     l3BlockStreak: conint(ge=0) | None = None
+    attempts: list[StageAttempt] | None = Field(
+        None,
+        description='阶段执行尝试历史（追加式、只读展示）：初始执行 + 每次重试/打回各一条；成功后仍保留失败留痕，供追溯重试过程',
+    )
     updatedAt: AwareDatetime
 
 

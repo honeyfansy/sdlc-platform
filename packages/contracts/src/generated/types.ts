@@ -144,6 +144,10 @@ export interface StageNode {
    */
   rejectToStepKey?: string;
   config?: StageConfigOverride;
+  /**
+   * 该阶段需要上传/粘贴的文档类型（如 需求阶段 = schema 文档 + 内容 Spec 文档）；由模板配置，需求侧上传页按此渲染下拉
+   */
+  docTypes?: StageDocType[];
 }
 /**
  * F-1000 阶段内部配置覆盖
@@ -195,6 +199,27 @@ export interface HumanGateConfig {
   blocking?: boolean;
 }
 /**
+ * 流程模板中某阶段需要上传/粘贴的文档类型定义（如 需求阶段 = schema 文档 + 内容 Spec 文档），在 FlowTemplate 节点顶层 config 声明
+ */
+export interface StageDocType {
+  /**
+   * 类型唯一标识（如 schema-doc / spec-doc；同一模板版本内阶段级唯一）
+   */
+  key: string;
+  /**
+   * 类型显示名（如 schema 文档 / 内容 Spec 文档）
+   */
+  name: string;
+  /**
+   * 该阶段是否必须至少提供一篇此类型文档
+   */
+  required?: boolean;
+  /**
+   * 文档面向：ai=给 AI 看 / human=给人看 / both=两者
+   */
+  audience?: 'ai' | 'human' | 'both';
+}
+/**
  * 契约#3 门禁结果
  */
 export interface GateReport {
@@ -214,6 +239,27 @@ export interface GateReport {
   decision: 'pass' | 'block' | 'flag';
   decidedBy: 'l1' | 'l2' | 'l3' | 'human';
   evidenceRef?: string;
+}
+/**
+ * 代码产物引用（develop/test 等代码阶段产物 = GitLab 分支 + commit，Claim Check：状态只存仓库引用，内容在 GitLab）
+ */
+export interface GitRef {
+  /**
+   * git 仓库地址（与 clone 用同一串，SSH 或 HTTPS 形态）
+   */
+  repo: string;
+  /**
+   * 推送分支（robot 独立子分支，非受保护集成声明分支）
+   */
+  branch: string;
+  /**
+   * push 后回查的完整 commit SHA（小写 hex40；git rev-parse HEAD 归一化）
+   */
+  commitSha: string;
+  /**
+   * GitLab 上该 commit 的网页地址（可选：侧车不填，前端从 repo+sha 推导或配置注入）
+   */
+  webUrl?: string;
 }
 /**
  * 契约#4 人工把关决策（命令模式）
@@ -259,6 +305,7 @@ export interface StageState {
   prevStatus?: 'pending' | 'in-progress';
   mode: 'ai' | 'manual' | 'skip';
   artifacts: ArtifactRef[];
+  gitRef?: GitRef1;
   gateReport?: GateReport;
   failure?: {
     code?: string;
@@ -271,7 +318,61 @@ export interface StageState {
     [k: string]: string;
   };
   l3BlockStreak?: number;
+  /**
+   * 阶段执行尝试历史（追加式、只读展示）：初始执行 + 每次重试/打回各一条；成功后仍保留失败留痕，供追溯重试过程
+   */
+  attempts?: StageAttempt[];
   updatedAt: string;
+}
+/**
+ * 代码产物引用（develop/test 等代码阶段产物 = GitLab 分支 + commit，Claim Check：状态只存仓库引用，内容在 GitLab）
+ */
+export interface GitRef1 {
+  /**
+   * git 仓库地址（与 clone 用同一串，SSH 或 HTTPS 形态）
+   */
+  repo: string;
+  /**
+   * 推送分支（robot 独立子分支，非受保护集成声明分支）
+   */
+  branch: string;
+  /**
+   * push 后回查的完整 commit SHA（小写 hex40；git rev-parse HEAD 归一化）
+   */
+  commitSha: string;
+  /**
+   * GitLab 上该 commit 的网页地址（可选：侧车不填，前端从 repo+sha 推导或配置注入）
+   */
+  webUrl?: string;
+}
+/**
+ * 阶段单次执行尝试记录（初始执行与每次重试各一条；pipeline.json 内 stage 只读历史，失败留痕不随状态清除）
+ */
+export interface StageAttempt {
+  seq: number;
+  startedAt: string;
+  endedAt: string;
+  status:
+    | 'pending'
+    | 'in-progress'
+    | 'needs-review'
+    | 'done'
+    | 'blocked'
+    | 'failed'
+    | 'skipped'
+    | 'back-to-spec-pending';
+  failure?: {
+    code?: string;
+    reason?: string;
+    retryable?: boolean;
+    occurredAt?: string;
+  };
+  gateReport?: GateReport;
+  /**
+   * 本次尝试触发来源：initial=首次执行 / auto-rework=小循环自动回退 / retry=显式重试 / reject·request-changes=人工打回 / transition=手动流转 / approve=人工放行后重入
+   */
+  trigger?:
+    'initial' | 'auto-rework' | 'retry' | 'reject' | 'request-changes' | 'transition' | 'approve';
 }
 /**
  * 契约#1 执行单元配置
@@ -321,6 +422,28 @@ export interface StageContext {
   }[];
   archSchema?: ArchitectureSchema1;
   stageSchema?: StageSchemaDefinition;
+  /**
+   * 当前阶段负责人用户名（C2/D2：commit 作者按阶段负责人，邮箱 username@pkfare.com；不再写死为架构负责人）
+   */
+  author?: string;
+  /**
+   * 当前阶段负责人展示名（commit author.name，GitLab 页面展示为本人；缺省回落 author）
+   */
+  authorName?: string;
+  /**
+   * 本次执行选定的 Agent Profile（编排层解析的唯一决议：profileId=agent+model 原子绑定；缺省=未解析，sidecar 回落全局 env 默认）
+   */
+  agentProfile?: {
+    profileId: string;
+    /**
+     * 执行体 provider id（openhands/claude-code/codex/mock…）
+     */
+    agentId: string;
+    /**
+     * 模型标识（LiteLLM provider-qualified，如 openai/deepseek-v4-pro#oai）
+     */
+    modelId: string;
+  };
   traceId: string;
 }
 /**
@@ -374,13 +497,28 @@ export interface StageSchemaDefinition {
   version?: string;
 }
 /**
- * 人上传/粘贴的阶段文档（文档驱动 SDLC：每个阶段一份独立文档，产品随时上传/粘贴）
+ * 人上传/粘贴的阶段文档（文档驱动 SDLC：每阶段可配置多类文档类型 docType，每类下多篇 docKey，篇内版本链 version 递增）
  */
 export interface StageDocument {
   id: string;
   requirementId: string;
   stageId: string;
+  /**
+   * 兼容标题（旧数据/文档名兜底；新上传以 docName 为准）
+   */
   title: string;
+  /**
+   * 文档类型 key（对应模板阶段 docTypes[].key，如 schema-doc / spec-doc）；缺省 'default'
+   */
+  docType?: string;
+  /**
+   * 篇标识：同一篇多次上传/粘贴共享 docKey，篇内版本链 version 递增；缺省 = 自身 id（单篇单版）
+   */
+  docKey?: string;
+  /**
+   * 篇名：上传=原文件名；粘贴=用户自定义标题
+   */
+  docName?: string;
   content: string;
   /**
    * paste=粘贴文本框 / file=上传文件（二选一）
@@ -396,9 +534,31 @@ export interface StageDocument {
 export interface StageResult {
   status: 'SUCCESS' | 'FAILED' | 'GATE_BLOCKED' | 'NEEDS_REVIEW';
   artifacts: ArtifactRef[];
+  gitRef?: GitRef2;
   gateReport?: GateReport;
   failure?: Failure;
   metrics: Metrics;
+}
+/**
+ * 代码产物引用（develop/test 等代码阶段产物 = GitLab 分支 + commit，Claim Check：状态只存仓库引用，内容在 GitLab）
+ */
+export interface GitRef2 {
+  /**
+   * git 仓库地址（与 clone 用同一串，SSH 或 HTTPS 形态）
+   */
+  repo: string;
+  /**
+   * 推送分支（robot 独立子分支，非受保护集成声明分支）
+   */
+  branch: string;
+  /**
+   * push 后回查的完整 commit SHA（小写 hex40；git rev-parse HEAD 归一化）
+   */
+  commitSha: string;
+  /**
+   * GitLab 上该 commit 的网页地址（可选：侧车不填，前端从 repo+sha 推导或配置注入）
+   */
+  webUrl?: string;
 }
 /**
  * 阶段 schema 定义文件（每个阶段给 AI 的结构化信息的 JSON Schema 定义；默认一套 + 负责人可覆盖，随模板快照锁定）
@@ -453,6 +613,14 @@ export interface TraceEvent {
   projectId?: string;
   status?: string;
   channel?: 'orchestration' | 'sidecar';
+  /**
+   * 本次执行选定的 Agent Profile 决议快照（profileId=agent+model 原子绑定；审计/成本归因按此定格，不二次解析）
+   */
+  agentProfile?: {
+    profileId: string;
+    agentId: string;
+    modelId: string;
+  };
   metrics?: {
     tokens?: number;
     durationMs?: number;

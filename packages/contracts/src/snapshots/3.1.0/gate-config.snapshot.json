@@ -1,0 +1,52 @@
+{
+  "contractVersion": "3.1.0",
+  "schema": "gate-config.schema.json",
+  "capturedAt": "2026-09-05T02:32:31.405Z",
+  "signature": {
+    "type": "object",
+    "additionalProperties": false,
+    "properties": {
+      "l1": {
+        "type": "object",
+        "additionalProperties": false,
+        "properties": {
+          "schema": {
+            "type": "string"
+          }
+        }
+      },
+      "l2": {
+        "type": "object",
+        "additionalProperties": false,
+        "properties": {
+          "rules": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            }
+          }
+        }
+      },
+      "l3": {
+        "type": "object",
+        "additionalProperties": false,
+        "properties": {
+          "evaluatorRef": {
+            "type": "string"
+          },
+          "mode": {
+            "type": "string",
+            "enum": [
+              "block",
+              "shadow"
+            ]
+          }
+        },
+        "required": [
+          "evaluatorRef",
+          "mode"
+        ]
+      }
+    }
+  }
+}

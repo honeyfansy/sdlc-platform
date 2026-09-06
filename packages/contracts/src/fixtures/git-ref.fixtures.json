@@ -1,0 +1,20 @@
+{
+  "valid": [
+    {
+      "repo": "git@git.io.pkfare.com:baize/baize-ci-workorder.git",
+      "branch": "dlc/demo-1-develop",
+      "commitSha": "0123456789abcdef0123456789abcdef01234567"
+    },
+    {
+      "repo": "git@git.io.pkfare.com:baize/baize-ci-workorder.git",
+      "branch": "dlc/demo-1-develop",
+      "commitSha": "0123456789abcdef0123456789abcdef01234567",
+      "webUrl": "http://git.io.pkfare.com/baize/baize-ci-workorder/-/commit/0123456789abcdef0123456789abcdef01234567"
+    }
+  ],
+  "invalid": [
+    { "repo": "git@git.io.pkfare.com:baize/baize-ci-workorder.git", "branch": "dlc/x", "commitSha": "SHORT" },
+    { "branch": "dlc/x", "commitSha": "0123456789abcdef0123456789abcdef01234567" },
+    { "repo": "git@git.io.pkfare.com:baize/baize-ci-workorder.git", "branch": "dlc/x", "commitSha": "0123456789abcdef0123456789abcdef01234567", "extra": "nope" }
+  ]
+}

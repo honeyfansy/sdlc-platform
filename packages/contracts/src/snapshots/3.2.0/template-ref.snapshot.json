@@ -1,0 +1,22 @@
+{
+  "contractVersion": "3.2.0",
+  "schema": "template-ref.schema.json",
+  "capturedAt": "2026-09-05T09:35:58.929Z",
+  "signature": {
+    "type": "object",
+    "required": [
+      "id",
+      "version"
+    ],
+    "additionalProperties": false,
+    "properties": {
+      "id": {
+        "type": "string"
+      },
+      "version": {
+        "type": "string",
+        "pattern": "^v[0-9]+\\.[0-9]+\\.[0-9]+$"
+      }
+    }
+  }
+}

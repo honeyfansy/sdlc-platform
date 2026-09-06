@@ -1,0 +1,40 @@
+{
+  "contractVersion": "3.1.0",
+  "schema": "architecture-schema.schema.json",
+  "capturedAt": "2026-09-05T02:32:31.403Z",
+  "signature": {
+    "type": "object",
+    "required": [
+      "branch",
+      "projectId",
+      "repo"
+    ],
+    "additionalProperties": false,
+    "properties": {
+      "projectId": {
+        "type": "string"
+      },
+      "repo": {
+        "type": "string"
+      },
+      "branch": {
+        "type": "string"
+      },
+      "services": {
+        "type": "array",
+        "items": {
+          "type": "string"
+        }
+      },
+      "buildCommand": {
+        "type": "string"
+      },
+      "testCommand": {
+        "type": "string"
+      },
+      "author": {
+        "type": "string"
+      }
+    }
+  }
+}
