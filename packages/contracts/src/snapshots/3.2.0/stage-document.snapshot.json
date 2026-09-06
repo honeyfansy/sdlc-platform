@@ -1,7 +1,7 @@
 {
   "contractVersion": "3.2.0",
   "schema": "stage-document.schema.json",
-  "capturedAt": "2026-09-05T09:35:58.927Z",
+  "capturedAt": "2026-09-06T08:19:39.188Z",
   "signature": {
     "type": "object",
     "required": [

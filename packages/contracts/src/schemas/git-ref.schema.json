@@ -2,7 +2,7 @@
   "$schema": "http://json-schema.org/draft-07/schema#",
   "$id": "https://dlc/contracts/git-ref.schema.json",
   "title": "GitRef",
-  "description": "代码产物引用（develop/test 等代码阶段产物 = GitLab 分支 + commit，Claim Check：状态只存仓库引用，内容在 GitLab）",
+  "description": "任意产码阶段可选携带的代码引用（GitLab 分支 + commit；Claim Check：状态只存仓库引用、内容在 GitLab）。产码阶段包括 develop（被测代码）与 test-case（自动化/E2E 测试代码，独立测试仓）等——注意模板序中的 test 是执行阶段不产码，不由本引用承载；非产码阶段缺省不携带 gitRef。",
   "type": "object",
   "required": ["repo", "branch", "commitSha"],
   "additionalProperties": false,

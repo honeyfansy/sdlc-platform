@@ -513,6 +513,11 @@ class Status2(Enum):
     NEEDS_REVIEW = 'NEEDS_REVIEW'
 
 
+class TestCodeIntent(Enum):
+    NONE = 'none'
+    AUTOMATION = 'automation'
+
+
 class StageSchemaDefinition(BaseModel):
     model_config = ConfigDict(
         extra='forbid',
@@ -730,7 +735,11 @@ class StageResult(BaseModel):
     artifacts: list[ArtifactRef]
     gitRef: GitRef | None = Field(
         None,
-        description='代码产物分支引用（develop 等 git 产物阶段：artifacts 为空、产物在 GitLab 分支；可选，非 git 阶段缺省）',
+        description='任意产码阶段可选携带的代码分支引用（develop 被测代码 / test-case 测试代码等：artifacts 为空、产物在 GitLab 分支；可选，非产码阶段缺省）',
+    )
+    testCodeIntent: TestCodeIntent | None = Field(
+        None,
+        description='test-strategy 阶段粗筛声明的测试代码接入意图（两拍第一拍）：none=不产测试代码/不接 git（缺省语义：缺字段即 none，存量零破坏）；automation=意向产出自动化/E2E 测试代码，第二拍由 test-case 产出期以 gitRef 最终绑定。仅 test-strategy 阶段填写；与 gitRef 无 anyOf 联动（automation 不强制携带 gitRef，绑定点在其后 test-case stage-result）',
     )
     gateReport: GateReport | None = None
     failure: Failure | None = None
@@ -747,7 +756,11 @@ class StageState(BaseModel):
     artifacts: list[ArtifactRef]
     gitRef: GitRef | None = Field(
         None,
-        description='代码产物分支引用（develop 等 git 产物阶段：看板渲染分支引用卡片；可选，旧运行无此字段）',
+        description='任意产码阶段可选携带的代码分支引用（develop 被测代码 / test-case 测试代码等：看板渲染分支引用卡片；可选，旧运行无此字段）',
+    )
+    testCodeIntent: TestCodeIntent | None = Field(
+        None,
+        description='test-strategy 阶段粗筛意图落态（两拍第一拍，供排程/建仓/评审上游可见）：none=不产测试代码/不接 git（缺省语义：缺字段即 none，存量零破坏）；automation=意向产出自动化/E2E 测试代码，第二拍由 test-case 产出期以 gitRef 绑定。仅 test-strategy 阶段填写；与 gitRef 无 anyOf 联动（automation 不强制携带 gitRef，绑定点在其后 test-case stage-result）',
     )
     gateReport: GateReport | None = None
     failure: Failure2 | None = None

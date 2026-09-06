@@ -1,7 +1,7 @@
 {
   "contractVersion": "3.2.0",
   "schema": "stage-state.schema.json",
-  "capturedAt": "2026-09-05T09:35:58.929Z",
+  "capturedAt": "2026-09-06T08:19:39.189Z",
   "signature": {
     "type": "object",
     "required": [
@@ -48,6 +48,13 @@
       },
       "gitRef": {
         "ref": "git-ref.schema.json"
+      },
+      "testCodeIntent": {
+        "type": "string",
+        "enum": [
+          "automation",
+          "none"
+        ]
       },
       "gateReport": {
         "ref": "gate-report.schema.json"

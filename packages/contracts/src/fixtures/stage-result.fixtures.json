@@ -30,6 +30,18 @@
         "decidedBy": "l3"
       },
       "metrics": { "tokens": 100, "durationMs": 200, "retries": 1 }
+    },
+    {
+      "status": "SUCCESS",
+      "artifacts": [],
+      "testCodeIntent": "automation",
+      "metrics": { "tokens": 50, "durationMs": 80, "retries": 0 }
+    },
+    {
+      "status": "SUCCESS",
+      "artifacts": [],
+      "testCodeIntent": "none",
+      "metrics": { "tokens": 30, "durationMs": 40, "retries": 0 }
     }
   ],
   "invalid": [
@@ -42,6 +54,12 @@
       "status": "SUCCESS",
       "artifacts": [],
       "metrics": { "tokens": -5, "durationMs": 0, "retries": 0 }
+    },
+    {
+      "status": "SUCCESS",
+      "artifacts": [],
+      "testCodeIntent": "manual",
+      "metrics": { "tokens": 10, "durationMs": 20, "retries": 0 }
     }
   ]
 }

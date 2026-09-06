@@ -19,6 +19,20 @@
       "failure": { "code": "GATE_BLOCKED", "reason": "L3 risk high", "retryable": true },
       "l3BlockStreak": 2,
       "updatedAt": "2026-08-29T10:00:00Z"
+    },
+    {
+      "status": "pending",
+      "mode": "ai",
+      "artifacts": [],
+      "testCodeIntent": "automation",
+      "updatedAt": "2026-08-29T10:00:00Z"
+    },
+    {
+      "status": "pending",
+      "mode": "ai",
+      "artifacts": [],
+      "testCodeIntent": "none",
+      "updatedAt": "2026-08-29T10:00:00Z"
     }
   ],
   "invalid": [
@@ -39,6 +53,13 @@
       "mode": "ai",
       "artifacts": [],
       "l3BlockStreak": -1,
+      "updatedAt": "2026-08-29T10:00:00Z"
+    },
+    {
+      "status": "done",
+      "mode": "ai",
+      "artifacts": [],
+      "testCodeIntent": "manual",
       "updatedAt": "2026-08-29T10:00:00Z"
     }
   ]

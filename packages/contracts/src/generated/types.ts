@@ -241,7 +241,7 @@ export interface GateReport {
   evidenceRef?: string;
 }
 /**
- * 代码产物引用（develop/test 等代码阶段产物 = GitLab 分支 + commit，Claim Check：状态只存仓库引用，内容在 GitLab）
+ * 任意产码阶段可选携带的代码引用（GitLab 分支 + commit；Claim Check：状态只存仓库引用、内容在 GitLab）。产码阶段包括 develop（被测代码）与 test-case（自动化/E2E 测试代码，独立测试仓）等——注意模板序中的 test 是执行阶段不产码，不由本引用承载；非产码阶段缺省不携带 gitRef。
  */
 export interface GitRef {
   /**
@@ -306,6 +306,10 @@ export interface StageState {
   mode: 'ai' | 'manual' | 'skip';
   artifacts: ArtifactRef[];
   gitRef?: GitRef1;
+  /**
+   * test-strategy 阶段粗筛意图落态（两拍第一拍，供排程/建仓/评审上游可见）：none=不产测试代码/不接 git（缺省语义：缺字段即 none，存量零破坏）；automation=意向产出自动化/E2E 测试代码，第二拍由 test-case 产出期以 gitRef 绑定。仅 test-strategy 阶段填写；与 gitRef 无 anyOf 联动（automation 不强制携带 gitRef，绑定点在其后 test-case stage-result）
+   */
+  testCodeIntent?: 'none' | 'automation';
   gateReport?: GateReport;
   failure?: {
     code?: string;
@@ -325,7 +329,7 @@ export interface StageState {
   updatedAt: string;
 }
 /**
- * 代码产物引用（develop/test 等代码阶段产物 = GitLab 分支 + commit，Claim Check：状态只存仓库引用，内容在 GitLab）
+ * 任意产码阶段可选携带的代码引用（GitLab 分支 + commit；Claim Check：状态只存仓库引用、内容在 GitLab）。产码阶段包括 develop（被测代码）与 test-case（自动化/E2E 测试代码，独立测试仓）等——注意模板序中的 test 是执行阶段不产码，不由本引用承载；非产码阶段缺省不携带 gitRef。
  */
 export interface GitRef1 {
   /**
@@ -535,12 +539,16 @@ export interface StageResult {
   status: 'SUCCESS' | 'FAILED' | 'GATE_BLOCKED' | 'NEEDS_REVIEW';
   artifacts: ArtifactRef[];
   gitRef?: GitRef2;
+  /**
+   * test-strategy 阶段粗筛声明的测试代码接入意图（两拍第一拍）：none=不产测试代码/不接 git（缺省语义：缺字段即 none，存量零破坏）；automation=意向产出自动化/E2E 测试代码，第二拍由 test-case 产出期以 gitRef 最终绑定。仅 test-strategy 阶段填写；与 gitRef 无 anyOf 联动（automation 不强制携带 gitRef，绑定点在其后 test-case stage-result）
+   */
+  testCodeIntent?: 'none' | 'automation';
   gateReport?: GateReport;
   failure?: Failure;
   metrics: Metrics;
 }
 /**
- * 代码产物引用（develop/test 等代码阶段产物 = GitLab 分支 + commit，Claim Check：状态只存仓库引用，内容在 GitLab）
+ * 任意产码阶段可选携带的代码引用（GitLab 分支 + commit；Claim Check：状态只存仓库引用、内容在 GitLab）。产码阶段包括 develop（被测代码）与 test-case（自动化/E2E 测试代码，独立测试仓）等——注意模板序中的 test 是执行阶段不产码，不由本引用承载；非产码阶段缺省不携带 gitRef。
  */
 export interface GitRef2 {
   /**
