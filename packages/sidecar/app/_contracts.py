@@ -34,6 +34,7 @@ from generated import (  # noqa: E402,F401
     StageConfig,
     StageContext,
     StageResult,
+    TestCodeIntent,
     Type,
 )
 from pydantic import BaseModel

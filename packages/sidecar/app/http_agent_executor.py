@@ -84,6 +84,7 @@ from ._contracts import (
     StageContext,
     StageResult,
     Status1,
+    TestCodeIntent,
     Type,
 )
 from .executor import StageExecutor
@@ -483,10 +484,18 @@ class HttpAgentExecutor(StageExecutor):
                 author=resolve_commit_author(context),
             )
         duration_ms = int((time.monotonic() - started) * 1000)
+        # ADR-002（行动 11）：test-strategy 阶段 SUCCESS 产物附带两拍第一拍的测试代码接入意图
+        # （默认 none + 显式声明；其余阶段返回 None 不带该字段，行为不变）。
+        test_code_intent = self._result_test_code_intent(context)
         return StageResult(
             status=Status1.SUCCESS,
             artifacts=artifacts,
             metrics=Metrics(tokens=0, durationMs=duration_ms, retries=self._retries_used),
+            **(
+                {"testCodeIntent": test_code_intent}
+                if test_code_intent is not None
+                else {}
+            ),
         )
 
     # ------------------------------------------------------------------
@@ -527,6 +536,27 @@ class HttpAgentExecutor(StageExecutor):
         if stage == "test-case" and resolve_test_code_intent(context) != "automation":
             return False
         return True
+
+    # ------------------------------------------------------------------
+    # ADR-002（行动 11/12）test-strategy 产出侧测试代码接入意图声明
+    # ------------------------------------------------------------------
+
+    def _result_test_code_intent(self, context: StageContext) -> TestCodeIntent | None:
+        """test-strategy 阶段 SUCCESS 产出附带的测试代码接入意图（两拍第一拍粗筛结果）。
+
+        - 仅 ``test-strategy`` 阶段填写；其余阶段返回 None → SUCCESS 产出**不带**
+          ``testCodeIntent`` 字段（develop 等非 test-strategy 阶段行为不变、零影响）；
+        - 值语义 = **默认 none + 显式声明**（ADR-002 D1 判定，用户拍板）：
+          1. 上游 ctx 已透传（``context.testCodeIntent``，编排层把 test-strategy 阶段拍板
+             结果带进上下文）→ 沿用；
+          2. 否则环境变量 ``DLC_TEST_CODE_INTENT=automation`` → automation；
+          3. 否则默认 ``none``（缺字段即 none，存量零破坏）。
+          解析复用 :func:`git_workspace.resolve_test_code_intent`（ctx 优先 → env → 均缺/
+          非法返回 None），None 映射为 none。
+        """
+        if context.stageId.value != "test-strategy":
+            return None
+        return TestCodeIntent(resolve_test_code_intent(context) or "none")
 
     def _build_or_fail(
         self, context: StageContext, build_dir: Path, started: float
@@ -608,11 +638,19 @@ class HttpAgentExecutor(StageExecutor):
             push_branch,
             sha,
         )
+        # ADR-002（行动 11）：与文件产物 SUCCESS 分支一致 —— test-strategy 若被显式加入
+        # DLC_GIT_REF_STAGES（非常规配置）走 git 产物路径时同样附带测试代码接入意图。
+        test_code_intent = self._result_test_code_intent(context)
         return StageResult(
             status=Status1.SUCCESS,
             artifacts=[],
             gitRef=git_ref,
             metrics=Metrics(tokens=0, durationMs=duration_ms, retries=self._retries_used),
+            **(
+                {"testCodeIntent": test_code_intent}
+                if test_code_intent is not None
+                else {}
+            ),
         )
 
     # ------------------------------------------------------------------
