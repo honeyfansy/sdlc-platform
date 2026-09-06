@@ -777,6 +777,295 @@ def test_execute_git_mode_push_failure_folds_failed(tmp_path, monkeypatch):
 
 
 # ----------------------------------------------------------------------
+# ADR-002（行动 9/13）：产码阶段集合 / 测试代码意图 / 独立测试仓 scope 参数化
+# ----------------------------------------------------------------------
+
+
+def test_configured_git_ref_stages_default(monkeypatch):
+    """ADR-002：产码阶段集合缺省 = ("develop",)（行为不变；test-case 不在集合 → 不产码）。"""
+    monkeypatch.delenv("DLC_GIT_REF_STAGES", raising=False)
+    assert gw.configured_git_ref_stages() == ("develop",)
+    assert gw.is_git_ref_stage("develop") is True
+    assert gw.is_git_ref_stage("test-case") is False
+    assert gw.is_git_ref_stage("requirement") is False
+
+
+def test_configured_git_ref_stages_env_override(monkeypatch):
+    """test-case 显式加入 DLC_GIT_REF_STAGES 后成为产码阶段候选；空值回退缺省。"""
+    monkeypatch.setenv("DLC_GIT_REF_STAGES", "develop, test-case")
+    assert gw.is_git_ref_stage("test-case") is True
+    assert gw.is_git_ref_stage("develop") is True
+    monkeypatch.setenv("DLC_GIT_REF_STAGES", "   ")
+    assert gw.configured_git_ref_stages() == ("develop",)
+
+
+def test_resolve_test_code_intent_default_none(monkeypatch):
+    """意图缺省 = None（缺字段即 none：test-case 不产码不接 git，存量零破坏）。"""
+    monkeypatch.delenv("DLC_TEST_CODE_INTENT", raising=False)
+    assert gw.resolve_test_code_intent(_context("test-case")) is None
+
+
+def test_resolve_test_code_intent_env(monkeypatch):
+    monkeypatch.setenv("DLC_TEST_CODE_INTENT", "automation")
+    assert gw.resolve_test_code_intent(_context("test-case")) == "automation"
+    monkeypatch.setenv("DLC_TEST_CODE_INTENT", "none")
+    assert gw.resolve_test_code_intent(_context("test-case")) == "none"
+    monkeypatch.setenv("DLC_TEST_CODE_INTENT", "bogus")
+    assert gw.resolve_test_code_intent(_context("test-case")) is None
+
+
+def test_resolve_test_code_intent_context_preferred(monkeypatch):
+    """context.testCodeIntent（StageContext 后续 schema 扩展携带时）优先于 env，兼容枚举/字符串。"""
+    monkeypatch.setenv("DLC_TEST_CODE_INTENT", "none")
+    ctx = SimpleNamespace(testCodeIntent="automation", projectId="p", documents=[])
+    assert gw.resolve_test_code_intent(ctx) == "automation"
+    # 枚举形态（value 属性，如 generated TestCodeIntent.AUTOMATION）
+    ctx2 = SimpleNamespace(testCodeIntent=SimpleNamespace(value="automation"),
+                           projectId="p", documents=[])
+    assert gw.resolve_test_code_intent(ctx2) == "automation"
+
+
+def test_resolve_repo_branch_product_scope_ignores_test_env(monkeypatch):
+    """product scope（develop 等）不读 DLC_TEST_GIT_*（develop 行为不变）。"""
+    monkeypatch.setenv("DLC_GIT_REPO", "https://example.com/product/repo.git")
+    monkeypatch.setenv("DLC_GIT_BRANCH", "main")
+    monkeypatch.setenv("DLC_TEST_GIT_REPO", "git@example.com:test-group/e2e.git")
+    assert resolve_repo_branch(_context("develop")) == (
+        "https://example.com/product/repo.git", "main"
+    )
+
+
+def test_resolve_repo_branch_test_scope_env_first(monkeypatch):
+    """scope="test"（test-case 产码）env 优先：DLC_TEST_GIT_REPO/BRANCH → 独立测试仓。"""
+    monkeypatch.setenv("DLC_GIT_REPO", "https://example.com/product/repo.git")
+    monkeypatch.setenv("DLC_GIT_BRANCH", "main")
+    monkeypatch.setenv("DLC_TEST_GIT_REPO", "git@example.com:test-group/e2e.git")
+    monkeypatch.setenv("DLC_TEST_GIT_BRANCH", "main")
+    assert resolve_repo_branch(_context("test-case"), scope=gw.GIT_SCOPE_TEST) == (
+        "git@example.com:test-group/e2e.git", "main"
+    )
+
+
+def test_resolve_repo_branch_test_scope_falls_back_to_product(monkeypatch):
+    """scope="test" 未配置 DLC_TEST_GIT_* → 缺省回退产品仓解析（零配置部署不破坏）。"""
+    monkeypatch.delenv("DLC_TEST_GIT_REPO", raising=False)
+    monkeypatch.delenv("DLC_TEST_GIT_BRANCH", raising=False)
+    monkeypatch.setenv("DLC_GIT_REPO", "https://example.com/product/repo.git")
+    monkeypatch.setenv("DLC_GIT_BRANCH", "dev")
+    assert resolve_repo_branch(_context("test-case"), scope=gw.GIT_SCOPE_TEST) == (
+        "https://example.com/product/repo.git", "dev"
+    )
+
+
+def test_resolve_ssh_auth_test_scope_second_key_dir(monkeypatch):
+    """ADR-002 负面对价：scope="test" 读 DLC_TEST_SSH_KEY_DIR（第二组密钥），product 不变。"""
+    monkeypatch.setenv("DLC_SSH_KEY_DIR", "/keys/product")
+    monkeypatch.setenv("DLC_TEST_SSH_KEY_DIR", "/keys/test")
+    monkeypatch.setenv("DLC_TEAM_ID", "team-a")
+    assert resolve_ssh_auth(_context("test-case"), scope=gw.GIT_SCOPE_TEST) == (
+        Path("/keys/test/team-a/id_rsa"), None
+    )
+    assert resolve_ssh_auth(_context("develop")) == (Path("/keys/product/team-a/id_rsa"), None)
+
+
+def test_resolve_ssh_auth_test_scope_falls_back_to_product_key_dir(monkeypatch):
+    """scope="test" 未配置 DLC_TEST_SSH_KEY_DIR → 回退 DLC_SSH_KEY_DIR（两仓共用 robot key）。"""
+    monkeypatch.delenv("DLC_TEST_SSH_KEY_DIR", raising=False)
+    monkeypatch.setenv("DLC_SSH_KEY_DIR", "/keys/product")
+    monkeypatch.setenv("DLC_TEAM_ID", "team-a")
+    assert resolve_ssh_auth(_context("test-case"), scope=gw.GIT_SCOPE_TEST) == (
+        Path("/keys/product/team-a/id_rsa"), None
+    )
+
+
+def test_code_push_prefix_default_and_scope_env(monkeypatch):
+    """分支前缀缺省 "dlc/"；product 可配置；test 独立前缀，未配置回退 product。"""
+    monkeypatch.delenv("DLC_GIT_PUSH_PREFIX", raising=False)
+    monkeypatch.delenv("DLC_TEST_GIT_PUSH_PREFIX", raising=False)
+    assert gw.code_push_prefix() == "dlc/"
+    assert gw.code_push_prefix(gw.GIT_SCOPE_TEST) == "dlc/"
+    monkeypatch.setenv("DLC_GIT_PUSH_PREFIX", "qa/")
+    monkeypatch.delenv("DLC_TEST_GIT_PUSH_PREFIX", raising=False)
+    assert gw.code_push_prefix() == "qa/"
+    assert gw.code_push_prefix(gw.GIT_SCOPE_TEST) == "qa/"  # test 回退 product
+    monkeypatch.setenv("DLC_TEST_GIT_PUSH_PREFIX", "e2e/")
+    assert gw.code_push_prefix(gw.GIT_SCOPE_TEST) == "e2e/"
+    assert gw.code_push_prefix() == "qa/"
+
+
+def test_code_push_prefix_rejects_illegal(monkeypatch):
+    """前缀护栏：非「安全段 + /」形态拒绝（防分支注入/推任意分支）。"""
+    monkeypatch.setenv("DLC_GIT_PUSH_PREFIX", "bad prefix/")
+    with pytest.raises(GitError, match="前缀非法"):
+        gw.code_push_prefix()
+
+
+def test_code_push_branch_prefix_param(monkeypatch):
+    """code_push_branch 前缀参数化：缺省 dlc/（行为不变），test 仓可走独立前缀。"""
+    monkeypatch.delenv("DLC_GIT_PUSH_PREFIX", raising=False)
+    monkeypatch.delenv("DLC_TEST_GIT_PUSH_PREFIX", raising=False)
+    assert code_push_branch("proj-x", "test-case") == "dlc/proj-x-test-case"
+    assert code_push_branch("proj-x", "test-case", prefix="e2e/") == "e2e/proj-x-test-case"
+
+
+def test_push_workspace_accepts_custom_test_prefix(tmp_path, monkeypatch):
+    """push 护栏动态化：DLC_TEST_GIT_PUSH_PREFIX 自定义前缀可通过；默认 dlc/ 分支仍被拒。"""
+    monkeypatch.setenv("DLC_TEST_GIT_PUSH_PREFIX", "e2e/")
+    remote = _make_bare_remote_repo(tmp_path)
+    dest = tmp_path / "ws-prefix"
+    clone_workspace(str(remote), None, dest)
+    ensure_code_branch(dest, "e2e/proj-x-test-case")
+    (dest / "a.py").write_text("a=1\n", encoding="utf-8")
+    _git(["add", "-A"], dest)
+    _git(["config", "user.name", "dev"], dest)
+    _git(["config", "user.email", "dev@pkfare.com"], dest)
+    _git(["commit", "-m", "feat"], dest)
+    sha = push_workspace(dest, "e2e/proj-x-test-case")
+    assert sha == _git(["rev-parse", "refs/heads/e2e/proj-x-test-case"], remote)
+    # 未配置前缀（qa/）的分支仍被护栏拒绝（前缀动态化，非只认 dlc/ 也非放行任意前缀）
+    with pytest.raises(GitError, match="分支名非法"):
+        push_workspace(dest, "qa/proj-x-other")
+
+
+def test_git_ref_mode_develop_default(tmp_path, monkeypatch):
+    """_git_ref_mode 泛化：缺省集合仅 develop → develop True、test-case/其它阶段 False。"""
+    monkeypatch.delenv("DLC_GIT_REF_STAGES", raising=False)
+    monkeypatch.delenv("DLC_TEST_CODE_INTENT", raising=False)
+    exe = _executor(_happy_client(), tmp_path)
+    assert exe._git_ref_mode(_context("develop"), "git@host:g/r.git") is True
+    assert exe._git_ref_mode(_context("develop"), None) is False
+    assert exe._git_ref_mode(_context("requirement"), "git@host:g/r.git") is False
+    assert exe._git_ref_mode(_context("test-case"), "git@host:g/r.git") is False
+
+
+def test_git_ref_mode_test_case_needs_automation_intent(tmp_path, monkeypatch):
+    """test-case 双闸：集合成员 + 意图 automation 才产码；意图缺省/none 不产码；develop 不受影响。"""
+    monkeypatch.setenv("DLC_GIT_REF_STAGES", "develop,test-case")
+    monkeypatch.delenv("DLC_TEST_CODE_INTENT", raising=False)
+    exe = _executor(_happy_client(), tmp_path)
+    assert exe._git_ref_mode(_context("test-case"), "git@host:g/r.git") is False
+    monkeypatch.setenv("DLC_TEST_CODE_INTENT", "none")
+    assert exe._git_ref_mode(_context("test-case"), "git@host:g/r.git") is False
+    assert exe._git_ref_mode(_context("develop"), "git@host:g/r.git") is True  # develop 不受意图闸
+    monkeypatch.setenv("DLC_TEST_CODE_INTENT", "automation")
+    assert exe._git_ref_mode(_context("test-case"), "git@host:g/r.git") is True
+    # 集合不含 test-case 时即使 automation 也不产码
+    monkeypatch.setenv("DLC_GIT_REF_STAGES", "develop")
+    assert exe._git_ref_mode(_context("test-case"), "git@host:g/r.git") is False
+
+
+def test_git_scope_switches_on_test_case_automation(tmp_path, monkeypatch):
+    """_git_scope：test-case + 集合 + automation → test（独立测试仓）；其余 → product。"""
+    monkeypatch.delenv("DLC_GIT_REF_STAGES", raising=False)
+    monkeypatch.delenv("DLC_TEST_CODE_INTENT", raising=False)
+    exe = _executor(_happy_client(), tmp_path)
+    assert exe._git_scope(_context("develop")) == gw.GIT_SCOPE_PRODUCT
+    assert exe._git_scope(_context("test-case")) == gw.GIT_SCOPE_PRODUCT
+    monkeypatch.setenv("DLC_GIT_REF_STAGES", "develop,test-case")
+    monkeypatch.setenv("DLC_TEST_CODE_INTENT", "automation")
+    assert exe._git_scope(_context("test-case")) == gw.GIT_SCOPE_TEST
+    monkeypatch.setenv("DLC_TEST_CODE_INTENT", "none")
+    assert exe._git_scope(_context("test-case")) == gw.GIT_SCOPE_PRODUCT
+
+
+def test_execute_test_case_git_ref_pushes_to_separate_test_repo(tmp_path, monkeypatch):
+    """ADR-002 全链路：test-case + 集合成员 + automation 意图 → clone/push **独立测试仓**
+    （DLC_TEST_GIT_*），产物形态 gitRef，产品仓零写入。"""
+    product_remote = _make_bare_remote_repo(tmp_path, name="product-bare")
+    test_remote = _make_bare_remote_repo(tmp_path, name="test-bare")
+    monkeypatch.setenv("DLC_GIT_REPO", str(product_remote))
+    monkeypatch.delenv("DLC_GIT_BRANCH", raising=False)
+    monkeypatch.setenv("DLC_TEST_GIT_REPO", str(test_remote))
+    monkeypatch.setenv("DLC_TEST_GIT_BRANCH", "main")
+    monkeypatch.setenv("DLC_GIT_REF_STAGES", "develop,test-case")
+    monkeypatch.setenv("DLC_TEST_CODE_INTENT", "automation")
+
+    ws = tmp_path / "work" / CONVERSATION_ID
+    expected_branch = code_push_branch(
+        "proj-x", "test-case", prefix=gw.code_push_prefix(gw.GIT_SCOPE_TEST)
+    )
+
+    def _agent_writes_test_code():
+        (ws / "test_e2e.py").write_text(
+            "def test_e2e():\n    assert True\n", encoding="utf-8"
+        )
+
+    exe = _executor(_happy_client(on_status_get=_agent_writes_test_code), tmp_path)
+    result = exe.execute(_context("test-case"), _config(), CONVERSATION_ID)
+
+    assert result.status == Status1.SUCCESS
+    assert (ws / ".git").exists(), "写测试代码前应已 clone 独立测试仓"
+    assert _git(["rev-parse", "--abbrev-ref", "HEAD"], ws) == expected_branch
+    assert result.artifacts == []
+    assert result.gitRef is not None
+    assert result.gitRef.repo == str(test_remote), "gitRef 应指向独立测试仓而非产品仓"
+    assert result.gitRef.branch == expected_branch
+    assert _git(["log", "-1", "--pretty=%s"], ws) == "feat(test-case): AI 产物"
+    assert _git(["rev-parse", f"refs/heads/{expected_branch}"], test_remote) == result.gitRef.commitSha
+    # 产品仓未被写入任何 dlc/test-case 子分支
+    assert not any("test-case" in r for r in _git(
+        ["for-each-ref", "--format=%(refname)", "refs/heads"], product_remote
+    ).splitlines())
+
+
+def test_execute_test_case_git_no_changes_message_dynamic(tmp_path, monkeypatch):
+    """GIT_NO_CHANGES 文案按阶段动态：test-case 产码但零变更 → 「test-case 阶段无任何代码变更」。"""
+    monkeypatch.setenv("DLC_TEST_GIT_REPO", str(_make_bare_remote_repo(tmp_path, name="tc-bare")))
+    monkeypatch.delenv("DLC_GIT_BRANCH", raising=False)
+    monkeypatch.setenv("DLC_GIT_REF_STAGES", "develop,test-case")
+    monkeypatch.setenv("DLC_TEST_CODE_INTENT", "automation")
+
+    exe = _executor(_happy_client(), tmp_path)  # agent 不写任何文件
+    result = exe.execute(_context("test-case"), _config(), CONVERSATION_ID)
+
+    assert result.status == Status1.FAILED
+    assert result.failure.code == "GIT_NO_CHANGES"
+    assert result.failure.retryable is True
+    assert "test-case 阶段无任何代码变更" in (result.failure.reason or "")
+
+
+def test_execute_test_case_missing_test_repo_hints_on_demand_creation(tmp_path, monkeypatch):
+    """ADR-002 D4 按需建仓挂点：scope=test 且测试仓不存在 → clone 失败折叠 FAILED 且
+    折叠文案带「按需建仓」指引（真实建仓 API 平台侧接入前的最小承载）。"""
+    monkeypatch.setenv("DLC_TEST_GIT_REPO", str(tmp_path / "not-created-test-repo"))
+    monkeypatch.setenv("DLC_TEST_GIT_BRANCH", "main")
+    monkeypatch.setenv("DLC_GIT_REF_STAGES", "develop,test-case")
+    monkeypatch.setenv("DLC_TEST_CODE_INTENT", "automation")
+
+    exe = _executor(_happy_client(), tmp_path)
+    result = exe.execute(_context("test-case"), _config(), CONVERSATION_ID)
+
+    assert result.status == Status1.FAILED
+    reason = result.failure.reason or ""
+    assert "git clone" in reason
+    assert "按需建仓" in reason
+    assert "DLC_TEST_GIT_REPO" in reason
+
+
+def test_execute_test_case_without_automation_intent_keeps_file_artifacts(tmp_path, monkeypatch):
+    """意图缺省 none（即使 test-case 已在集合 + 配置 repo）→ 不接 git：scope=product，
+    clone 产品仓、产物走文件 ArtifactRef（gitRef=None，存量零破坏）。"""
+    product_remote = _make_remote_repo(tmp_path)
+    monkeypatch.setenv("DLC_GIT_REPO", str(product_remote))
+    monkeypatch.setenv("DLC_GIT_BRANCH", "main")
+    monkeypatch.setenv("DLC_GIT_REF_STAGES", "develop,test-case")
+    monkeypatch.delenv("DLC_TEST_CODE_INTENT", raising=False)
+
+    ws = tmp_path / "work" / CONVERSATION_ID
+
+    def _agent_writes_artifact():
+        (ws / "test_cases.md").write_text("# cases\n", encoding="utf-8")
+
+    exe = _executor(_happy_client(on_status_get=_agent_writes_artifact), tmp_path)
+    result = exe.execute(_context("test-case"), _config(), CONVERSATION_ID)
+
+    assert result.status == Status1.SUCCESS
+    assert result.gitRef is None
+    assert any(a.uri == "test_cases.md" for a in result.artifacts)
+    assert _git(["rev-parse", "--abbrev-ref", "HEAD"], ws) == "main", "未切 git 产物子分支"
+
+
+# ----------------------------------------------------------------------
 # S 防护批次1：A1 关 hooks / A3 env 黑名单 / A2 URL·origin·ref 护栏
 # ----------------------------------------------------------------------
 

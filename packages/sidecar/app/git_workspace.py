@@ -11,6 +11,14 @@ repo/branch 来源（MVP 分层，代码见 :func:`resolve_repo_branch`）：
 **完整架构 schema 结构化接线（StageContext 直接暴露 ArchitectureSchema 字段）留阶段 2b**，
 MVP 只支持 env + documents 解析两种来源。
 
+**ADR-002（行动 9/13）按「仓」维度参数化**：git 侧车同时支持**被测产品仓**（缺省 scope
+= product：develop 写被测代码 / test 执行，逻辑不变）与**独立测试仓**（scope = test：
+test-case 判定 automation 时测试代码 push 到独立测试仓）。repo/凭据/分支前缀各支持
+第二组 env（``DLC_TEST_GIT_REPO`` / ``DLC_TEST_GIT_BRANCH``、``DLC_TEST_SSH_KEY_DIR``、
+``DLC_TEST_GIT_PUSH_PREFIX``），**env 优先、缺省回退产品仓**——缺省部署零配置，develop
+行为不变。详见 :func:`resolve_repo_branch` / :func:`resolve_ssh_auth` /
+:func:`code_push_prefix`。
+
 实现约束：
 - git 操作用 **subprocess 调系统 git**（Python 标准库，不引第三方 git 库）；
 - 沙箱只读（readOnly）兼容：readOnly 模式**不 clone、不 commit**（工作区只读，产物
@@ -50,13 +58,29 @@ logger = logging.getLogger(__name__)
 _GIT_REPO_ENV = "DLC_GIT_REPO"
 _GIT_BRANCH_ENV = "DLC_GIT_BRANCH"
 
+# ADR-002（行动 9/13）独立测试仓（scope="test"）第二组配置：test-case 判定 automation 时
+# 测试代码 push 到独立测试仓（与被测产品仓分离，见 ADR-002 D4「独立测试仓 + 按需建仓」）。
+# env 优先、缺省回退产品仓解析（:func:`resolve_repo_branch` scope="test"）。
+_TEST_GIT_REPO_ENV = "DLC_TEST_GIT_REPO"
+_TEST_GIT_BRANCH_ENV = "DLC_TEST_GIT_BRANCH"
+
+# repo/凭据/分支前缀解析的「仓」维度（ADR-002 行动 9/13）：
+# - GIT_SCOPE_PRODUCT="product"：被测产品仓（缺省，develop/test 等，行为不变）；
+# - GIT_SCOPE_TEST="test"：独立测试仓（test-case 产码 automation 时启用）。
+GIT_SCOPE_PRODUCT = "product"
+GIT_SCOPE_TEST = "test"
+
 # D1 SSH 凭据管理（按团队 + 指纹 + 本地资源隔离）：
-# - key 按 teamId 隔离：{DLC_SSH_KEY_DIR}/{teamId}/id_rsa（teamId 优先 context.teamId，
+# - key 按 teamId 隔离：{key_dir}/{teamId}/id_rsa（teamId 优先 context.teamId，
 #   回退 DLC_TEAM_ID）——同一团队共享一把 key，不把所有任务压在单用户凭据上（防单用户 qps）；
+# - key_dir 按仓维度（ADR-002 行动 9）：product 读 DLC_SSH_KEY_DIR；test（独立测试仓）
+#   读 DLC_TEST_SSH_KEY_DIR（**第二组密钥**，与产品仓凭据隔离——ADR-002 负面对价），
+#   未配置回退 DLC_SSH_KEY_DIR（两仓共用 robot key 的部署零配置）；
 # - 指纹：DLC_SSH_KNOWN_HOSTS 为既有 known_hosts 文件路径，或 host[:port] 说明
 #   （后者 clone 时 ssh-keyscan 生成 per-task 指纹文件）；
 # - 本地资源隔离：known_hosts 等本地资源按任务（workspace）独立路径，不共享（防任务互改）。
 _SSH_KEY_DIR_ENV = "DLC_SSH_KEY_DIR"
+_SSH_TEST_KEY_DIR_ENV = "DLC_TEST_SSH_KEY_DIR"
 _SSH_TEAM_ID_ENV = "DLC_TEAM_ID"
 _SSH_KNOWN_HOSTS_ENV = "DLC_SSH_KNOWN_HOSTS"
 _SSH_KEY_REL = "id_rsa"
@@ -75,10 +99,27 @@ _CLONE_TIMEOUT_S = 300
 _PUSH_TIMEOUT_S = 300
 _CMD_TIMEOUT_S = 60
 
-# git 产物模式（develop/test）：robot 推送的独立子分支（前缀 dlc/，gitlab 分支分组约定）。
-# 分支名 = {_CODE_PUSH_PREFIX}{projectId}-{stageId}：同一 (project, stage) 的 retry 复用
+# git 产物模式（develop/test-case）：robot 推送的独立子分支（前缀 dlc/，gitlab 分支分组约定）。
+# 分支名 = {prefix}{projectId}-{stageId}：同一 (project, stage) 的 retry 复用
 # 同一 conversation/工作树 → 同一子分支累积提交、快进 push；不同 project/repo 天然隔离。
+# 前缀可配置（缺省 "dlc/"）：product 仓 DLC_GIT_PUSH_PREFIX；独立测试仓
+# DLC_TEST_GIT_PUSH_PREFIX（未配置回退 product），见 :func:`code_push_prefix`。
 _CODE_PUSH_PREFIX = "dlc/"
+_GIT_PUSH_PREFIX_ENV = "DLC_GIT_PUSH_PREFIX"
+_TEST_GIT_PUSH_PREFIX_ENV = "DLC_TEST_GIT_PUSH_PREFIX"
+
+# ADR-002（行动 9/13）git 产物模式产码阶段集合：git 产物（GitLab 分支引用）不再锁死在
+# develop——集合成员阶段均可（默认 ("develop",)，行为不变；test-case 需显式加入
+# DLC_GIT_REF_STAGES 才可经意图开启）。test-case 是否真产码另由「测试代码意图」两拍闸
+# 判定（:func:`resolve_test_code_intent`，缺省 none = 不产码，存量零破坏）。
+_GIT_REF_STAGES_ENV = "DLC_GIT_REF_STAGES"
+_DEFAULT_GIT_REF_STAGES = ("develop",)
+# test-code 意图（ADR-002 D1 两拍第一拍结果落地到侧车进程）：StageContext 若携带
+# testCodeIntent（后续 schema 扩展）优先读取；当前契约无该字段，由编排层经
+# DLC_TEST_CODE_INTENT（automation/none）注入（test-case 产码闸）。
+_TEST_CODE_INTENT_ENV = "DLC_TEST_CODE_INTENT"
+_INTENT_AUTOMATION = "automation"
+_INTENT_NONE = "none"
 
 # ----------------------------------------------------------------------
 # 防护（S 防护批次1）：A1 关 hooks / A3 env 黑名单 / A2 URL·origin·ref 护栏
@@ -98,7 +139,101 @@ _SENSITIVE_ENV_EXACT = {"DATABASE_URL", "DATABASE_DSN"}
 _ALLOWED_HOSTS_ENV = "DLC_GIT_ALLOWED_HOSTS"
 
 _SAFE_ID_RE = re.compile(r"^[A-Za-z0-9._-]+$")
-_SAFE_PUSH_BRANCH_RE = re.compile(r"^dlc/[A-Za-z0-9._-]+$")
+# 分支前缀护栏：须为「安全段 + /」（如 dlc/、qa/robot/）——push 护栏（A2）依赖前缀
+# 命名分组拒绝推 tag/受保护（main/dev）/任意分支；前缀本身可经 env 配置
+# （DLC_GIT_PUSH_PREFIX / DLC_TEST_GIT_PUSH_PREFIX），非法即抛 GitError。
+_SAFE_PREFIX_RE = re.compile(r"^[A-Za-z0-9._-]+/$")
+
+
+def _push_branch_regex(prefix: str) -> re.Pattern:
+    """给定前缀的 push 分支护栏正则（``{prefix}[A-Za-z0-9._-]+``，prefix 先 re.escape）。"""
+    return re.compile(rf"^{re.escape(prefix)}[A-Za-z0-9._-]+$")
+
+
+# ----------------------------------------------------------------------
+# ADR-002（行动 9/13）产码阶段集合 / 测试代码意图 / 分支前缀（可配置，缺省兼容）
+# ----------------------------------------------------------------------
+
+
+def configured_git_ref_stages() -> tuple[str, ...]:
+    """git 产物模式产码阶段集合：``DLC_GIT_REF_STAGES``（逗号/空白分隔）→ tuple。
+
+    缺省 ``("develop",)``——develop 行为不变；test-case 需显式加入集合才可能开启 git
+    产物模式（是否真产码另由测试代码意图闸判定，见 :func:`resolve_test_code_intent`）。
+    未配置/解析为空 → 回退缺省（向后兼容）。
+    """
+    raw = os.environ.get(_GIT_REF_STAGES_ENV, "").strip()
+    if not raw:
+        return _DEFAULT_GIT_REF_STAGES
+    stages = tuple(s.strip().lower() for s in re.split(r"[,，\s]+", raw) if s.strip())
+    return stages or _DEFAULT_GIT_REF_STAGES
+
+
+def is_git_ref_stage(stage_id: str) -> bool:
+    """``stage_id`` 是否为已配置的 git 产物模式产码阶段（见 :func:`configured_git_ref_stages`）。"""
+    return (stage_id or "").strip().lower() in configured_git_ref_stages()
+
+
+def resolve_test_code_intent(context) -> str | None:
+    """测试代码意图解析（ADR-002 D1 两拍：第一拍 test-strategy 的 testCodeIntent）：
+    test-case 阶段是否产码（automation）的**闸信号**。
+
+    1. ``context.testCodeIntent`` 优先——StageContext 后续若扩展携带该字段（编排层透传
+       test-strategy stage-result 的意图；兼容枚举/字符串值 automation/none）；
+    2. 回退环境变量 ``DLC_TEST_CODE_INTENT``（automation/none）——当前 StageContext 契约
+       无此字段（extra=forbid），编排层把第一拍拍板结果经环境注入侧车进程；
+    3. 均未配置或值非法 → None（**缺省语义 = none**：test-case 不产码、不接 git，
+       走文件产物原路径，存量零破坏）。
+
+    返回 ``"automation"`` / ``"none"`` / ``None``。
+    """
+    raw = getattr(context, "testCodeIntent", None)
+    if raw is not None:
+        raw = str(getattr(raw, "value", raw))
+    else:
+        raw = os.environ.get(_TEST_CODE_INTENT_ENV, "")
+    value = (raw or "").strip().lower()
+    if value not in (_INTENT_AUTOMATION, _INTENT_NONE):
+        return None
+    return value
+
+
+def code_push_prefix(scope: str = GIT_SCOPE_PRODUCT) -> str:
+    """robot 推送子分支前缀（可配置，缺省 "dlc/"；A2 护栏：前缀须「安全段 + /」）。
+
+    - ``scope="product"``（缺省，被测产品仓）：``DLC_GIT_PUSH_PREFIX``；
+    - ``scope="test"``（独立测试仓）：``DLC_TEST_GIT_PUSH_PREFIX``，未配置回退 product
+      （两仓共用同一命名分组的部署零配置）。
+    前缀非法（非安全段 + / 形态）抛 GitError（防分支注入/推任意分支）。
+    """
+    if scope == GIT_SCOPE_TEST:
+        raw = (
+            os.environ.get(_TEST_GIT_PUSH_PREFIX_ENV, "").strip()
+            or os.environ.get(_GIT_PUSH_PREFIX_ENV, "").strip()
+        )
+    else:
+        raw = os.environ.get(_GIT_PUSH_PREFIX_ENV, "").strip()
+    prefix = raw or _CODE_PUSH_PREFIX
+    if prefix != _CODE_PUSH_PREFIX and not _SAFE_PREFIX_RE.match(prefix):
+        raise GitError(
+            f"git push 前缀非法（须为安全段 + /，如 dlc/、qa/robot/）：{prefix!r}"
+        )
+    return prefix
+
+
+def _is_safe_push_branch(branch: str) -> bool:
+    """A2 push 分支护栏：分支须匹配**任一已配置前缀**（product/test 两套命名分组）。
+
+    前缀缺省均回退 "dlc/" → 与既有 ``^dlc/[A-Za-z0-9._-]+$`` 语义一致；自定义前缀
+    （DLC_GIT_PUSH_PREFIX / DLC_TEST_GIT_PUSH_PREFIX）后按实际前缀校验——拒绝推 tag/
+    受保护分支（main/dev）/任意分支。前缀配置非法时回退默认前缀（由生成侧先抛）。
+    """
+    try:
+        prefixes = {code_push_prefix(GIT_SCOPE_PRODUCT), code_push_prefix(GIT_SCOPE_TEST)}
+    except GitError:
+        prefixes = {_CODE_PUSH_PREFIX}
+    return any(_push_branch_regex(p).match(branch or "") for p in prefixes)
+
 
 _EMPTY_HOOKS_DIR: Path | None = None
 
@@ -269,15 +404,32 @@ def _parse_arch_document(doc) -> tuple[str | None, str | None]:
     return (arch.repo or None), (arch.branch or None)
 
 
-def resolve_repo_branch(context: StageContext) -> tuple[str | None, str | None]:
-    """repo/branch 来源（#6 架构 schema 直通，分层）：
+def resolve_repo_branch(
+    context: StageContext,
+    scope: str = GIT_SCOPE_PRODUCT,
+) -> tuple[str | None, str | None]:
+    """repo/branch 来源（ADR-002 行动 9/13 按仓维度参数化；scope 缺省 product 行为不变）：
 
-    1. **优先**：``context.archSchema``（StageContext 直接暴露 ArchitectureSchema 的 repo/branch）；
-    2. **回退**：遍历 ``context.documents`` 找架构/设计文档（content 为 JSON 时解析）；
-    3. **回退**：环境变量 ``DLC_GIT_REPO`` / ``DLC_GIT_BRANCH``。
+    ``scope="product"``（**被测产品仓**——develop 写被测代码 / test 执行，逻辑不变）：
+        1. **优先**：``context.archSchema``（StageContext 直接暴露 ArchitectureSchema 的
+           repo/branch）；
+        2. **回退**：遍历 ``context.documents`` 找架构/设计文档（content 为 JSON 时解析）；
+        3. **回退**：环境变量 ``DLC_GIT_REPO`` / ``DLC_GIT_BRANCH``。
+
+    ``scope="test"``（**独立测试仓**——test-case 产码（意图 automation）时测试代码落点，
+    ADR-002 D4）：
+        1. **env 优先**：``DLC_TEST_GIT_REPO`` / ``DLC_TEST_GIT_BRANCH``（按需建仓的
+           「测试仓地址来源」配置承载）；
+        2. **缺省回退 product 解析**：两仓 env 均未配置时与产品仓解析结果一致
+           （零配置部署不破坏；真正独立测试仓由平台配置 DLC_TEST_GIT_* 承载）。
 
     返回 (None, None) 表示未配置 git → 不 clone 不 commit。
     """
+    if scope == GIT_SCOPE_TEST:
+        test_repo = os.environ.get(_TEST_GIT_REPO_ENV)
+        test_branch = os.environ.get(_TEST_GIT_BRANCH_ENV)
+        if test_repo or test_branch:
+            return test_repo, test_branch
     arch = getattr(context, "archSchema", None)
     if arch is not None and getattr(arch, "repo", None) and getattr(arch, "branch", None):
         return arch.repo, arch.branch
@@ -293,13 +445,20 @@ def resolve_repo_branch(context: StageContext) -> tuple[str | None, str | None]:
 # ----------------------------------------------------------------------
 
 
-def resolve_ssh_auth(context) -> tuple[Path | None, str | None]:
-    """按团队 SSH key + 指纹 + 本地资源隔离解析 SSH 认证（D1）。
+def resolve_ssh_auth(
+    context,
+    scope: str = GIT_SCOPE_PRODUCT,
+) -> tuple[Path | None, str | None]:
+    """按团队 SSH key + 指纹 + 本地资源隔离解析 SSH 认证（D1；ADR-002 行动 9 支持第二组凭据）。
 
     **防单用户 qps 与任务互改**：
-    - **按团队 key**：key 路径 = ``{DLC_SSH_KEY_DIR}/{teamId}/id_rsa``（teamId 优先
+    - **按团队 key**：key 路径 = ``{key_dir}/{teamId}/id_rsa``（teamId 优先
       ``context.teamId``，回退环境变量 ``DLC_TEAM_ID``）——同一团队共享一把 key，
       不把所有任务压在单用户凭据上（防单用户 qps 限流）；
+    - **key_dir 按仓维度**：``scope="product"``（缺省）读 ``DLC_SSH_KEY_DIR``；
+      ``scope="test"``（独立测试仓）读 ``DLC_TEST_SSH_KEY_DIR``（**第二组密钥**——测试仓
+      与产品仓凭据隔离，ADR-002 负面对价「不可复用产品仓凭据」），未配置回退
+      ``DLC_SSH_KEY_DIR``（两仓共用同一组 robot key 的部署零配置，行为不变）；
     - **指纹**：``DLC_SSH_KNOWN_HOSTS`` 为既有 known_hosts 文件路径，或 host[:port]
       说明（clone 时 ssh-keyscan 生成 per-task 指纹文件）；未配置 → clone 用
       ``StrictHostKeyChecking=accept-new`` 兜底；
@@ -309,7 +468,8 @@ def resolve_ssh_auth(context) -> tuple[Path | None, str | None]:
     返回 ``(key_path, known_hosts_source)``；未配置 key 目录/teamId → ``(None, None)``
     （不注入 GIT_SSH_COMMAND，clone 保持原行为）。
     """
-    key_dir = os.environ.get(_SSH_KEY_DIR_ENV)
+    key_dir_env = _SSH_TEST_KEY_DIR_ENV if scope == GIT_SCOPE_TEST else _SSH_KEY_DIR_ENV
+    key_dir = os.environ.get(key_dir_env) or os.environ.get(_SSH_KEY_DIR_ENV)
     team_id = getattr(context, "teamId", None) or os.environ.get(_SSH_TEAM_ID_ENV)
     if not key_dir or not team_id:
         return None, None
@@ -568,9 +728,11 @@ def commit_workspace(
 #   retry 上层处理，不强推）。
 
 
-def code_push_branch(project_id: str, stage_id: str) -> str:
-    """git 产物模式的推送子分支名：``dlc/{projectId}-{stageId}``。
+def code_push_branch(project_id: str, stage_id: str, prefix: str | None = None) -> str:
+    """git 产物模式的推送子分支名：``{prefix}{projectId}-{stageId}``。
 
+    ``prefix`` 缺省 = :func:`code_push_prefix`（product）→ "dlc/"（行为不变）；test-case
+    产码走独立测试仓时由调用方传 :func:`code_push_prefix`(scope="test")。
     projectId/stageId 仅允许 ``[A-Za-z0-9._-]``（A2 护栏：分支名注入防护），非法即抛
     GitError；不同 project/repo 天然隔离，同一 (project, stage) 重试/打回复用同一子分支。
     """
@@ -579,7 +741,7 @@ def code_push_branch(project_id: str, stage_id: str) -> str:
             raise GitError(
                 f"{label} 含非法字符（仅允许 [A-Za-z0-9._-]）：{value!r}"
             )
-    return f"{_CODE_PUSH_PREFIX}{project_id}-{stage_id}"
+    return f"{prefix or code_push_prefix()}{project_id}-{stage_id}"
 
 
 def head_sha(workspace_dir: Path) -> str:
@@ -656,15 +818,32 @@ def push_workspace(
     """push 当前子分支到远端并回查：返回远端分支头的 commit SHA（小写 hex40）。
 
     A2 护栏（push 前全部强制）：
-    - 分支名必须匹配 ``dlc/[A-Za-z0-9._-]+``（拒绝推 tag/受保护/任意分支）；
+    - 分支名必须匹配已配置前缀（product/test 两套，缺省均 ``dlc/``）+ 安全字符
+      （``[A-Za-z0-9._-]+``；拒绝推 tag/受保护/任意分支，见 :func:`_is_safe_push_branch`）；
     - 当前 HEAD 分支必须等于 ``push_branch``（防推错分支/推分支头≠产物）；
     - ``repo`` 非空时校验 URL + 对账 ``remote.origin.url`` == 期望 repo（防 origin 改道）。
 
     - push 失败抛 GitError（**硬失败**：git 产物模式卡片 sha 必须可信）；
     - push 成功后 ``ls-remote`` 回查远端头 == 本地 HEAD（不一致 → GitError）。
+
+    **ADR-002 D4 按需建仓挂点（scope="test" 独立测试仓；行动 9/12 平台侧）**：push 到达
+    本函数时仓库必已存在（clone 成功在先），此处是**幂等复用**语义——远端已有该子分支时
+    快进累积、没有时新建该分支（:func:`ensure_code_branch` / 上层 remote_has_branch
+    已承接分支级幂等）。「仓不存在需**幂等建仓/复用**」的挂点在 clone 之前/clone 失败折叠处
+    （真实 GitLab create-project API 调用由平台侧接入，本次最小承载 = 配置模型
+    DLC_TEST_GIT_* + 注释挂点，未引入新依赖）。
     """
-    if not _SAFE_PUSH_BRANCH_RE.match(push_branch or ""):
-        raise GitError(f"拒绝 push：分支名非法（必须 dlc/ 前缀 + 安全字符）：{push_branch!r}")
+    if not _is_safe_push_branch(push_branch):
+        try:
+            prefixes = (
+                f"{code_push_prefix(GIT_SCOPE_PRODUCT)!r}（product）/"
+                f"{code_push_prefix(GIT_SCOPE_TEST)!r}（test）"
+            )
+        except GitError:
+            prefixes = f"{_CODE_PUSH_PREFIX!r}"
+        raise GitError(
+            f"拒绝 push：分支名非法（必须 {prefixes} 前缀 + 安全字符）：{push_branch!r}"
+        )
     current = _run_git(["rev-parse", "--abbrev-ref", "HEAD"], cwd=workspace_dir).stdout.strip()
     if current != push_branch:
         raise GitError(f"拒绝 push：当前分支 {current!r} != 期望 {push_branch!r}")

@@ -37,6 +37,14 @@ git 集成（缺口⑧，见 ``app/git_workspace.py``）：**clone → checkout 
 - repo/branch 来自架构 schema（ArchitectureSchema 的 repo/branch）：MVP 优先解析
   StageContext.documents 里的架构/设计文档（content 为 JSON 时 model_validate_json），
   回退环境变量 ``DLC_GIT_REPO`` / ``DLC_GIT_BRANCH``；
+- **ADR-002（行动 9/13）按仓参数化**：repo/凭据/分支前缀按 ``scope`` 维度解析——
+  product（被测产品仓，缺省，行为不变）与 test（独立测试仓：test-case 判定 automation
+  时经 ``DLC_TEST_GIT_REPO``/``DLC_TEST_GIT_BRANCH``/``DLC_TEST_SSH_KEY_DIR``/
+  ``DLC_TEST_GIT_PUSH_PREFIX`` 指向独立测试仓，env 优先、缺省回退产品仓，见
+  :meth:`_git_scope`）；git 产物（GitLab 分支引用）产码阶段集合 = ``DLC_GIT_REF_STAGES``
+  （缺省 develop）；test-case 是否产码由测试代码意图两拍闸判定（testCodeIntent /
+  ``DLC_TEST_CODE_INTENT`` = automation），缺省 none 不产码（存量零破坏），见
+  :meth:`_git_ref_mode`；
 - AI 写代码前 ``_ensure_workspace`` 里 ``git clone`` 到 workspace，分支非默认时
   ``git checkout -b {branch}``；
 - AI 写完产物后 execute 收尾 ``git add -A && git commit -m "feat({stageId}): AI 产物"``，
@@ -86,18 +94,23 @@ from .ci_build import (
     run_build,
 )
 from .git_workspace import (
+    GIT_SCOPE_PRODUCT,
+    GIT_SCOPE_TEST,
     GitError,
     clone_workspace,
     code_push_branch,
+    code_push_prefix,
     commit_workspace,
     ensure_code_branch,
     has_working_changes,
+    is_git_ref_stage,
     push_workspace,
     remote_has_branch,
     resolve_commit_author,
     resolve_git_ssh_env,
     resolve_repo_branch,
     resolve_ssh_auth,
+    resolve_test_code_intent,
 )
 
 logger = logging.getLogger(__name__)
@@ -131,6 +144,15 @@ _CODE_STAGES = ("develop", "test")
 
 # 缺口⑮：doc 阶段归档提交的 commit message（归档文件随 doc 阶段提交）。
 _ARCHIVE_COMMIT_MSG = "docs(archive): 阶段文档归档"
+
+# ADR-002 D4 按需建仓（scope="test" 独立测试仓）——clone 失败折叠时的挂点指引文案：
+# 真实「幂等建仓/复用」（GitLab create-project API）由平台侧接入（ADR-002 行动 9/12），
+# 本次最小承载 = 配置模型（DLC_TEST_GIT_*）+ 本挂点指引，见 :meth:`HttpAgentExecutor.execute`。
+_TEST_REPO_CREATE_HINT = (
+    "。若为测试仓不存在（scope=test 按需建仓挂点）：真实幂等建仓（GitLab create-project "
+    "API）由平台侧接入（ADR-002 行动 9/12），请先在平台建仓，或核对 DLC_TEST_GIT_REPO / "
+    "DLC_TEST_GIT_BRANCH / DLC_TEST_SSH_KEY_DIR 配置后重试（retryable）"
+)
 
 
 # ----------------------------------------------------------------------
@@ -331,27 +353,48 @@ class HttpAgentExecutor(StageExecutor):
         if not self.llm_api_key:
             return self._failure("DLC_LLM_API_KEY 未配置，无法调用 LLM", started)
 
-        # 缺口⑧：repo/branch 来源（架构 schema，MVP env+documents 解析，见 git_workspace）。
-        repo, branch = resolve_repo_branch(context)
-        # D1：按团队 + 指纹 + 本地资源隔离解析 SSH key/known_hosts（未配置 → (None, None)）。
-        ssh_key, ssh_known_hosts = resolve_ssh_auth(context)
+        # 缺口⑧ + ADR-002（行动 9/13）：repo/branch 与凭据按「仓」维度解析——test-case
+        # 产码（automation 意图）走独立测试仓（scope="test"，env 优先、缺省回退产品仓）；
+        # develop/test 等其余阶段 scope="product"（被测产品仓，行为不变）。
+        scope = self._git_scope(context)
+        repo, branch = resolve_repo_branch(context, scope=scope)
+        # D1：按团队 + 指纹 + 本地资源隔离解析 SSH key/known_hosts（未配置 → (None, None)）；
+        # scope="test" 时读第二组密钥（DLC_TEST_SSH_KEY_DIR，未配置回退 DLC_SSH_KEY_DIR）。
+        ssh_key, ssh_known_hosts = resolve_ssh_auth(context, scope=scope)
+        git_ref_mode = self._git_ref_mode(context, repo)
         try:
-            workspace_dir = self._ensure_workspace(
-                context.projectId,
-                conversation_id,
-                repo=repo,
-                branch=branch,
-                ssh_key=ssh_key,
-                ssh_known_hosts=ssh_known_hosts,
-            )
-            # S2 git 产物模式（develop + repo + 非只读）：AI 写码前把工作区切到 robot
-            # 推送的**独立子分支**（dlc/{projectId}-{stageId}），不从受保护集成分支直接
-            # 提交/推送；分支准备失败 → 硬失败（code=GIT_PUSH_FAILED，retryable）。
+            try:
+                workspace_dir = self._ensure_workspace(
+                    context.projectId,
+                    conversation_id,
+                    repo=repo,
+                    branch=branch,
+                    ssh_key=ssh_key,
+                    ssh_known_hosts=ssh_known_hosts,
+                )
+            except OpenHandsError as exc:
+                # ADR-002 D4 按需建仓挂点（scope="test" 独立测试仓，行动 9/12 平台侧）：
+                # clone 失败最常见原因 = 测试仓尚未建（按需建仓）。真实「幂等建仓/复用」
+                # （GitLab create-project API）平台侧接入前，折叠 FAILED（retryable）并给出
+                # 明确指引——建仓/核对 DLC_TEST_GIT_* 配置后重试同一 run 即可续接。
+                reason = f"{self.executor_name} 调用失败：{_error_detail(exc)[:500]}"
+                if scope == GIT_SCOPE_TEST and git_ref_mode:
+                    reason += _TEST_REPO_CREATE_HINT
+                return self._failure(reason, started)
+            # S2 git 产物模式（产码阶段集合 + repo + 非只读）：AI 写码前把工作区切到 robot
+            # 推送的**独立子分支**（{prefix}{projectId}-{stageId}，scope 决定前缀归属），
+            # 不从受保护集成分支直接提交/推送；分支准备失败 → 硬失败（code=GIT_PUSH_FAILED，
+            # retryable）。产码阶段集合 = DLC_GIT_REF_STAGES（缺省 develop）；test-case 另需
+            # automation 意图（ADR-002 两拍），见 :meth:`_git_ref_mode`。
             git_plan: dict | None = None
-            if self._git_ref_mode(context, repo):
+            if git_ref_mode:
                 try:
                     ssh_env = resolve_git_ssh_env(workspace_dir, repo, ssh_key, ssh_known_hosts)
-                    push_branch = code_push_branch(context.projectId, context.stageId.value)
+                    push_branch = code_push_branch(
+                        context.projectId,
+                        context.stageId.value,
+                        prefix=code_push_prefix(scope),
+                    )
                     ensure_code_branch(workspace_dir, push_branch, ssh_env)
                     git_plan = {"push_branch": push_branch, "ssh_env": ssh_env}
                 except GitError as exc:
@@ -367,10 +410,10 @@ class HttpAgentExecutor(StageExecutor):
             prompt = self._build_prompt(context, sandbox_dir=sandbox_dir)
             status = self._run_agent(conversation_id, prompt, workspace_dir)
         except (OpenHandsError, httpx.HTTPError) as exc:
-            # 覆盖 git clone 失败（GitError → OpenHandsError）与执行体调用失败，
-            # 一律折叠为契约 FAILED（不穿透路由）。reason 经 _error_detail 递归展开
-            # cause 链，透出执行体抛出的具体信息（HTTP 状态错误 / 连接错误 /
-            # OpenHandsError 如「等待 agent 完成超时」），不折叠成笼统文案。
+            # 覆盖执行体调用失败（含 agent 调用/等待等），一律折叠为契约 FAILED（不穿透
+            # 路由）。reason 经 _error_detail 递归展开 cause 链，透出执行体抛出的具体信息
+            # （HTTP 状态错误 / 连接错误 / OpenHandsError 如「等待 agent 完成超时」），
+            # 不折叠成笼统文案。
             return self._failure(
                 f"{self.executor_name} 调用失败：{_error_detail(exc)[:500]}", started
             )
@@ -386,7 +429,7 @@ class HttpAgentExecutor(StageExecutor):
                 reason = reason.format(name=self.executor_name)
             return self._failure(reason, started)
 
-        # S2 git 产物模式（develop + repo + 非只读）：产物形态 = GitLab 分支引用
+        # S2 git 产物模式（产码阶段 + repo + 非只读）：产物形态 = GitLab 分支引用
         # （artifacts=[] + gitRef）；顺序 build → commit+push → 回查 sha → StageResult。
         if git_plan is not None:
             return self._finish_git_artifact(
@@ -447,20 +490,43 @@ class HttpAgentExecutor(StageExecutor):
         )
 
     # ------------------------------------------------------------------
-    # S2 git 产物模式（develop + repo + 非只读 = GitLab 分支引用产物）
+    # S2 git 产物模式（产码阶段 + repo + 非只读 = GitLab 分支引用产物；ADR-002 行动 9/13）
     # ------------------------------------------------------------------
 
-    def _git_ref_mode(self, context: StageContext, repo: str | None) -> bool:
-        """git 产物模式判定：develop + 配置了 repo + 非只读。
+    def _git_scope(self, context: StageContext) -> str:
+        """repo/凭据/分支前缀解析的「仓」维度（ADR-002 D4 独立测试仓）：
 
-        - test 阶段产物形态待 D1（测试代码是否入库）定夺后再接入，当前仅 develop；
+        test-case 判定产码（产码阶段集合成员 + 测试代码意图 automation，两拍第一拍）→
+        ``GIT_SCOPE_TEST``（走独立测试仓 + 第二组凭据/前缀）；其余阶段 → ``GIT_SCOPE_PRODUCT``
+        （被测产品仓，行为不变）。与 :meth:`_git_ref_mode` 的 test-case 判定保持一致。
+        """
+        stage = context.stageId.value
+        if (
+            stage == "test-case"
+            and is_git_ref_stage(stage)
+            and resolve_test_code_intent(context) == "automation"
+        ):
+            return GIT_SCOPE_TEST
+        return GIT_SCOPE_PRODUCT
+
+    def _git_ref_mode(self, context: StageContext, repo: str | None) -> bool:
+        """git 产物模式判定：产码阶段集合成员 + 配置了 repo + 非只读（ADR-002 行动 9/13）。
+
+        - 产码阶段集合 = ``DLC_GIT_REF_STAGES``（逗号分隔，缺省 ``develop``，行为不变）；
+          test-case 需**显式加入集合**才可能开启（见 git_workspace.configured_git_ref_stages）；
+        - test-case 双闸：除集合成员外还须**测试代码意图 = automation**（ADR-002 D1 两拍：
+          第一拍 test-strategy 的 testCodeIntent 经 context/env 透传；缺省 none = 不产码不接
+          git，走文件产物原路径，存量零破坏）——见 git_workspace.resolve_test_code_intent；
         - readOnly / 未配置 repo → False（维持文件产物原路径）。
         """
-        return (
-            bool(repo)
-            and not self.read_only
-            and context.stageId.value == "develop"
-        )
+        if not bool(repo) or self.read_only:
+            return False
+        stage = context.stageId.value
+        if not is_git_ref_stage(stage):
+            return False
+        if stage == "test-case" and resolve_test_code_intent(context) != "automation":
+            return False
+        return True
 
     def _build_or_fail(
         self, context: StageContext, build_dir: Path, started: float
@@ -524,7 +590,7 @@ class HttpAgentExecutor(StageExecutor):
                 sha = push_workspace(workspace_dir, push_branch, ssh_env, repo=repo)
             else:
                 return self._failure(
-                    "develop 阶段无任何代码变更（nothing to commit），"
+                    f"{context.stageId.value} 阶段无任何代码变更（nothing to commit），"
                     "git 产物模式拒绝空推送（不建空分支）",
                     started,
                     code="GIT_NO_CHANGES",
