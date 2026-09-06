@@ -81,6 +81,11 @@ export interface TemporalFlowEngineOptions {
   maxCrRejects?: number;
   /** 打回次数按阶段（模板）可配置（E2）：stageId → {maxRollbacks?, maxCrRejects?}（组合根按模板解析展开）。 */
   reworkLimits?: ReworkLimitsByStage;
+  /** 段 A：Agent Profile 决议解析（projectId, stageId → profile 决议；start 时逐阶段展开成纯数据映射）。 */
+  agentProfileResolver?: (
+    projectId: string,
+    stageId: string,
+  ) => Promise<{ profileId: string; agentId: string; modelId: string } | null>;
 }
 
 /**
@@ -119,6 +124,9 @@ export class TemporalFlowEngine implements FlowEngine {
   private readonly maxRollbacks: number;
   private readonly maxCrRejects: number;
   private readonly reworkLimits: ReworkLimitsByStage | undefined;
+  private readonly agentProfileResolver:
+    | ((projectId: string, stageId: string) => Promise<{ profileId: string; agentId: string; modelId: string } | null>)
+    | undefined;
 
   constructor(options: TemporalFlowEngineOptions) {
     this.client =
@@ -135,6 +143,7 @@ export class TemporalFlowEngine implements FlowEngine {
     this.maxRollbacks = options.maxRollbacks ?? 3;
     this.maxCrRejects = options.maxCrRejects ?? 3;
     this.reworkLimits = options.reworkLimits;
+    this.agentProfileResolver = options.agentProfileResolver;
   }
 
   // =========================================================================
@@ -144,10 +153,19 @@ export class TemporalFlowEngine implements FlowEngine {
   /** 启动 workflow（复用 startPipeline：REJECT_DUPLICATE 防双跑 → alreadyRunning=true）。 */
   async start(req: StartWorkflowRequest): Promise<StartWorkflowResult> {
     const template = await this.resolveTemplate(req.projectId);
+    const input = templateToInput(template);
+    if (this.agentProfileResolver !== undefined) {
+      const agentProfiles: Record<string, { profileId: string; agentId: string; modelId: string }> = {};
+      for (const node of template.nodes) {
+        const resolved = await this.agentProfileResolver(req.projectId, node.stageId);
+        if (resolved !== null) agentProfiles[node.stageId] = resolved;
+      }
+      if (Object.keys(agentProfiles).length > 0) input.agentProfiles = agentProfiles;
+    }
     const { workflowId, alreadyRunning } = await startPipeline(
       this.client,
       req.projectId,
-      templateToInput(template),
+      input,
       {
         taskQueue: this.taskQueue,
         namespace: this.namespace,

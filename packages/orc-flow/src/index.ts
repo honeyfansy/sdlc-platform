@@ -46,6 +46,7 @@ export {
 export {
   InMemoryAuditRepository,
   type AuditAction,
+  type AuditListFilter,
   type AuditRecord,
   type AuditRepository,
 } from './audit-repository.js';
@@ -73,6 +74,12 @@ export {
   type FlowEngineOptions,
   type WorkflowRuntime,
 } from './flow-engine.js';
+export {
+  resolveAgentProfile,
+  type AgentProfileChain,
+  type AgentProfileDefinition,
+  type AgentProfileResolution,
+} from './agent-profile.js';
 export {
   EngineError,
   StageNotFoundError,

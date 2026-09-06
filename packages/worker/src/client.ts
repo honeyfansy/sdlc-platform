@@ -27,6 +27,8 @@ export interface PipelineTemplateInput {
   version: string;
   nodes: StageNode[];
   stageConfigs?: Record<string, StageConfig>;
+  /** 段 A：Agent Profile 决议快照（stageId → {profileId,agentId,modelId}），组合根在 start 前解析展开。 */
+  agentProfiles?: PipelineWorkflowInput['agentProfiles'];
 }
 
 export interface StartPipelineOptions {
@@ -96,6 +98,7 @@ export async function startPipeline(
       ...(options.maxRollbacks !== undefined ? { maxRollbacks: options.maxRollbacks } : {}),
       ...(options.maxCrRejects !== undefined ? { maxCrRejects: options.maxCrRejects } : {}),
       ...(options.reworkLimits !== undefined ? { reworkLimits: options.reworkLimits } : {}),
+      ...(template.agentProfiles !== undefined ? { agentProfiles: template.agentProfiles } : {}),
     },
   ];
   try {

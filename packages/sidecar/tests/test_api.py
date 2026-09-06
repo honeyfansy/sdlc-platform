@@ -12,8 +12,9 @@ from __future__ import annotations
 
 import pytest
 from fastapi.testclient import TestClient
+from pathlib import Path
 
-from app.main import app
+from app.main import _safe_child, app
 from app.conversation import generate_conversation_id
 
 client = TestClient(app)
@@ -329,6 +330,24 @@ def test_executor_factory_openhands(monkeypatch):
     assert isinstance(get_executor(), OpenHandsExecutor)
 
 
+def test_register_executor_custom_and_unknown_fallback(monkeypatch):
+    """插件化 #1：register_executor 注册即用；未知名字回退 openhands。"""
+    from app import executor as executor_mod
+    from app.openhands_executor import OpenHandsExecutor
+
+    class _Marker:
+        pass
+
+    executor_mod.register_executor("custom-marker", _Marker)
+    try:
+        assert isinstance(executor_mod.get_executor("custom-marker"), _Marker)
+    finally:
+        executor_mod._EXECUTOR_REGISTRY.pop("custom-marker", None)
+
+    monkeypatch.setenv("DLC_EXECUTOR", "definitely-unknown-executor")
+    assert isinstance(executor_mod.get_executor(), OpenHandsExecutor)
+
+
 def test_conversation_id_deterministic_unit():
     a = generate_conversation_id("p", "requirement", "GR-1")
     b = generate_conversation_id("p", "requirement", "GR-1")
@@ -339,3 +358,54 @@ def test_conversation_id_deterministic_unit():
     assert generate_conversation_id("p", "requirement", None) == generate_conversation_id(
         "p", "requirement", ""
     )
+
+
+def test_safe_child_denies_sensitive_paths(tmp_path):
+    """A6：产物内容端点拒绝读取 .git 元数据与凭据/私钥类文件。"""
+    conv = "00000000-0000-0000-0000-000000000000"
+    ws = tmp_path / "ws" / conv
+    ws.mkdir(parents=True)
+    (ws / ".env").write_text("SECRET=1", encoding="utf-8")
+    (ws / ".git").mkdir()
+    (ws / ".git" / "config").write_text("x", encoding="utf-8")
+    (ws / "id_rsa").write_text("PRIVATE", encoding="utf-8")
+    (ws / "ok.txt").write_text("ok", encoding="utf-8")
+
+    with pytest.raises(ValueError):
+        _safe_child(tmp_path / "ws", conv, ".env")
+    with pytest.raises(ValueError):
+        _safe_child(tmp_path / "ws", conv, ".git/config")
+    with pytest.raises(ValueError):
+        _safe_child(tmp_path / "ws", conv, "id_rsa")
+    assert _safe_child(tmp_path / "ws", conv, "ok.txt").name == "ok.txt"
+
+
+def test_run_stage_accepts_agent_profile():
+    """段 A：StageContext.agentProfile（编排解析的 Agent Profile 决议）进 schema，200。"""
+    payload = _valid_payload(
+        **{
+            "context.agentProfile": {
+                "profileId": "openhands-deepseek-v4-pro",
+                "agentId": "openhands",
+                "modelId": "openai/deepseek-v4-pro#oai",
+            }
+        }
+    )
+    r = client.post("/v1/stages/run", json=payload)
+    assert r.status_code == 200
+
+
+def test_get_executor_injects_model_via_exec_params(monkeypatch):
+    """段 A：ExecParams.model_id 注入执行体 llm_model；mock 无该属性不崩溃。"""
+    from app import executor as executor_mod
+
+    monkeypatch.setenv("DLC_EXECUTOR", "openhands")
+    exe = executor_mod.get_executor(
+        "openhands", executor_mod.ExecParams(model_id="openai/foo-model#oai")
+    )
+    assert exe.llm_model == "openai/foo-model#oai"
+
+    mock = executor_mod.get_executor(
+        "mock", executor_mod.ExecParams(model_id="openai/foo-model#oai")
+    )
+    assert not hasattr(mock, "llm_model")

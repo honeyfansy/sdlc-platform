@@ -23,6 +23,7 @@ import logging
 import os
 from abc import ABC, abstractmethod
 from datetime import datetime, timedelta, timezone
+from typing import Callable
 
 from ._contracts import (
     ArtifactRef,
@@ -199,32 +200,89 @@ class MockExecutor(StageExecutor):
         )
 
 
-def get_executor(name: str | None = None) -> StageExecutor:
-    """执行器工厂：``DLC_EXECUTOR`` 选择 mock|openhands（**默认 openhands —— 默认真 AI（OpenHands），
-    mock 仅显式 ``DLC_EXECUTOR=mock`` 才启用（测试/CI），每次调用读取环境变量）。
+# ----------------------------------------------------------------------
+# 执行体注册表（插件化 #1）：新执行体只需 register_executor(name, factory)，
+# 无需改 get_executor 的 if/elif；工厂延迟 import，避免循环引用。
+# ----------------------------------------------------------------------
 
-    ``name`` 参数可显式覆盖环境变量（测试接缝：``get_executor("mock")`` / ``get_executor("openhands")``）。
-    ``openhands`` 分支延迟 import ``OpenHandsExecutor``：避免循环引用。
+_EXECUTOR_REGISTRY: dict[str, Callable[[], StageExecutor]] = {}
+
+
+class ExecParams:
+    """逐请求执行参数（Agent Profile 解析结果的最小载体）。
+
+    MVP：``agent_id`` = 执行体、``model_id`` = 模型；base_url/api_key 仍全局 env（单网关）。
+    P1 再扩 gateway（baseUrl/apiKeyRef）支持多网关。
     """
-    selected = (name or os.environ.get(_EXECUTOR_ENV, "openhands")).strip().lower()
-    if selected == "mock":
-        return MockExecutor()
-    if selected in ("claude-code", "codex"):
-        from .cli_runner_executor import CliRunnerExecutor
 
-        # claude-code / codex 经 runner 服务执行；base 每次调用现读 env（与 DLC_EXECUTOR 一致，
-        # 运行期改 DLC_CLAUDE_RUNNER_BASE / DLC_CODEX_RUNNER_BASE 才生效），默认容器内服务名。
-        runner_base = os.environ.get(
-            "DLC_CLAUDE_RUNNER_BASE"
-            if selected == "claude-code"
-            else "DLC_CODEX_RUNNER_BASE",
-            "http://claude-code-runner:8000"
-            if selected == "claude-code"
-            else "http://codex-runner:8000",
-        )
-        return CliRunnerExecutor(runner_base=runner_base)
-    if selected != "openhands":
-        logger.warning("未知执行器 %r，回退 OpenHandsExecutor", selected)
+    def __init__(self, agent_id: str | None = None, model_id: str | None = None) -> None:
+        self.agent_id = (agent_id or "").strip().lower() or None
+        self.model_id = (model_id or "").strip() or None
+
+
+def register_executor(name: str, factory: Callable[[], StageExecutor]) -> None:
+    """注册一个执行体工厂（按名字，小写归一）。同名后注册覆盖（供测试/扩展）。"""
+    _EXECUTOR_REGISTRY[name.strip().lower()] = factory
+
+
+def _make_openhands() -> StageExecutor:
     from .openhands_executor import OpenHandsExecutor
 
     return OpenHandsExecutor()
+
+
+def _make_claude_code() -> StageExecutor:
+    from .cli_runner_executor import CliRunnerExecutor
+
+    return CliRunnerExecutor(
+        runner_base=os.environ.get("DLC_CLAUDE_RUNNER_BASE", "http://claude-code-runner:8000")
+    )
+
+
+def _make_codex() -> StageExecutor:
+    from .cli_runner_executor import CliRunnerExecutor
+
+    return CliRunnerExecutor(
+        runner_base=os.environ.get("DLC_CODEX_RUNNER_BASE", "http://codex-runner:8000")
+    )
+
+
+# 内置默认集合（保持与改造前一致的选择语义）。
+register_executor("mock", MockExecutor)
+register_executor("openhands", _make_openhands)
+register_executor("claude-code", _make_claude_code)
+register_executor("codex", _make_codex)
+
+
+def get_executor(
+    name: str | None = None,
+    exec_params: ExecParams | None = None,
+) -> StageExecutor:
+    """执行器工厂：``DLC_EXECUTOR`` / ``exec_params.agent_id`` 选择注册表中的执行体
+    （**默认 openhands —— 默认真 AI**）。
+
+    ``name`` 参数可显式覆盖环境变量（测试接缝：``get_executor("mock")`` /
+    ``get_executor("openhands")``）。未知名字 → 告警并回退 ``openhands``。
+    新执行体经 :func:`register_executor` 注册，无需改动本函数。
+
+    Agent Profile 决议（段 A）：``exec_params.model_id`` 非空时，注入执行体的
+    ``llm_model``（HttpAgentExecutor 实例），实现「按请求选模型」；无决议时完全沿用
+    env 默认（零配置行为不变）。
+    """
+    selected = (
+        name
+        or (exec_params.agent_id if exec_params is not None else None)
+        or os.environ.get(_EXECUTOR_ENV, "openhands")
+    ).strip().lower()
+    factory = _EXECUTOR_REGISTRY.get(selected)
+    if factory is None:
+        logger.warning("未知执行器 %r，回退 OpenHandsExecutor", selected)
+        factory = _EXECUTOR_REGISTRY["openhands"]
+    executor = factory()
+    if (
+        exec_params is not None
+        and exec_params.model_id
+        and hasattr(executor, "llm_model")
+    ):
+        executor.llm_model = exec_params.model_id
+    return executor

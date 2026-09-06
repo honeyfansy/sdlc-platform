@@ -66,8 +66,10 @@ import {
   ensureAuditLogSchema,
   ensureProjectSnapshotSchema,
   ensureValidationHistorySchema,
+  resolveAgentProfile,
 } from '@dlc/orc-flow';
-import type { AuditRepository, FlowEngineOptions, ValidationHistory } from '@dlc/orc-flow';
+import type { AgentProfileChain, AuditRepository, FlowEngineOptions, ValidationHistory } from '@dlc/orc-flow';
+import { InMemoryAgentProfileStore } from './agent-profile-store.js';
 import { ObservabilityImpl } from '@dlc/observability';
 import { SidecarHttpClient } from '@dlc/tool-client';
 import {
@@ -224,6 +226,8 @@ export interface ComposedRuntime {
   hookRuntime: HookRuntime;
   /** 会话签名密钥（注册 auth 用；server.ts 读 env 注入，测试可注入固定值）。 */
   sessionSecret: string;
+  /** Agent Profile 配置存储（目录 + 默认链；内存 MVP，UI/API 读写）。 */
+  agentProfileStore: InMemoryAgentProfileStore;
 }
 
 /**
@@ -375,6 +379,22 @@ export async function assemble(options: AssembleOptions = {}): Promise<ComposedR
     }
   };
 
+  // ---- 段 A：Agent Profile 源（profile 目录 + 默认链）----
+  // 需求团队经 org.requirements.getByProjectId(projectId).teamId 反查；store 提供
+  // 需求×阶段/团队默认/全局默认三层的 chain 输入，orc-flow resolveAgentProfile 单值链求值。
+  const agentProfileStore = new InMemoryAgentProfileStore();
+  const agentProfileSource = async (
+    projectId: string,
+    stageId: string,
+  ): Promise<AgentProfileChain | null> => {
+    try {
+      const req = await org.requirements.getByProjectId(projectId);
+      return agentProfileStore.getChain(projectId, stageId, req?.teamId);
+    } catch {
+      return null;
+    }
+  };
+
   // 校验历史（缺口⑤）：每次校验留痕，按需求查询/diff/导出。
   // pool 存在时接 PostgresValidationHistory（validation_record 表，多实例共享）；
   // 无 pool（测试/内存模式）仍 InMemoryValidationHistory（向后兼容）。
@@ -407,6 +427,8 @@ export async function assemble(options: AssembleOptions = {}): Promise<ComposedR
     stageDocumentSource,
     stageSchemaSource,
     stageOwnerSource,
+    agentProfileSource,
+    agentProfileCatalog: agentProfileStore.catalogRecord(),
     validationHistory,
     gateManualStages: options.gateManualStages ?? false, // 阶段 2 门控调度（生产 server.ts 显式 true）
     ...(options.namespace !== undefined ? { namespace: options.namespace } : {}),
@@ -428,6 +450,10 @@ export async function assemble(options: AssembleOptions = {}): Promise<ComposedR
       namespace: options.temporal.namespace,
       resolveTemplate: options.resolveTemplate ?? defaultResolveTemplate,
       gateManualStages: options.gateManualStages ?? false,
+      agentProfileResolver: async (projectId, stageId) => {
+        const chain = await agentProfileSource(projectId, stageId);
+        return resolveAgentProfile(chain, agentProfileStore.catalogRecord());
+      },
     });
   } else {
     flowEngine = new FlowEngineImpl(flowEngineOptions);
@@ -440,6 +466,7 @@ export async function assemble(options: AssembleOptions = {}): Promise<ComposedR
     observability,
     toolExecutor,
     org,
+    agentProfileStore,
     templateRepository: repository,
     auditRepository,
     qualityArchive,

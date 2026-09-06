@@ -37,6 +37,11 @@ export default defineConfig({
       path: '/teams',
       component: './Teams',
     },
+    {
+      name: 'Agent 配置',
+      path: '/agent-profiles',
+      component: './AgentProfile',
+    },
     // 「看板」已并入需求详情「看板」Tab（按需求展示流程总览）
     // 「审批台」已并入需求详情「阶段评审」Tab（按需求查询阶段人工把关）
     {

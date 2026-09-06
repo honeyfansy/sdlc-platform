@@ -98,6 +98,12 @@ import { buildExecutionPlan, isStageReady, type ExecutionPlan } from './template
 import type { PipelineStateStore } from './pipeline-state-store.js';
 import type { AuditRecord, AuditRepository } from './audit-repository.js';
 import type { ValidationHistory, ValidationRecord } from './validation-history.js';
+import {
+  resolveAgentProfile,
+  type AgentProfileChain,
+  type AgentProfileDefinition,
+  type AgentProfileResolution,
+} from './agent-profile.js';
 
 /** 引擎构造注入项（除 6 个服务接口外，含可覆写的 namespace / 模板解析 / 时钟，便于测试与多租户）。 */
 export interface FlowEngineOptions {
@@ -217,6 +223,17 @@ export interface FlowEngineOptions {
   resolveReworkLimits?: (
     stageId: string,
   ) => { maxRollbacks?: number; maxCrRejects?: number } | undefined;
+  /**
+   * Agent Profile 源（段 A）：给定 projectId + stageId，返回单值选择链
+   * （人工本次 / 需求×阶段 / 团队默认 / 全局默认）。缺省 undefined = 不解析
+   * （向后兼容，sidecar 回落 env 全局默认）。
+   */
+  agentProfileSource?: (projectId: string, stageId: string) => Promise<AgentProfileChain | null>;
+  /**
+   * Agent Profile 目录：profileId → {agentId, modelId}。resolveAgentProfile 用它展开决议。
+   * 缺省 undefined = 无法展开（resolve 返回 null → 回落 env）。
+   */
+  agentProfileCatalog?: Record<string, AgentProfileDefinition>;
 }
 
 /** 运行中的 workflow 内存注册表（P1 模拟 Temporal workflow；集成阶段换真实执行体）。 */
@@ -274,6 +291,10 @@ export class FlowEngineImpl implements FlowEngine {
   private readonly stageOwnerSource:
     | ((stageId: string, projectId: string) => Promise<string | undefined>)
     | undefined;
+  private readonly agentProfileSource:
+    | ((projectId: string, stageId: string) => Promise<AgentProfileChain | null>)
+    | undefined;
+  private readonly agentProfileCatalog: Record<string, AgentProfileDefinition> | undefined;
   /** 校验历史记录 id 的进程内单调计数器（vh-<seq>，缺口⑤）。 */
   private validationSeq = 0;
 
@@ -301,6 +322,8 @@ export class FlowEngineImpl implements FlowEngine {
     this.resolveReworkLimits = options.resolveReworkLimits;
     this.stageSchemaSource = options.stageSchemaSource;
     this.stageOwnerSource = options.stageOwnerSource;
+    this.agentProfileSource = options.agentProfileSource;
+    this.agentProfileCatalog = options.agentProfileCatalog;
   }
 
   // =========================================================================
@@ -888,7 +911,10 @@ export class FlowEngineImpl implements FlowEngine {
       return null;
     }
     const artifacts = ctx.stageInputs.map((a) => a.uri);
-    const res = await this.hookRuntime.runHooks('pre', stageId, { artifacts });
+    const res = await this.hookRuntime.runHooks('pre', stageId, {
+      artifacts,
+      hookIds: cfg.prevHooks,
+    });
     if (res.ok) return null;
     return {
       status: 'GATE_BLOCKED',
@@ -911,7 +937,10 @@ export class FlowEngineImpl implements FlowEngine {
       return null;
     }
     const artifacts = result.artifacts.map((a) => a.uri);
-    const res = await this.hookRuntime.runHooks('post', stageId, { artifacts });
+    const res = await this.hookRuntime.runHooks('post', stageId, {
+      artifacts,
+      hookIds: cfg.postHooks,
+    });
     if (res.ok) return null;
     return {
       ...result,
@@ -1000,11 +1029,15 @@ export class FlowEngineImpl implements FlowEngine {
     });
     if (needsHuman) {
       // 先记录本轮产物（审查对象），再进入 needs-review（prevStatus 记录在状态机内）。
+      // S2：gitRef（develop 等 git 产物阶段的 GitLab 分支引用）随 state 一并落态，
+      // 保证 needs-review 人工评审能看到分支卡片；approve 后经状态机 spread 保留。
       const stored = await this.storeArtifacts(runtime, stageId, result.artifacts);
-      runtime.stages[stageId] = this.machine.enterNeedsReview(
-        { ...state, artifacts: stored },
-        now,
-      );
+      const reviewState: StageState = {
+        ...state,
+        artifacts: stored,
+        ...(result.gitRef !== undefined ? { gitRef: result.gitRef } : {}),
+      };
+      runtime.stages[stageId] = this.machine.enterNeedsReview(reviewState, now);
       const artifactId = result.artifacts[0]?.artifactId ?? `${runtime.projectId}:${stageId}`;
       await this.hitlOrchestrator.requestHumanGate({
         projectId: runtime.projectId,
@@ -1057,10 +1090,17 @@ export class FlowEngineImpl implements FlowEngine {
     }
 
     const stored = await this.storeArtifacts(runtime, stageId, result.artifacts);
-    const withArtifacts: StageState = { ...state, artifacts: stored };
+    // S2：gitRef（develop 等 git 产物阶段的 GitLab 分支引用）随 done 状态一并落态，
+    // artifacts=[] + gitRef —— 看板分支引用卡片的数据来源（gitRef 不进产物库）。
+    const withArtifacts: StageState = {
+      ...state,
+      artifacts: stored,
+      ...(result.gitRef !== undefined ? { gitRef: result.gitRef } : {}),
+    };
     runtime.stages[stageId] = this.machine.complete(withArtifacts, now);
     await this.emit(runtime, 'stage-end', stageId, 'done', {
       artifactCount: stored.length,
+      ...(ctx.agentProfile !== undefined ? { agentProfile: ctx.agentProfile } : {}),
     });
     await this.audit(runtime, { action: 'stage-done', actor: 'system', stageId });
     await this.persist(runtime); // done 落态快照外置
@@ -1135,9 +1175,10 @@ export class FlowEngineImpl implements FlowEngine {
           documents.push(
             ...docs.map((d) => ({ stageId: d.stageId, title: d.title, content: d.content })),
           );
-          // 缺口⑥/#6：从上游 architecture 阶段的文档解析「给 AI 的架构 schema」（ArchitectureSchema JSON），
+          // 缺口⑥/#6：从上游架构阶段的文档解析「给 AI 的架构 schema」（ArchitectureSchema JSON），
           // 直通 StageContext.archSchema（替代 sidecar 的 documents JSON 解析 hack）。
-          if (upstreamId === 'architecture' && archSchema === undefined) {
+          // 插件化 #4：架构阶段按节点 libraryRef/stageId 判定（isArchNode），不再写死字符串。
+          if (isArchNode(runtime.plan.nodes.get(upstreamId)) && archSchema === undefined) {
             for (const d of docs) {
               try {
                 const parsed = JSON.parse(d.content) as ArchitectureSchema;
@@ -1175,6 +1216,29 @@ export class FlowEngineImpl implements FlowEngine {
         // 负责人源不可用：静默降级。
       }
     }
+    // D3：当前运行阶段的负责人（stage assignment ownerIds[0]）→ StageContext.author。
+    // 身份模型（用户拍板）：commit 作者按**各阶段负责人**（develop → 开发负责人），不再
+    // 写死为架构负责人；author 缺省时 commit 作者回退 env DLC_COMMIT_AUTHOR_NAME / 兜底。
+    let stageAuthor: string | undefined;
+    if (this.stageOwnerSource !== undefined) {
+      try {
+        const owner = await this.stageOwnerSource(stageId, runtime.projectId);
+        if (owner !== undefined) stageAuthor = owner;
+      } catch {
+        // 负责人源不可用：静默降级（旁路，不阻断主流程）。
+      }
+    }
+    // 段 A：Agent Profile 决议（唯一决策点）——单值链解析出 {profileId, agentId, modelId}，
+    // 随 StageContext 下传 sidecar；无源/未命中 → 不设 agentProfile（sidecar 回落 env 默认）。
+    let agentProfile: AgentProfileResolution | null = null;
+    if (this.agentProfileSource !== undefined) {
+      try {
+        const chain = await this.agentProfileSource(runtime.projectId, stageId);
+        agentProfile = resolveAgentProfile(chain, this.agentProfileCatalog);
+      } catch {
+        // profile 源不可用：静默降级（旁路，回落 env 默认）。
+      }
+    }
     return {
       projectId: runtime.projectId,
       // TODO(seams): 模板 stageId 为自由字符串，而 StageContext.stageId 收窄为阶段库
@@ -1184,6 +1248,8 @@ export class FlowEngineImpl implements FlowEngine {
       ...(documents.length > 0 ? { documents } : {}),
       ...(archSchema !== undefined ? { archSchema } : {}),
       ...(stageSchema !== undefined ? { stageSchema } : {}),
+      ...(stageAuthor !== undefined ? { author: stageAuthor } : {}),
+      ...(agentProfile !== null ? { agentProfile } : {}),
       traceId: traceIdFor(runtime.workflowId, stageId),
     };
   }
@@ -1363,6 +1429,16 @@ function traceIdFor(workflowId: string, stageId: string | undefined): string {
 function isCrStage(node: StageNode | undefined): boolean {
   if (node === undefined) return false;
   return node.libraryRef === 'code-review' || node.stageId.includes('code-review');
+}
+
+/**
+ * 架构阶段判定（插件化 #4）：archSchema 来源不再写死 `stageId === 'architecture'`，
+ * 改为按节点 libraryRef/stageId 判定（与 isCrStage 同款数据驱动），新架构类阶段只需
+ * 声明 libraryRef='architecture' 即可成为 archSchema 来源，无需改核心。
+ */
+function isArchNode(node: StageNode | undefined): boolean {
+  if (node === undefined) return false;
+  return node.libraryRef === 'architecture' || node.stageId.includes('architecture');
 }
 
 /**
