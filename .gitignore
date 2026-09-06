@@ -12,3 +12,8 @@ __pycache__/
 # 观测事件落盘产物（运行时生成）
 events/
 packages/api/events/
+
+# 敏感物/过程工作区（兜底防误入库）
+keys/
+.docs-trash/
+.superpowers/

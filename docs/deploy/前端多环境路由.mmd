@@ -1,0 +1,10 @@
+flowchart TB
+    A["浏览器 / 研发"] -->|输入框输入 tag| B["前端 JS 种 cookie<br/>frontend_tag=tag 并刷新"]
+    B -->|所有请求自动带 cookie| C["router nginx"]
+    C -->|map 按 $cookie_frontend_tag 查表| D{"tag 是否合法"}
+    D -->|合法| E["分支前端 nginx<br/>Service 名 = tag 值"]
+    D -->|非法 / 缺失| F["基线前端 nginx<br/>Service 名 = t2"]
+
+    style D fill:#fff3e0,stroke:#e65100
+    style E fill:#e3f2fd,stroke:#1565c0
+    style F fill:#e8f5e9,stroke:#2e7d32
