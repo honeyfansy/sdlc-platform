@@ -23,11 +23,13 @@ const PROJECT = 'engine-audit-001';
 
 let pool: pg.Pool;
 
-function approveDecision(requestId: string) {
+function approveDecision(requestId: string, opts: { stageId?: string } = {}) {
   return {
     requestId,
     projectId: PROJECT,
-    stageId: 'develop',
+    // ADR-002（commit 021ad62）：缺省 develop（历史调用不变）；收口 test-case 阻断式
+    // human-gate 时显式传 stageId: 'test-case'。
+    stageId: opts.stageId ?? 'develop',
     decision: {
       decision: 'approve' as const,
       reviewer: 'u1',
@@ -67,8 +69,13 @@ describe('FlowEngineImpl 注入 PostgresAuditRepository（审计链落库）', (
     expect(ws.actor).toBe('system');
     expect(ws.stageId).toBeUndefined();
 
-    // approve 放行 develop → test 被门禁拦截 blocked
+    // approve 放行 develop → needs-review 收口 done，code-review 推进 done；
+    // test-case 仍是阻断式 needs-review（ADR-002/commit 021ad62），test 尚未执行。
     await h.engine.submitDecision(approveDecision('aud-ap-1'));
+    expect(h.engine.getPipeline(PROJECT).stages.develop?.status).toBe('done');
+    // 先收口 test-case，test 阶段才真正执行并撞上门禁 block —— stage-blocked 审计记录
+    // 由此产生，这一步不能省（否则 test 停在 pending，门禁 block 无从触发）。
+    await h.engine.submitDecision(approveDecision('aud-ap-1-tc', { stageId: 'test-case' }));
     expect(h.engine.getPipeline(PROJECT).stages.test?.status).toBe('blocked');
 
     // 解除门禁 → retry-stage 重跑 test → done → document 推进
@@ -128,6 +135,10 @@ describe('FlowEngineImpl 注入 PostgresAuditRepository（审计链落库）', (
     try {
       // 全 DAG 跑到 done：每次 audit 都抛，但状态转移/调度不受影响
       await h.engine.start({ projectId: PROJECT });
+      // ADR-002（commit 021ad62）：默认模板 test-case 阻断式 human-gate —— start 返回时
+      // test/document 停在 pending。audit 故障旁路同样不阻断 submitDecision（audit() 内部
+      // try/catch），approve 收口 test-case 后全 DAG 才推进 done。
+      await h.engine.submitDecision(approveDecision('aud-tc-bypass', { stageId: 'test-case' }));
       const pipeline = h.engine.getPipeline(PROJECT);
       for (const [stageId, state] of Object.entries(pipeline.stages)) {
         expect(state.status, `${stageId} 应 done`).toBe('done');

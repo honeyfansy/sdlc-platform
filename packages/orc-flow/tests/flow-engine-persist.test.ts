@@ -22,11 +22,13 @@ const PROJECT = 'engine-persist-001';
 
 let pool: pg.Pool;
 
-function approveDecision(requestId: string) {
+function approveDecision(requestId: string, opts: { stageId?: string } = {}) {
   return {
     requestId,
     projectId: PROJECT,
-    stageId: 'develop',
+    // ADR-002（commit 021ad62）：缺省 develop（历史调用不变）；收口 test-case 阻断式
+    // human-gate 时显式传 stageId: 'test-case'。
+    stageId: opts.stageId ?? 'develop',
     decision: {
       decision: 'approve' as const,
       reviewer: 'u1',
@@ -53,12 +55,16 @@ describe('FlowEngineImpl 注入 PostgresPipelineStateStore（状态外置落库�
     const store = new PostgresPipelineStateStore(pool);
     const h = createHarness({ pipelineStateStore: store });
     await h.engine.start({ projectId: PROJECT });
+    // ADR-002（commit 021ad62）：默认模板 test-case 配阻断式 human-gate —— SUCCESS 也先落
+    // needs-review，start 返回时 test/document 仍停在 pending。先 approve 收口 test-case，
+    // 全 DAG 才推进 done；随后 load 读到的是全 done 终态快照。
+    await h.engine.submitDecision(approveDecision('eng-ap-full', { stageId: 'test-case' }));
 
     const loaded = await store.load(PROJECT);
     expect(loaded).toBeDefined();
     expect(loaded!.projectId).toBe(PROJECT);
     expect(loaded!.templateRef).toEqual({ id: 'dlc/default-flow', version: 'v1.0.0' });
-    // await 语义：start 返回前最后一次落态已写库，与引擎内存快照一致
+    // await 语义：每次落态（start 与 approve 收口后）都已写库，load 与引擎内存快照一致
     expect(loaded).toEqual(h.engine.getPipeline(PROJECT));
     for (const [stageId, state] of Object.entries(loaded!.stages)) {
       expect(state.status, `${stageId} 应 done`).toBe('done');
@@ -71,17 +77,31 @@ describe('FlowEngineImpl 注入 PostgresPipelineStateStore（状态外置落库�
     h.tool.queues.set('develop', [needsReviewResult('develop'), successResult('develop')]);
     await h.engine.start({ projectId: PROJECT });
 
-    // 中间态：develop 挂起 needs-review，下游 test/document 未推进 —— 快照应如实反映
+    // 中间态：develop 挂起 needs-review（工具 NEEDS_REVIEW，非阻断），test-case 走阻断式
+    // human-gate（ADR-002/commit 021ad62）也落 needs-review —— 下游 test/document 未推进，
+    // 快照应如实反映两路 needs-review。
     const mid = await store.load(PROJECT);
     expect(mid!.stages.develop?.status).toBe('needs-review');
     expect(mid!.stages.develop?.prevStatus).toBe('in-progress');
+    expect(mid!.stages['test-case']?.status).toBe('needs-review');
     expect(mid!.stages.test?.status).toBe('pending');
-    expect(h.hitl.requests.length).toBe(1);
+    // 两路 HITL 请求并存（develop 非阻断 + test-case 阻断式 human-gate）—— 按 stageId 精确断言
+    expect(h.hitl.requests.filter((r) => r.stageId === 'develop')).toHaveLength(1);
+    expect(h.hitl.requests.filter((r) => r.stageId === 'test-case')).toHaveLength(1);
+    expect(h.hitl.requests.find((r) => r.stageId === 'develop')?.blocking).toBe(false);
+    expect(h.hitl.requests.find((r) => r.stageId === 'test-case')?.blocking).toBe(true);
 
-    // 人工放行 develop
+    // 第一拍：人工放行 develop → needs-review 收口 done，code-review 推进 done；
+    // test-case 仍是阻断式 needs-review，test/document 未到。
     await h.engine.submitDecision(approveDecision('eng-ap-1'));
+    expect(h.engine.getPipeline(PROJECT).stages.develop?.status).toBe('done');
+    expect(h.engine.getPipeline(PROJECT).stages['test-case']?.status).toBe('needs-review');
+    expect(h.engine.getPipeline(PROJECT).stages.test?.status).toBe('pending');
 
-    // 终态：approve → develop done → 下游推进全 done —— 快照外置完成
+    // 第二拍：收口 test-case → test/document 继续流转全 done
+    await h.engine.submitDecision(approveDecision('eng-tc-1', { stageId: 'test-case' }));
+
+    // 终态：两路收口后全 done —— 快照外置完成
     const final = await store.load(PROJECT);
     expect(final!.stages.develop?.status).toBe('done');
     expect(final!.stages.test?.status).toBe('done');
@@ -95,6 +115,9 @@ describe('FlowEngineImpl 注入 PostgresPipelineStateStore（状态外置落库�
     h.tool.queues.set('develop', [needsReviewResult('develop'), successResult('develop')]);
     await h.engine.start({ projectId: PROJECT });
     await h.engine.submitDecision(approveDecision('eng-ap-2'));
+    // ADR-002（commit 021ad62）：test-case 阻断式 human-gate —— approve 收口后
+    // test/document 才推进 done，落库终态为全 done（重启后从 DB 读到全 done）。
+    await h.engine.submitDecision(approveDecision('eng-tc-2', { stageId: 'test-case' }));
 
     // 模拟 api 重启：新连接池 + 新 store 实例（无任何内存状态），从 DB 恢复读模型
     const pool2 = new pg.Pool({ connectionString: TEST_DATABASE_URL });
