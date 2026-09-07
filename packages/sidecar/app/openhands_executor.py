@@ -3,7 +3,7 @@
 架构（方案 B：Agent Server REST，2026-08-30 定案）：
 - Agent Server 独立容器（Docker ``agent-canvas --backend-only``），自带 Python 3.12 + 沙箱；
 - 边车（本进程）用同步 ``httpx.Client`` 调其 REST API，**不 import openhands.sdk**（边车保持 Python 3.10）；
-- LLM 走 LiteLLM 抽象（``openai/deepseek-v4-pro#oai`` + ``base_url`` 指向 8787 网关的 OpenAI 兼容端点）；
+- LLM 走 LiteLLM 抽象（``openai/deepseek-v4-pro#oai`` + ``base_url`` 指向 LLM 网关的 OpenAI 兼容端点）；
 - agent 用 FileEditorTool + TerminalTool 在 workspace 里真实读写文件（多步工具调用、事件流、hooks 门禁）。
 
 REST 流程（PoC 已实测）：
@@ -15,7 +15,7 @@ REST 流程（PoC 已实测）：
 鉴权：``X-Session-API-Key`` 头（Agent Server 侧 ``OH_SESSION_API_KEYS_0``）。
 
 配置（构造参数优先，其次环境变量）：
-- ``agent_server_base``   ← ``DLC_OPENHANDS_BASE``        （默认 http://localhost:8080）
+- ``agent_server_base``   ← ``DLC_OPENHANDS_BASE``        （默认 http://localhost:18081）
 - ``session_api_key``     ← ``DLC_OPENHANDS_API_KEY``     （默认 dlc-dev-key）
 - 通用 llm/工作区配置（``llm_*`` / ``workspace_base`` / ``read_only`` / ``sandbox_root``）
   由基类 :class:`~app.http_agent_executor.HttpAgentExecutor` 承接。
@@ -31,10 +31,12 @@ from __future__ import annotations
 import logging
 import os
 import time
+from datetime import datetime, timezone
 from pathlib import Path
 
 import httpx
 
+from .agent_trace import append_trace
 from .http_agent_executor import (
     HttpAgentExecutor,
     OpenHandsError,
@@ -45,7 +47,7 @@ from .ci_build import run_build  # noqa: F401  # 测试 monkeypatch 目标（app
 
 logger = logging.getLogger(__name__)
 
-_DEFAULT_AGENT_SERVER = "http://localhost:8080"
+_DEFAULT_AGENT_SERVER = "http://localhost:18081"
 _DEFAULT_SESSION_KEY = "dlc-dev-key"
 _POLL_INTERVAL_S = 3
 # AI 单阶段（OpenHands agent 多轮工具调用）常超 10 分钟；与 Temporal activity（30m）
@@ -79,6 +81,7 @@ class OpenHandsExecutor(HttpAgentExecutor):
         workspace_base: str | os.PathLike | None = None,
         sandbox_root: str | os.PathLike | None = None,
         read_only: bool | None = None,
+        traces_dir: str | os.PathLike | None = None,
         client: httpx.Client | None = None,
     ) -> None:
         super().__init__(
@@ -90,6 +93,7 @@ class OpenHandsExecutor(HttpAgentExecutor):
             workspace_base=workspace_base,
             sandbox_root=sandbox_root,
             read_only=read_only,
+            traces_dir=traces_dir,
             client=client,
         )
         self.base_url = (
@@ -178,11 +182,38 @@ class OpenHandsExecutor(HttpAgentExecutor):
                 raise OpenHandsError(
                     f"查询 conversation 失败 HTTP {resp.status_code}: {resp.text[:200]}"
                 )
-            status = resp.json().get("execution_status", "idle")
+            body = resp.json()
+            status = body.get("execution_status", "idle")
+            # 弱观测/日志：每次轮询把 conversation 完整响应追加到本地 JSONL
+            # （旁路，写失败不阻断）。这是「LLM 级过程日志」的落点——若 agent-canvas
+            # 响应含事件/轨迹字段会一并保留；完整 per-step 事件流（/events/search）
+            # 为后续增强点，接入后仍在同一文件续写。
+            append_trace(
+                self.traces_dir,
+                cid,
+                {
+                    "type": "conversation_poll",
+                    "conversation_id": cid,
+                    "execution_status": status,
+                    "raw": body,
+                    "timestamp": datetime.now(timezone.utc).isoformat(),
+                },
+            )
             if status in ("finished", "completed", "stopped", "error", "idle"):
                 if status == "idle":
                     time.sleep(_POLL_INTERVAL_S)
                     continue
+                append_trace(
+                    self.traces_dir,
+                    cid,
+                    {
+                        "type": "conversation_terminal",
+                        "conversation_id": cid,
+                        "execution_status": status,
+                        "elapsed_s": round(time.monotonic() - (deadline - _MAX_WAIT_S), 3),
+                        "timestamp": datetime.now(timezone.utc).isoformat(),
+                    },
+                )
                 return status
             time.sleep(_POLL_INTERVAL_S)
         raise OpenHandsError(f"等待 agent 完成超时（>{_MAX_WAIT_S}s）")

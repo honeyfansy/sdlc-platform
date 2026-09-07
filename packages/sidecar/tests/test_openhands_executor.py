@@ -84,6 +84,7 @@ def _executor(client: _FakeClient, tmp_path, **kw) -> OpenHandsExecutor:
     # 测试默认：重试 2 次 + 零退避延迟（不拖慢测试）；用例可覆盖（如退避调度测试）。
     kw.setdefault("llm_retries", 2)
     kw.setdefault("retry_base_delay_s", 0.0)
+    kw.setdefault("traces_dir", tmp_path / "agent-traces")
     return OpenHandsExecutor(
         agent_server_base="http://oh:8080",
         session_api_key="test-key",
@@ -142,7 +143,13 @@ def test_execute_skips_dotgit(tmp_path):
 
 def test_execute_llm_api_key_missing_returns_failed(tmp_path):
     client = _FakeClient()
-    exe = OpenHandsExecutor(agent_server_base="http://oh:8080", llm_api_key=None, workspace_base=tmp_path, client=client)
+    exe = OpenHandsExecutor(
+        agent_server_base="http://oh:8080",
+        llm_api_key=None,
+        workspace_base=tmp_path,
+        traces_dir=tmp_path / "agent-traces",
+        client=client,
+    )
     result = exe.execute(_context(), _config(), CONVERSATION_ID)
     assert result.status == Status1.FAILED
     assert result.failure.code == "OPENHANDS_FAILED"
@@ -318,3 +325,68 @@ def test_wait_poll_http_500_retried(tmp_path):
     polls = [c for c in client.calls if c["method"] == "GET" and c["url"].endswith(CONVERSATION_ID)]
     assert len(polls) == 2  # 500 → 重试 → 200
     assert result.metrics.retries == 1
+
+
+# --------------------------------------------------------------------------
+# 弱观测/日志（agent 执行轨迹回收，不依赖 Langfuse）
+# --------------------------------------------------------------------------
+
+
+def test_execute_writes_agent_trace_jsonl(tmp_path):
+    """执行轨迹（run_start + 轮询快照 + 终态）append-only 落本地 JSONL。"""
+    client = _FakeClient()
+    client.set("POST", "/api/conversations", _FakeResponse(201, {"conversation_id": CONVERSATION_ID}))
+    client.set("POST", "/api/conversations/%s/run" % CONVERSATION_ID, _FakeResponse(200, {}))
+    client.set("GET", "/api/conversations/%s" % CONVERSATION_ID, _FakeResponse(200, {"execution_status": "finished"}))
+
+    exe = _executor(client, tmp_path)
+    ws = tmp_path / CONVERSATION_ID
+    ws.mkdir(parents=True, exist_ok=True)
+    (ws / "main.py").write_bytes(b"print('hi')\n")
+
+    result = exe.execute(_context("develop"), _config(), CONVERSATION_ID)
+    assert result.status == Status1.SUCCESS
+
+    trace_file = tmp_path / "agent-traces" / f"{CONVERSATION_ID}.jsonl"
+    assert trace_file.exists()
+    lines = [
+        json.loads(ln)
+        for ln in trace_file.read_text(encoding="utf-8").splitlines()
+        if ln.strip()
+    ]
+    types = [e["type"] for e in lines]
+    assert types[0] == "run_start"
+    assert "conversation_poll" in types
+    assert "conversation_terminal" in types
+
+    start = lines[0]
+    assert start["project_id"] == "proj-x"
+    assert start["stage_id"] == "develop"
+    assert start["conversation_id"] == CONVERSATION_ID
+    assert start["executor"] == "openhands"
+    assert start["llm_model"]  # 模型名记录（LLM 级归因）
+
+    term = next(e for e in lines if e["type"] == "conversation_terminal")
+    assert term["execution_status"] == "finished"
+    assert term["elapsed_s"] >= 0
+
+
+def test_trace_write_failure_is_bypass(tmp_path):
+    """旁路原则：trace 目录写失败（被普通文件占位）不阻断主流程，执行仍 SUCCESS。"""
+    client = _FakeClient()
+    client.set("POST", "/api/conversations", _FakeResponse(201, {"conversation_id": CONVERSATION_ID}))
+    client.set("POST", "/api/conversations/%s/run" % CONVERSATION_ID, _FakeResponse(200, {}))
+    client.set("GET", "/api/conversations/%s" % CONVERSATION_ID, _FakeResponse(200, {"execution_status": "finished"}))
+
+    # traces_dir 指向一个已存在的普通文件：mkdir(parents=True, exist_ok=True) 抛
+    # FileExistsError（OSError）→ append_trace 捕获并旁路，不抛、不阻断。
+    blocker = tmp_path / "blocker"
+    blocker.write_text("x", encoding="utf-8")
+
+    exe = _executor(client, tmp_path, traces_dir=blocker)
+    ws = tmp_path / CONVERSATION_ID
+    ws.mkdir(parents=True, exist_ok=True)
+    (ws / "main.py").write_bytes(b"print('hi')\n")
+
+    result = exe.execute(_context("develop"), _config(), CONVERSATION_ID)
+    assert result.status == Status1.SUCCESS  # 写失败不阻断执行

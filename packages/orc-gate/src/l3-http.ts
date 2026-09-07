@@ -2,12 +2,12 @@
  * @dlc/orc-gate — M-ORC-02 门禁编排：L3 真实 LLM 评估器（HttpLlmEvaluator，任务 #5）。
  *
  * 把 L3 评估从确定性 MockEvaluator 升级为真实 LLM 评估：通过 OpenAI 兼容
- * `/chat/completions` 调 LLM 网关（缺省 http://127.0.0.1:8787/v1，与 deploy/.env.example
+ * `/chat/completions` 调 LLM 网关（缺省 https://llm-cn.pkfare-inc.com/v1，与 deploy/.env.example
  * 的 `DLC_LLM_*` 约定同源），把 L3EvaluationInput（阶段/产物/门禁上下文）组织成 prompt，
  * 要求 LLM 返回结构化 JSON（score 0-100 / risk low|medium|high / flagged / reasoning）。
  *
  * 配置（全部可注入/读 env，绝不写死 secret、绝不落盘）：
- *   - baseUrl —— LLM 网关 base（缺省 http://127.0.0.1:8787/v1；env DLC_LLM_BASE_URL 可覆盖）
+ *   - baseUrl —— LLM 网关 base（缺省 https://llm-cn.pkfare-inc.com/v1；env DLC_LLM_BASE_URL 可覆盖）
  *   - model   —— 模型名（缺省 deepseek-v4-pro#oai；env DLC_LLM_MODEL 可覆盖）
  *   - apiKey  —— 网关鉴权 token（缺省读 env DLC_LLM_API_KEY，无缺省值）
  *
@@ -28,8 +28,8 @@
 import type { L3Evaluation, L3EvaluationInput, L3Evaluator } from './types.js';
 import { MockEvaluator, MOCK_MODEL } from './l3.js';
 
-/** LLM 网关缺省 base（OpenAI 兼容 /v1；本机 LiteLLM 网关，与 plugin-runtime gate-l3 provider-llm 同源）。 */
-export const DEFAULT_L3_LLM_BASE_URL = 'http://127.0.0.1:8787/v1';
+/** LLM 网关缺省 base（OpenAI 兼容 /v1）。 */
+export const DEFAULT_L3_LLM_BASE_URL = 'https://llm-cn.pkfare-inc.com/v1';
 /** 缺省模型（与 deploy/.env.example 的 DLC_LLM_MODEL 一致）。 */
 export const DEFAULT_L3_LLM_MODEL = 'deepseek-v4-pro#oai';
 /** 评估提示词版本（F-406 门禁元指标，防评估器漂移）。 */
@@ -42,7 +42,7 @@ const SCORE_MIN = 0;
 
 /** HttpLlmEvaluator 构造选项（全部可选，缺省读 env / 用常量缺省）。 */
 export interface HttpLlmEvaluatorOptions {
-  /** LLM 网关 base（缺省 http://127.0.0.1:8787/v1；env DLC_LLM_BASE_URL 可覆盖） */
+  /** LLM 网关 base（缺省 https://llm-cn.pkfare-inc.com/v1；env DLC_LLM_BASE_URL 可覆盖） */
   baseUrl?: string;
   /** 模型名（缺省 deepseek-v4-pro#oai；env DLC_LLM_MODEL 可覆盖） */
   model?: string;

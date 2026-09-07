@@ -7,8 +7,7 @@
  * 要求 LLM 返回结构化 JSON（score 0-100 / risk low|medium|high / flagged / reasoning）。
  *
  * 配置全部从 env 读取，绝不写死 secret、绝不落盘：
- *   - DLC_LLM_BASE_URL   —— LLM 网关 base（缺省 http://127.0.0.1:8787/v1，即本机 LiteLLM
- *                           网关；容器内访问宿主可设 http://host.docker.internal:8787/v1）
+ *   - DLC_LLM_BASE_URL   —— LLM 网关 base（缺省 https://llm-cn.pkfare-inc.com/v1）
  *   - DLC_LLM_API_KEY    —— 网关鉴权 token（无缺省值；未配置 → 优雅降级，绝不伪造）
  *   - DLC_LLM_MODEL      —— 模型名（缺省 deepseek-v4-pro#oai，与 deploy/.env.example 一致）
  *
@@ -28,8 +27,8 @@ import type { Context } from '@deepseek-ai/cordis'
 import type { L3Evaluation, L3EvaluationInput } from '@dlc/orc-gate'
 import { GateL3Evaluator } from './definition.js'
 
-/** LLM 网关缺省 base（OpenAI 兼容 /v1；本机 LiteLLM 网关）。 */
-const DEFAULT_BASE_URL = 'http://127.0.0.1:8787/v1'
+/** LLM 网关缺省 base（OpenAI 兼容 /v1）。 */
+const DEFAULT_BASE_URL = 'https://llm-cn.pkfare-inc.com/v1'
 /** 缺省模型（与 deploy/.env.example 的 DLC_LLM_MODEL 一致；pro tool calling 正常）。 */
 const DEFAULT_MODEL = 'deepseek-v4-pro#oai'
 /** 评估提示词版本（F-406 门禁元指标，防评估器漂移）。 */

@@ -55,6 +55,7 @@ def _executor(client=None, tmp_path=None, **kw) -> OpenHandsExecutor:
         session_api_key="test-key",
         llm_api_key="test-llm-key",
         workspace_base=workspace_base,
+        traces_dir=(tmp_path / "agent-traces") if tmp_path is not None else None,
         client=client,
         **kw,
     )

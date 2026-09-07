@@ -23,13 +23,16 @@ TRACE_ID = "0123456789abcdef0123456789abcdef"
 
 
 @pytest.fixture(autouse=True)
-def _mock_executor_for_contract_tests(monkeypatch):
+def _mock_executor_for_contract_tests(monkeypatch, tmp_path):
     """HTTP 契约测试显式启用 MockExecutor（#1 默认真 AI 后，mock 仅显式 ``DLC_EXECUTOR=mock`` 启用）。
 
     契约测试需要确定性产物与四值业务状态，故统一走 mock；执行器工厂单测在用例体内
     显式覆盖 env（删除/设置），不受本 fixture 影响（用例体内操作后执行）。
     """
     monkeypatch.setenv("DLC_EXECUTOR", "mock")
+    # 契约测试若经 agentProfile 显式走 openhands（test_run_stage_accepts_agent_profile），
+    # 其 execute 会写执行轨迹日志；重定向到 tmp 防污染仓库 cwd 的 agent-traces/。
+    monkeypatch.setenv("DLC_AGENT_TRACES_DIR", str(tmp_path / "agent-traces"))
 
 
 def _valid_payload(**overrides):

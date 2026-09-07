@@ -87,6 +87,7 @@ from ._contracts import (
     TestCodeIntent,
     Type,
 )
+from .agent_trace import append_trace
 from .executor import StageExecutor
 from .ci_build import (
     BUILD_SOURCE_DOC,
@@ -117,10 +118,10 @@ from .git_workspace import (
 logger = logging.getLogger(__name__)
 
 # 模型名带 openai/ 前缀 —— 供 agent-canvas 内部的 LiteLLM 客户端识别 provider；
-# LiteLLM 会剥掉 openai/，把 deepseek-v4-pro#oai 透传给 8787 网关（网关按此名注册 deployment）。
+# LiteLLM 会剥掉 openai/，把 deepseek-v4-pro#oai 透传给 LLM 网关（网关按此名注册 deployment）。
 # 不带 openai/ 前缀会报「LLM Provider NOT provided」；#oai 后缀不能丢（丢则 429 No deployments）。
 _DEFAULT_LLM_MODEL = "openai/deepseek-v4-pro#oai"  # pro：tool calling 正常；flash 会幻觉不调工具（PoC 实证）
-_DEFAULT_LLM_BASE_URL = "http://host.docker.internal:8787/v1"
+_DEFAULT_LLM_BASE_URL = "https://llm-cn.pkfare-inc.com/v1"
 _DEFAULT_WORKSPACE = "openhands-workspace"
 _DEFAULT_SANDBOX_ROOT = "/tmp/dlc-sandbox"  # G-16 沙箱可写根（默认）
 _SANDBOX_ROOT_ENV = "DLC_SANDBOX_ROOT"
@@ -276,9 +277,10 @@ class HttpAgentExecutor(StageExecutor):
         workspace_base: str | os.PathLike | None = None,
         sandbox_root: str | os.PathLike | None = None,
         read_only: bool | None = None,
+        traces_dir: str | os.PathLike | None = None,
         client: httpx.Client | None = None,
     ) -> None:
-        self.llm_model = llm_model or os.environ.get("DLC_LLM_MODEL") or _DEFAULT_LLM_MODEL
+        self.llm_model = llm_model or os.environ.get("DLC_OPENHANDS_LLM_MODEL") or _DEFAULT_LLM_MODEL
         self.llm_base_url = (
             llm_base_url
             or os.environ.get("DLC_OPENHANDS_LLM_BASE_URL")
@@ -308,6 +310,13 @@ class HttpAgentExecutor(StageExecutor):
         self.read_only = self._resolve_read_only(read_only)
         self.sandbox_root = Path(
             sandbox_root or os.environ.get(_SANDBOX_ROOT_ENV) or _DEFAULT_SANDBOX_ROOT
+        )
+        # agent 执行轨迹日志目录（弱观测/日志，非 Langfuse）：默认 agent-traces/，
+        # 可 DLC_AGENT_TRACES_DIR 覆盖；容器部署挂卷到共享目录（见 docker-compose.scale.yml）。
+        self.traces_dir = Path(
+            traces_dir
+            or os.environ.get("DLC_AGENT_TRACES_DIR")
+            or "agent-traces"
         )
         self._client = client  # 测试注入点
 
@@ -351,6 +360,22 @@ class HttpAgentExecutor(StageExecutor):
     ) -> StageResult:
         started = time.monotonic()
         self._retries_used = 0  # Phase 4：每次执行重置退避重试计数（Metrics.retries）
+        # 弱观测/日志：agent 执行轨迹起点（旁路，写失败不阻断）。对应架构报告 §6「对话事件
+        # （OpenHands 事件流）→ 边车本地 JSONL」；LLM 级过程由子类 _wait 轮询快照续写。
+        append_trace(
+            self.traces_dir,
+            conversation_id,
+            {
+                "type": "run_start",
+                "conversation_id": conversation_id,
+                "project_id": context.projectId,
+                "stage_id": context.stageId.value,
+                "goal_ref": context.goalRef,
+                "executor": self.executor_name,
+                "llm_model": self.llm_model,
+                "timestamp": datetime.now(timezone.utc).isoformat(),
+            },
+        )
         if not self.llm_api_key:
             return self._failure("DLC_LLM_API_KEY 未配置，无法调用 LLM", started)
 

@@ -95,6 +95,7 @@ def _executor(client: _FakeClient, tmp_path, **kw) -> OpenHandsExecutor:
         llm_api_key="test-llm-key",
         workspace_base=tmp_path / "workspace",
         sandbox_root=tmp_path / "sandbox",
+        traces_dir=tmp_path / "agent-traces",
         client=client,
         **kw,
     )

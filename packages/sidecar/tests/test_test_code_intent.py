@@ -98,6 +98,7 @@ def _executor(tmp_path: Path) -> OpenHandsExecutor:
         session_api_key="test-key",
         llm_api_key="test-llm-key",
         workspace_base=tmp_path / "work",
+        traces_dir=tmp_path / "agent-traces",
         client=_happy_client(),
     )
 
