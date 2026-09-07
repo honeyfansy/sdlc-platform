@@ -129,3 +129,4 @@ BHS = 100 - (Rf × 15 + Rb × 20 + Rh × 30 + S × 5 + T × 2)
 - BHS 定义：`docs/design/bhs-definition.md`
 - 项目章程：`docs/design/项目章程-ai-dlc-l2打包项目.md`
 - 各阶段详细设计：见 `docs/design/` 内 FR-01、SK04、需求文档、架构设计、接缝设计等
+- 环境类已知问题：DSH GUI「历史加载失败：The user aborted a request.（internal）」根因与修复见 `docs/deploy/DSH-历史加载失败-超时修复.md`

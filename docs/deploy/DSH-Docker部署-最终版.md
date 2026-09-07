@@ -89,6 +89,14 @@ ENV PATH="${PNPM_HOME}:${PATH}"
 RUN npm install -g pnpm@8.15.9 \
     && pnpm add -g @deepseek-ai/dsh@0.1.1-rc.2
 
+# 前端 RPC 超时调长：历史加载 30s -> 120s；WebSocket 建连 3s -> 10s
+# （VPN 慢网时 session.history 会超 30s 被浏览器主动 abort，报「历史加载失败：The user aborted a request.(internal)」
+#   详见同目录 DSH-历史加载失败-超时修复.md）
+RUN find /usr/local/share/pnpm/global/5/.pnpm \
+        -path '*dsh-client-connection*/lib/client.js' -exec sed -i \
+          -e 's/DEFAULT_TIMEOUT_MS = 3e4/DEFAULT_TIMEOUT_MS = 12e4/' \
+          -e 's/streamOpenTimeoutMs: 3e3/streamOpenTimeoutMs: 1e4/' {} +
+
 COPY nginx.conf /etc/nginx/nginx.conf
 
 RUN mkdir -p /etc/nginx/certs \
