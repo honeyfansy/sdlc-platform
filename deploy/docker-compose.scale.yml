@@ -51,6 +51,12 @@ services:
       DLC_LLM_MODEL: ${DLC_LLM_MODEL:-deepseek-v4-pro#oai}
       DLC_LLM_API_KEY: ${DLC_LLM_API_KEY:-}
       DLC_SESSION_SECRET: ${DLC_SESSION_SECRET:-dev-secret-change-me}
+      # 钉钉登录/通讯录同步（缺一不可，否则 /api/v1/auth/dingtalk/* 返回 503 ConfigMissing）。
+      # DINGTALK_APP_KEY=Client ID(原 AppKey)；DINGTALK_APP_SECRET=Client Secret(原 AppSecret)；
+      # DINGTALK_CORP_ID=企业 corpId。回调地址无需配置（按请求 Host 动态推导）。
+      DINGTALK_APP_KEY: ${DINGTALK_APP_KEY:-}
+      DINGTALK_APP_SECRET: ${DINGTALK_APP_SECRET:-}
+      DINGTALK_CORP_ID: ${DINGTALK_CORP_ID:-}
     ports:
       - "${API_PORT:-3000}:3000"
     deploy:
