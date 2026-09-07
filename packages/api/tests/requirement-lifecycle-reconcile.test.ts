@@ -120,11 +120,10 @@ describe('需求 lifecycle 读侧对账', () => {
     expect(start.statusCode).toBe(200);
 
     const list = await app.inject({ method: 'GET', url: '/api/v1/requirements' });
-    const page = list.json() as {
-      items: { id: string; lifecycle: string; currentStage?: string }[];
-      total: number;
-    };
-    const req = page.items.find((r) => r.id === reqId);
+    // 不带分页参数 → 全量数组 Requirement[]（旧行为，向后兼容 getRequirements）
+    const req = (list.json() as { id: string; lifecycle: string; currentStage?: string }[]).find(
+      (r) => r.id === reqId,
+    );
     expect(req?.lifecycle).toBe('active');
     expect(req?.currentStage).toBe('prepare');
   });
@@ -139,13 +138,39 @@ describe('需求 lifecycle 读侧对账', () => {
     }
 
     const list = await app.inject({ method: 'GET', url: '/api/v1/requirements' });
-    const page = list.json() as {
-      items: { id: string; lifecycle: string; currentStage?: string }[];
-      total: number;
-    };
-    const req = page.items.find((r) => r.id === reqId);
+    // 不带分页参数 → 全量数组 Requirement[]（全量路径同样做读侧对账）
+    const req = (list.json() as { id: string; lifecycle: string; currentStage?: string }[]).find(
+      (r) => r.id === reqId,
+    );
     expect(req?.lifecycle).toBe('done');
     expect(req?.currentStage).toBe('document');
+  });
+
+  it('列表双形态：不带分页参数 → Requirement[]；带 page/pageSize → {items,total,page,pageSize}', async () => {
+    // 不带任何分页参数 → 全量数组 Requirement[]（旧行为，前端 getRequirements 全量读取契约）
+    const raw = await app.inject({ method: 'GET', url: '/api/v1/requirements' });
+    expect(raw.statusCode).toBe(200);
+    const arr = raw.json() as { id: string; lifecycle: string }[];
+    expect(Array.isArray(arr)).toBe(true);
+    expect(arr.some((r) => r.id === reqId)).toBe(true);
+
+    // 带 page/pageSize（任一参数出现即分页形态）→ { items, total, page, pageSize }
+    // （主列表 getRequirementsPage 服务端分页契约；分页路径也做读侧对账）
+    const paged = await app.inject({ method: 'GET', url: '/api/v1/requirements?page=1&pageSize=10' });
+    expect(paged.statusCode).toBe(200);
+    const body = paged.json() as {
+      items: { id: string; lifecycle: string; currentStage?: string }[];
+      total: number;
+      page: number;
+      pageSize: number;
+    };
+    expect(Array.isArray(body.items)).toBe(true);
+    expect(body.page).toBe(1);
+    expect(body.pageSize).toBe(10);
+    expect(body.total).toBeGreaterThanOrEqual(1);
+    const hit = body.items.find((r) => r.id === reqId);
+    expect(hit?.lifecycle).toBe('done');
+    expect(hit?.currentStage).toBe('document');
   });
 
   it('读详情同样对账 → lifecycle=done（幂等）', async () => {

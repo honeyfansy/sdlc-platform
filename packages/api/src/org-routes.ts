@@ -714,12 +714,25 @@ export function registerOrgRoutes(app: FastifyInstance, deps: OrgRoutesDeps): vo
   // 需求
   // =========================================================================
 
+  // GET /api/v1/requirements 双形态（向后兼容）：
+  //   - 带分页参数（page / pageSize 任一出现）→ { items, total, page, pageSize }：
+  //     服务端分页（缺省 pageSize=20、上限 100），主列表 getRequirementsPage 走此形态；
+  //   - 不带任何分页参数 → 全量数组 Requirement[]（commit 69a8144 强制分页前的旧行为，
+  //     恢复 getRequirements 语义，供需要全量数据的小上下文使用）。
+  // 两种形态都支持 teamId 过滤，且都做读侧对账（reconcileRequirement：active 需求按
+  // 流程引擎进度回写 lifecycle/currentStage，全部 done/skipped → lifecycle=done）。
   app.get<{ Querystring: { teamId?: string; page?: string; pageSize?: string } }>(
     '/api/v1/requirements',
     async (request) => {
-      const page = Math.max(1, Number.parseInt(request.query.page ?? '1', 10) || 1);
-      const pageSize = Math.min(100, Math.max(1, Number.parseInt(request.query.pageSize ?? '20', 10) || 20));
-      const filter = { teamId: request.query.teamId };
+      const { teamId, page: pageRaw, pageSize: pageSizeRaw } = request.query;
+      if (pageRaw === undefined && pageSizeRaw === undefined) {
+        // 不带任何分页参数 → 全量数组（旧行为）。同样做读侧对账，与旧实现一致。
+        const list = await org.requirements.list({ teamId });
+        return Promise.all(list.map((req) => reconcileRequirement(req)));
+      }
+      const page = Math.max(1, Number.parseInt(pageRaw ?? '1', 10) || 1);
+      const pageSize = Math.min(100, Math.max(1, Number.parseInt(pageSizeRaw ?? '20', 10) || 20));
+      const filter = { teamId };
       const [rows, total] = await Promise.all([
         org.requirements.list({ ...filter, limit: pageSize, offset: (page - 1) * pageSize }),
         org.requirements.count(filter),
