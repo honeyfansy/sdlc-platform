@@ -51,7 +51,8 @@ git 集成（缺口⑧，见 ``app/git_workspace.py``）：**clone → checkout 
   **commit 失败只记日志不抛**（旁路，不阻断产物收集）；
 - 沙箱只读（readOnly）兼容：readOnly 模式**不 clone 不 commit**。
 
-CI 构建融入（缺口⑯，见 ``app/ci_build.py``）：develop/test（即 _CODE_STAGES）
+CI 构建融入（缺口⑯，见 ``app/ci_build.py``）：代码产物阶段（configured_code_stages /
+DLC_CODE_STAGES，缺省 develop/test）
 阶段在 AI 产物生成后按架构 schema（ArchitectureSchema.buildCommand）执行构建，
 失败（非零退出码）→ 契约 FAILED（failure.code='CI_BUILD_FAILED'）。
 
@@ -65,6 +66,7 @@ from __future__ import annotations
 import hashlib
 import logging
 import os
+import re
 import shutil
 import stat
 import time
@@ -142,7 +144,27 @@ _STAGE_TASKS = {
     "document": "文档归档：把前置阶段需归档的产物文档（准备、需求、架构/设计、用例、验收报告）整理成归档清单（archive/ 目录 + ARCHIVE.md 清单）；代码不归档（代码已在 develop 阶段提交 git）。",
 }
 _FALLBACK_TASK = "阶段产物生成：按 SDLC 阶段语义在 workspace 中完成实际工作。"
-_CODE_STAGES = ("develop", "test")
+# 代码产物阶段集合（CI 构建融入 + 产物 type=code 判定，缺口⑯）：可经 DLC_CODE_STAGES
+# （逗号/空白分隔）覆盖；缺省 develop/test（历史行为）。与 git 产物模式产码阶段集合
+# （git_workspace.configured_git_ref_stages / DLC_GIT_REF_STAGES，缺省 develop）是**两个
+# 正交概念**：前者=「该阶段产物是代码、要跑 build」；后者=「该阶段产物走 GitLab 分支引用」。
+# 例：test-case 若产出自动化工程，应加入 DLC_CODE_STAGES（产物当代码 + 跑 CI），是否走
+# git 引用另由 DLC_GIT_REF_STAGES + testCodeIntent=automation 双闸决定（ADR-002 两拍）。
+_CODE_STAGES_ENV = "DLC_CODE_STAGES"
+_DEFAULT_CODE_STAGES = ("develop", "test")
+
+
+def configured_code_stages() -> tuple[str, ...]:
+    """代码产物阶段集合：``DLC_CODE_STAGES``（逗号/空白分隔）→ tuple（小写去空格）。
+
+    缺省 ``("develop", "test")``（历史行为不变）；未配置/解析为空 → 回退缺省。
+    与 :func:`git_workspace.configured_git_ref_stages` 正交（见 _CODE_STAGES_ENV 注释）。
+    """
+    raw = os.environ.get(_CODE_STAGES_ENV, "").strip()
+    if not raw:
+        return _DEFAULT_CODE_STAGES
+    stages = tuple(s.strip().lower() for s in re.split(r"[,，\s]+", raw) if s.strip())
+    return stages or _DEFAULT_CODE_STAGES
 
 # 缺口⑮：doc 阶段归档提交的 commit message（归档文件随 doc 阶段提交）。
 _ARCHIVE_COMMIT_MSG = "docs(archive): 阶段文档归档"
@@ -476,13 +498,14 @@ class HttpAgentExecutor(StageExecutor):
             conversation_id,
             sandbox_root=self.sandbox_root if sandbox_dir is not None else None,
         )
-        # 缺口⑯：CI 构建融入 develop/test 阶段（_CODE_STAGES = develop/test）——
+        # 缺口⑯：CI 构建融入代码产物阶段（configured_code_stages / DLC_CODE_STAGES，
+        # 缺省 develop/test）——
         # AI 产物生成后按架构 schema buildCommand 执行构建，在**产物所在目录**执行
         # （非 readOnly 为 workspace，readOnly 为沙箱目录，产物与代码同处）。
         # 构建失败（非零退出码）→ 契约 FAILED（code='CI_BUILD_FAILED'，reason 含 stderr
         # 摘要，与 git clone 失败的折叠语义一致）；无 buildCommand → 跳过构建（不阻断）。
         # CD 暂不做（见 app/ci_build.py）。
-        if context.stageId.value in _CODE_STAGES:
+        if context.stageId.value in configured_code_stages():
             build_dir = sandbox_dir if sandbox_dir is not None else workspace_dir
             build_result = self._build_or_fail(context, build_dir, started)
             if build_result is not None:
@@ -894,7 +917,7 @@ class HttpAgentExecutor(StageExecutor):
                 continue
             content = path.read_bytes()
             digest = hashlib.sha256(content).hexdigest()
-            is_code = stage_value in _CODE_STAGES
+            is_code = stage_value in configured_code_stages()
             artifacts.append(
                 ArtifactRef(
                     artifactId=f"{self.executor_name}-{stage_value}-{digest[:12]}",
