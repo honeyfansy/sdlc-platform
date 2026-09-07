@@ -1,0 +1,15 @@
+# 镜像构建上下文裁剪：排除体积大/无关内容，加速 build 并保证容器内重新 install/build
+.git
+node_modules
+**/node_modules
+**/dist
+.tools
+.temporal-cli
+apps
+deploy
+docs
+events
+reports
+*.log
+**/*.pyc
+**/__pycache__

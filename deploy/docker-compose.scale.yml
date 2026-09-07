@@ -6,12 +6,10 @@
 #       服务，供 compose 单机/测试环境验证弹性伸缩；生产多副本/自动伸缩请走 K8s
 #       （deploy/k8s/hpa-example.yaml）—— 本文件是「compose 版多副本」的等价参考。
 #
-# ⚠️ 前置条件（Phase 2 容器化产物，尚未提交）：
-#     packages/api/Dockerfile、packages/sidecar/Dockerfile、packages/worker/Dockerfile，
-#     或用仓库已构建镜像（${API_IMAGE:-dlc-api:local} 等）。
-#     在补 Dockerfile 之前，多副本请用：
-#       - 本地进程：pm2 cluster / systemd（api/worker 无状态，多进程直接跑）；
-#       - 生产：k8s HPA（deploy/k8s/hpa-example.yaml）。
+# ⚠️ 前置条件：packages/{api,sidecar,worker}/Dockerfile 已提供（context=仓库根，本文件指定 dockerfile 路径）。
+#     也可用仓库已构建镜像（${API_IMAGE:-dlc-api:local} 等）跳过 build。
+#     本地联调仍可进程方式：pm2 cluster / systemd（api/worker 无状态）；
+#     生产多副本/自动伸缩走 k8s HPA（deploy/k8s/hpa-example.yaml）。
 #
 # 用法：
 #   docker compose -f docker-compose.mvp.yml -f docker-compose.scale.yml up -d \
@@ -31,26 +29,28 @@ services:
   api:
     image: ${API_IMAGE:-dlc-api:local}
     build:
-      context: ../packages/api
-      dockerfile: Dockerfile          # ⚠️ Phase 2 容器化产物，暂未提交；缺省用 ${API_IMAGE}
+      context: ..
+      dockerfile: packages/api/Dockerfile
     restart: always
     depends_on:
       postgres:
         condition: service_healthy
       temporal:
-        condition: service_healthy
+        condition: service_started
     environment:
       PORT: "3000"
       HOST: "0.0.0.0"
-      # 容器网络内用服务名互连；DATABASE_URL 指向 compose 的 postgres
-      DATABASE_URL: ${DATABASE_URL:-postgresql://dlc:dlc-dev-password@postgres:5432/dlc}
+      # 容器网络内用服务名互连；固定 postgres 服务名（.env 的 DATABASE_URL=127.0.0.1 是宿主进程用的，容器内不可用）
+      DATABASE_URL: postgresql://${POSTGRES_USER:-dlc}:${POSTGRES_PASSWORD:-dlc-dev-password}@postgres:5432/dlc
       DLC_SIDECAR_BASE: ${DLC_SIDECAR_BASE:-http://sidecar:8000}
       # api 多副本前提：切 Temporal 模式（Phase 1），执行态进 Temporal history（C1）
       DLC_TEMPORAL_ADDRESS: ${DLC_TEMPORAL_ADDRESS:-temporal:7233}
       DLC_TEMPORAL_TASK_QUEUE: ${TEMPORAL_TASK_QUEUE:-dlc-task-queue}
       DLC_TEMPORAL_NAMESPACE: ${TEMPORAL_NAMESPACE:-default}
-      DLC_LLM_MODEL: ${DLC_LLM_MODEL:-}
+      DLC_LLM_BASE_URL: ${DLC_LLM_BASE_URL:-https://llm-cn.pkfare-inc.com/v1}
+      DLC_LLM_MODEL: ${DLC_LLM_MODEL:-deepseek-v4-pro#oai}
       DLC_LLM_API_KEY: ${DLC_LLM_API_KEY:-}
+      DLC_SESSION_SECRET: ${DLC_SESSION_SECRET:-dev-secret-change-me}
     ports:
       - "${API_PORT:-3000}:3000"
     deploy:
@@ -66,24 +66,32 @@ services:
   sidecar:
     image: ${SIDECAR_IMAGE:-dlc-sidecar:local}
     build:
-      context: ../packages/sidecar
-      dockerfile: Dockerfile          # ⚠️ Phase 2 容器化产物，暂未提交
+      context: ..
+      dockerfile: packages/sidecar/Dockerfile
     restart: always
     environment:
       DLC_EXECUTOR: ${DLC_EXECUTOR:-openhands}
-      DLC_OPENHANDS_BASE: ${DLC_OPENHANDS_BASE:-http://agent-server:8000}
+      DLC_OPENHANDS_BASE: http://agent-server:8000
       DLC_OPENHANDS_API_KEY: ${DLC_OPENHANDS_API_KEY:-dlc-dev-key}
       DLC_OPENHANDS_WORKSPACE: /workspace
-      DLC_OPENHANDS_LLM_BASE_URL: ${DLC_OPENHANDS_LLM_BASE_URL:-http://host.docker.internal:8787/v1}
+      # agent 执行轨迹日志（弱观测/日志，非 Langfuse）：落 /agent-traces（见下方 volume ③）
+      DLC_AGENT_TRACES_DIR: /agent-traces
+      DLC_OPENHANDS_LLM_BASE_URL: ${DLC_OPENHANDS_LLM_BASE_URL:-https://llm-cn.pkfare-inc.com/v1}
+      DLC_OPENHANDS_LLM_MODEL: ${DLC_OPENHANDS_LLM_MODEL:-openai/deepseek-v4-pro#oai}
+      DLC_LLM_API_KEY: ${DLC_LLM_API_KEY:-}
       # 并发上限（in-flight 扩容阈值基准，默认 40 = uvicorn 线程池上限）
       DLC_SIDECAR_MAX_CONCURRENCY: ${DLC_SIDECAR_MAX_CONCURRENCY:-40}
       DLC_MODEL_TEMPLATE: ${DLC_MODEL_TEMPLATE:-}
     volumes:
-      # ① 共享 workspace 卷：所有 sidecar 副本挂同一卷（生产用 NFS/EFS 或 k8s PVC）
-      - dlc_workspace_shared:/workspace
+      # ① 与 agent-server 共享同一宿主 workspace（单副本联调：sidecar 和 agent-server 必须看同一目录）
+      - ${OPENHANDS_WORKSPACE:-./openhands-workspace}:/workspace
       # ② SSH key 共享卷：DLC_SSH_KEY_DIR 指向宿主 key 目录（含 {teamId}/id_rsa），
       #    所有副本只读共享同一 key 集（C10）；轮换 = 更新宿主目录
       - ${DLC_SSH_KEY_DIR:-./ssh-keys}:/keys:ro
+      # ③ agent 执行轨迹日志（弱观测/日志，非 Langfuse）：sidecar 把 agent 执行过程
+      #    append-only 落本地 JSONL（agent-traces/{conversation_id}.jsonl），挂宿主目录
+      #    便于人工排查/回放/审计；多副本各自独立目录防文件锁（PoC finding 6）。
+      - ${DLC_AGENT_TRACES_DIR:-./agent-traces}:/agent-traces
     ports:
       - "${SIDECAR_PORT:-8000}:8000"
     deploy:
@@ -99,12 +107,12 @@ services:
   worker:
     image: ${WORKER_IMAGE:-dlc-worker:local}
     build:
-      context: ../packages/worker
-      dockerfile: Dockerfile          # ⚠️ Phase 2 容器化产物，暂未提交
+      context: ..
+      dockerfile: packages/worker/Dockerfile
     restart: always
     depends_on:
       temporal:
-        condition: service_healthy
+        condition: service_started
     environment:
       TEMPORAL_ADDRESS: ${DLC_TEMPORAL_ADDRESS:-temporal:7233}
       TEMPORAL_NAMESPACE: ${TEMPORAL_NAMESPACE:-default}
