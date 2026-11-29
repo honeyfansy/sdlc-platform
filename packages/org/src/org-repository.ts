@@ -8,9 +8,14 @@ import type {
   ApprovalLog,
   ApprovalTicket,
   ApprovalTicketDecision,
+  IdentityLink,
+  IdentityProvider,
+  Membership,
   ReassignmentAudit,
   Requirement,
   RequirementTemplate,
+  Space,
+  SpaceStatus,
   StageAssignment,
   StageDocument,
   Team,
@@ -25,11 +30,19 @@ export type {
   ApprovalTicket,
   ApprovalTicketDecision,
   ApprovalTicketVote,
+  IdentityLink,
+  IdentityProvider,
+  Membership,
+  MembershipRole,
+  MembershipSource,
   ReassignmentAudit,
   ReassignmentTarget,
   Requirement,
   RequirementTemplate,
   RequirementTemplateStage,
+  Space,
+  SpaceStatus,
+  SpaceType,
   StageAssignment,
   StageDocument,
   Team,
@@ -236,6 +249,58 @@ export interface ReassignmentAuditRepository {
 }
 
 // ===========================================================================
+// 身份与空间域（阶段 1）
+// ===========================================================================
+
+export interface SpaceListFilter {
+  type?: Space['type'];
+  status?: Space['status'];
+}
+
+export interface SpaceRepository {
+  save(space: Space): Promise<void>;
+  get(id: string): Promise<Space | undefined>;
+  /** 按外部 stable id 查（实体组织同步幂等锚点） */
+  getBySourceRef(sourceRef: string): Promise<Space | undefined>;
+  list(filter?: SpaceListFilter): Promise<Space[]>;
+  /** 归档（不物理删除）：status=archived */
+  archive(id: string): Promise<void>;
+}
+
+export interface MembershipListFilter {
+  userId?: string;
+  spaceId?: string;
+  source?: Membership['source'];
+  /** 仅未过期（expiresAt 为空或晚于 now） */
+  activeOnly?: boolean;
+}
+
+export interface MembershipRepository {
+  save(member: Membership): Promise<void>;
+  get(id: string): Promise<Membership | undefined>;
+  /** 按 (userId, spaceId, source) 查唯一记录 */
+  find(userId: string, spaceId: string, source: Membership['source']): Promise<Membership | undefined>;
+  list(filter?: MembershipListFilter): Promise<Membership[]>;
+  /** 按主体查全部有效资格（判定入口） */
+  listByUser(userId: string, activeOnly?: boolean): Promise<Membership[]>;
+  /** 按 space + 来源查（同步器只动 hr_sync） */
+  listBySpace(spaceId: string, source?: Membership['source']): Promise<Membership[]>;
+  remove(id: string): Promise<void>;
+  /** 按 (userId, spaceId, source) 删除（同步幂等） */
+  removeByKey(userId: string, spaceId: string, source: Membership['source']): Promise<void>;
+}
+
+export interface IdentityLinkRepository {
+  save(link: IdentityLink): Promise<void>;
+  get(id: string): Promise<IdentityLink | undefined>;
+  /** 按外部账号查（同步幂等锚点） */
+  getByExternal(provider: IdentityProvider, externalId: string): Promise<IdentityLink | undefined>;
+  /** 按内部主体查全部外部身份 */
+  listByUser(userId: string): Promise<IdentityLink[]>;
+  remove(id: string): Promise<void>;
+}
+
+// ===========================================================================
 // 聚合（组合根一次注入）
 // ===========================================================================
 
@@ -250,4 +315,7 @@ export interface OrgRepository {
   approvalTickets: ApprovalTicketRepository;
   stageDocuments: StageDocumentRepository;
   reassignmentAudits: ReassignmentAuditRepository;
+  spaces: SpaceRepository;
+  memberships: MembershipRepository;
+  identityLinks: IdentityLinkRepository;
 }

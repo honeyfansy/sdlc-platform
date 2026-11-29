@@ -11,6 +11,12 @@ import type {
   ApprovalTicketListFilter,
   ApprovalTicketRepository,
   ApprovalTicketVote,
+  IdentityLink,
+  IdentityLinkRepository,
+  IdentityProvider,
+  Membership,
+  MembershipListFilter,
+  MembershipRepository,
   ReassignmentAudit,
   ReassignmentAuditRepository,
   Requirement,
@@ -18,6 +24,9 @@ import type {
   RequirementRepository,
   RequirementTemplate,
   OrgRepository,
+  Space,
+  SpaceListFilter,
+  SpaceRepository,
   StageAssignment,
   StageAssignmentRepository,
   StageDocument,
@@ -390,6 +399,125 @@ class InMemoryReassignmentAuditRepository implements ReassignmentAuditRepository
   }
 }
 
+// ===========================================================================
+// 身份与空间域（阶段 1）
+// ===========================================================================
+
+function isActive(m: Membership, now = Date.now()): boolean {
+  return m.expiresAt === undefined || Date.parse(m.expiresAt) > now;
+}
+
+class InMemorySpaceRepository implements SpaceRepository {
+  private readonly store = new Map<string, Space>();
+
+  async save(space: Space): Promise<void> {
+    this.store.set(space.id, { ...space });
+  }
+
+  async get(id: string): Promise<Space | undefined> {
+    const s = this.store.get(id);
+    return s === undefined ? undefined : { ...s };
+  }
+
+  async getBySourceRef(sourceRef: string): Promise<Space | undefined> {
+    const s = [...this.store.values()].find((x) => x.sourceRef === sourceRef);
+    return s === undefined ? undefined : { ...s };
+  }
+
+  async list(filter?: SpaceListFilter): Promise<Space[]> {
+    return [...this.store.values()]
+      .filter((s) => filter?.type === undefined || s.type === filter.type)
+      .filter((s) => filter?.status === undefined || s.status === filter.status)
+      .map((s) => ({ ...s }));
+  }
+
+  async archive(id: string): Promise<void> {
+    const s = this.store.get(id);
+    if (s !== undefined) this.store.set(id, { ...s, status: 'archived' });
+  }
+}
+
+class InMemoryMembershipRepository implements MembershipRepository {
+  private readonly store = new Map<string, Membership>();
+
+  async save(member: Membership): Promise<void> {
+    this.store.set(member.id, { ...member });
+  }
+
+  async get(id: string): Promise<Membership | undefined> {
+    const m = this.store.get(id);
+    return m === undefined ? undefined : { ...m };
+  }
+
+  async find(
+    userId: string,
+    spaceId: string,
+    source: Membership['source'],
+  ): Promise<Membership | undefined> {
+    const m = [...this.store.values()].find(
+      (x) => x.userId === userId && x.spaceId === spaceId && x.source === source,
+    );
+    return m === undefined ? undefined : { ...m };
+  }
+
+  async list(filter?: MembershipListFilter): Promise<Membership[]> {
+    return [...this.store.values()]
+      .filter((m) => filter?.userId === undefined || m.userId === filter.userId)
+      .filter((m) => filter?.spaceId === undefined || m.spaceId === filter.spaceId)
+      .filter((m) => filter?.source === undefined || m.source === filter.source)
+      .filter((m) => filter?.activeOnly !== true || isActive(m))
+      .map((m) => ({ ...m }));
+  }
+
+  async listByUser(userId: string, activeOnly = true): Promise<Membership[]> {
+    return this.list({ userId, activeOnly });
+  }
+
+  async listBySpace(spaceId: string, source?: Membership['source']): Promise<Membership[]> {
+    return this.list({ spaceId, source });
+  }
+
+  async remove(id: string): Promise<void> {
+    this.store.delete(id);
+  }
+
+  async removeByKey(userId: string, spaceId: string, source: Membership['source']): Promise<void> {
+    for (const [id, m] of this.store) {
+      if (m.userId === userId && m.spaceId === spaceId && m.source === source) {
+        this.store.delete(id);
+      }
+    }
+  }
+}
+
+class InMemoryIdentityLinkRepository implements IdentityLinkRepository {
+  private readonly store = new Map<string, IdentityLink>();
+
+  async save(link: IdentityLink): Promise<void> {
+    this.store.set(link.id, { ...link });
+  }
+
+  async get(id: string): Promise<IdentityLink | undefined> {
+    const l = this.store.get(id);
+    return l === undefined ? undefined : { ...l };
+  }
+
+  async getByExternal(provider: IdentityProvider, externalId: string): Promise<IdentityLink | undefined> {
+    const l = [...this.store.values()].find(
+      (x) => x.provider === provider && x.externalId === externalId,
+    );
+    return l === undefined ? undefined : { ...l };
+  }
+
+  async listByUser(userId: string): Promise<IdentityLink[]> {
+    return [...this.store.values()].filter((l) => l.userId === userId).map((l) => ({ ...l }));
+  }
+
+  async remove(id: string): Promise<void> {
+    this.store.delete(id);
+  }
+}
+
 /** 组装一个全内存 OrgRepository（默认 / 测试用）。 */
 export function createInMemoryOrgRepository(): OrgRepository {
   return {
@@ -403,5 +531,8 @@ export function createInMemoryOrgRepository(): OrgRepository {
     approvalTickets: new InMemoryApprovalTicketRepository(),
     stageDocuments: new InMemoryStageDocumentRepository(),
     reassignmentAudits: new InMemoryReassignmentAuditRepository(),
+    spaces: new InMemorySpaceRepository(),
+    memberships: new InMemoryMembershipRepository(),
+    identityLinks: new InMemoryIdentityLinkRepository(),
   };
 }

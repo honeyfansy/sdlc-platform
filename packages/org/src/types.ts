@@ -265,3 +265,70 @@ export interface ReassignmentAudit {
   reason: string;
   createdAt: string;
 }
+
+// ===========================================================================
+// 身份与空间域（身份与权限体系设计 v1，阶段 1）
+// ===========================================================================
+
+/** 协作空间类型：实体组织 / 项目 / 虚拟组织。三类共用同一模型。 */
+export type SpaceType = 'org' | 'project' | 'virtual';
+/** 空间状态：归档空间保留只读，不删除。 */
+export type SpaceStatus = 'active' | 'archived';
+
+/**
+ * 协作空间 —— 权限与业务数据的归属容器。
+ *  - id 不可变，全系统以此引用；name 单份存储于此，改名只更新本表。
+ *  - sourceRef 为外部组织 stable id（实体组织 space 用），唯一且可空。
+ *  - 判定唯一性只依据 stable id，不依据名称。
+ */
+export interface Space {
+  id: string;
+  name: string;
+  type: SpaceType;
+  /** 空间负责人（user id） */
+  ownerId?: string;
+  /** 外部组织 stable id（实体组织同步用） */
+  sourceRef?: string;
+  status: SpaceStatus;
+  createdAt?: string;
+  updatedAt?: string;
+}
+
+/** 成员角色：owner / manager / member / approver。授权上限按此排序。 */
+export type MembershipRole = 'owner' | 'manager' | 'member' | 'approver';
+/** 成员来源：同步器只动 hr_sync，其余来源不随组织同步变动。 */
+export type MembershipSource = 'hr_sync' | 'appointment' | 'committee';
+
+/**
+ * 成员关系 —— 主体与 space 的关联。
+ *  - 同一人同一空间同一来源仅一条（同步幂等）。
+ *  - expiresAt 用于限期抽调/临时授权，到期失效。
+ */
+export interface Membership {
+  id: string;
+  userId: string;
+  spaceId: string;
+  role: MembershipRole;
+  source: MembershipSource;
+  expiresAt?: string;
+  createdAt?: string;
+  updatedAt?: string;
+}
+
+/** 外部身份来源：标准协议（oidc）与企业 IM/HR 私有来源。 */
+export type IdentityProvider = 'local' | 'dingtalk' | 'feishu' | 'wecom' | 'oidc' | 'hr';
+
+/**
+ * 外部身份绑定 —— 内部主体与外部 IdP 账号的映射。
+ *  - (provider, externalId) 唯一，是同步幂等的锚点。
+ *  - attributes 存来源同步的属性（部门/项目/角色等），JSON 结构。
+ */
+export interface IdentityLink {
+  id: string;
+  userId: string;
+  provider: IdentityProvider;
+  externalId: string;
+  attributes?: Record<string, unknown>;
+  createdAt?: string;
+  updatedAt?: string;
+}

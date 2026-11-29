@@ -14,10 +14,15 @@ import type {
   ApprovalTicketDecisionHook,
   ApprovalTicketListFilter,
   ApprovalTicketRepository,
+  IdentityLinkRepository,
+  MembershipListFilter,
+  MembershipRepository,
   OrgRepository,
   ReassignmentAuditRepository,
   RequirementListFilter,
   RequirementRepository,
+  SpaceListFilter,
+  SpaceRepository,
   StageAssignmentRepository,
   StageDocumentRepository,
   TeamMemberRepository,
@@ -31,11 +36,15 @@ import type {
   ApprovalLog,
   ApprovalRule,
   ApprovalTicketVote,
+  IdentityLink,
+  IdentityProvider,
+  Membership,
   ReassignmentAudit,
   ReassignmentTarget,
   Requirement,
   RequirementTemplate,
   RequirementTemplateStage,
+  Space,
   StageAssignment,
   StageDocument,
   Team,
@@ -48,10 +57,12 @@ const DEFAULT_DATABASE_URL = 'postgresql://dlc:dlc-dev-password@127.0.0.1:5432/d
 /** 构造入参：注入的 Pool，或连接串 / PoolConfig（此时自建 Pool） */
 export type PostgresOrgRepositoryOptions = pg.Pool | pg.PoolConfig | string;
 
-/** 幂等建表（DDL 真源：src/sql/001-org.sql）。 */
+/** 幂等建表（DDL 真源：src/sql/001-org.sql + 002-identity-space.sql）。 */
 export async function ensureOrgSchema(pool: pg.Pool): Promise<void> {
-  const ddl = readFileSync(new URL('./sql/001-org.sql', import.meta.url), 'utf8');
-  await pool.query(ddl);
+  const orgDdl = readFileSync(new URL('./sql/001-org.sql', import.meta.url), 'utf8');
+  await pool.query(orgDdl);
+  const identityDdl = readFileSync(new URL('./sql/002-identity-space.sql', import.meta.url), 'utf8');
+  await pool.query(identityDdl);
 }
 
 function isPgPool(value: unknown): value is pg.Pool {
@@ -1097,6 +1108,247 @@ class PostgresReassignmentAuditRepository implements ReassignmentAuditRepository
 // 聚合工厂
 // ===========================================================================
 
+// ===========================================================================
+// 身份与空间域（阶段 1）
+// ===========================================================================
+
+interface SpaceRow {
+  id: string;
+  name: string;
+  type: Space['type'];
+  owner_id: string | null;
+  source_ref: string | null;
+  status: Space['status'];
+  created_at: Date | null;
+  updated_at: Date | null;
+}
+
+const SPACE_COLUMNS = 'id, name, type, owner_id, source_ref, status, created_at, updated_at';
+
+function rowToSpace(row: SpaceRow): Space {
+  return {
+    id: row.id,
+    name: row.name,
+    type: row.type,
+    ...(row.owner_id != null ? { ownerId: row.owner_id } : {}),
+    ...(row.source_ref != null ? { sourceRef: row.source_ref } : {}),
+    status: row.status,
+    ...(iso(row.created_at) !== undefined ? { createdAt: iso(row.created_at) } : {}),
+    ...(iso(row.updated_at) !== undefined ? { updatedAt: iso(row.updated_at) } : {}),
+  };
+}
+
+class PostgresSpaceRepository implements SpaceRepository {
+  constructor(private readonly pool: pg.Pool) {}
+
+  async save(space: Space): Promise<void> {
+    await this.pool.query(
+      `INSERT INTO space (${SPACE_COLUMNS}) VALUES ($1,$2,$3,$4,$5,$6,$7,$8)
+       ON CONFLICT (id) DO UPDATE SET
+         name=EXCLUDED.name, type=EXCLUDED.type, owner_id=EXCLUDED.owner_id,
+         source_ref=EXCLUDED.source_ref, status=EXCLUDED.status, updated_at=EXCLUDED.updated_at`,
+      [
+        space.id, space.name, space.type, space.ownerId ?? null, space.sourceRef ?? null,
+        space.status ?? 'active', space.createdAt ?? null, space.updatedAt ?? new Date().toISOString(),
+      ],
+    );
+  }
+
+  async get(id: string): Promise<Space | undefined> {
+    const { rows } = await this.pool.query<SpaceRow>(
+      `SELECT ${SPACE_COLUMNS} FROM space WHERE id=$1`, [id],
+    );
+    return rows[0] === undefined ? undefined : rowToSpace(rows[0]);
+  }
+
+  async getBySourceRef(sourceRef: string): Promise<Space | undefined> {
+    const { rows } = await this.pool.query<SpaceRow>(
+      `SELECT ${SPACE_COLUMNS} FROM space WHERE source_ref=$1`, [sourceRef],
+    );
+    return rows[0] === undefined ? undefined : rowToSpace(rows[0]);
+  }
+
+  async list(filter?: SpaceListFilter): Promise<Space[]> {
+    const clauses: string[] = [];
+    const params: unknown[] = [];
+    if (filter?.type !== undefined) { params.push(filter.type); clauses.push(`type=$${params.length}`); }
+    if (filter?.status !== undefined) { params.push(filter.status); clauses.push(`status=$${params.length}`); }
+    const where = clauses.length === 0 ? '' : ` WHERE ${clauses.join(' AND ')}`;
+    const { rows } = await this.pool.query<SpaceRow>(
+      `SELECT ${SPACE_COLUMNS} FROM space${where}`, params,
+    );
+    return rows.map(rowToSpace);
+  }
+
+  async archive(id: string): Promise<void> {
+    await this.pool.query(
+      `UPDATE space SET status='archived', updated_at=$2 WHERE id=$1`,
+      [id, new Date().toISOString()],
+    );
+  }
+}
+
+interface MembershipRow {
+  id: string;
+  user_id: string;
+  space_id: string;
+  role: Membership['role'];
+  source: Membership['source'];
+  expires_at: Date | null;
+  created_at: Date | null;
+  updated_at: Date | null;
+}
+
+const MEMBERSHIP_COLUMNS = 'id, user_id, space_id, role, source, expires_at, created_at, updated_at';
+
+function rowToMembership(row: MembershipRow): Membership {
+  return {
+    id: row.id,
+    userId: row.user_id,
+    spaceId: row.space_id,
+    role: row.role,
+    source: row.source,
+    ...(iso(row.expires_at) !== undefined ? { expiresAt: iso(row.expires_at) } : {}),
+    ...(iso(row.created_at) !== undefined ? { createdAt: iso(row.created_at) } : {}),
+    ...(iso(row.updated_at) !== undefined ? { updatedAt: iso(row.updated_at) } : {}),
+  };
+}
+
+class PostgresMembershipRepository implements MembershipRepository {
+  constructor(private readonly pool: pg.Pool) {}
+
+  async save(member: Membership): Promise<void> {
+    await this.pool.query(
+      `INSERT INTO membership (${MEMBERSHIP_COLUMNS}) VALUES ($1,$2,$3,$4,$5,$6,$7,$8)
+       ON CONFLICT (user_id, space_id, source) DO UPDATE SET
+         role=EXCLUDED.role, expires_at=EXCLUDED.expires_at, updated_at=EXCLUDED.updated_at`,
+      [
+        member.id, member.userId, member.spaceId, member.role, member.source,
+        member.expiresAt ?? null, member.createdAt ?? null, member.updatedAt ?? new Date().toISOString(),
+      ],
+    );
+  }
+
+  async get(id: string): Promise<Membership | undefined> {
+    const { rows } = await this.pool.query<MembershipRow>(
+      `SELECT ${MEMBERSHIP_COLUMNS} FROM membership WHERE id=$1`, [id],
+    );
+    return rows[0] === undefined ? undefined : rowToMembership(rows[0]);
+  }
+
+  async find(
+    userId: string, spaceId: string, source: Membership['source'],
+  ): Promise<Membership | undefined> {
+    const { rows } = await this.pool.query<MembershipRow>(
+      `SELECT ${MEMBERSHIP_COLUMNS} FROM membership WHERE user_id=$1 AND space_id=$2 AND source=$3`,
+      [userId, spaceId, source],
+    );
+    return rows[0] === undefined ? undefined : rowToMembership(rows[0]);
+  }
+
+  async list(filter?: MembershipListFilter): Promise<Membership[]> {
+    const clauses: string[] = [];
+    const params: unknown[] = [];
+    if (filter?.userId !== undefined) { params.push(filter.userId); clauses.push(`user_id=$${params.length}`); }
+    if (filter?.spaceId !== undefined) { params.push(filter.spaceId); clauses.push(`space_id=$${params.length}`); }
+    if (filter?.source !== undefined) { params.push(filter.source); clauses.push(`source=$${params.length}`); }
+    if (filter?.activeOnly === true) {
+      clauses.push('(expires_at IS NULL OR expires_at > NOW())');
+    }
+    const where = clauses.length === 0 ? '' : ` WHERE ${clauses.join(' AND ')}`;
+    const { rows } = await this.pool.query<MembershipRow>(
+      `SELECT ${MEMBERSHIP_COLUMNS} FROM membership${where}`, params,
+    );
+    return rows.map(rowToMembership);
+  }
+
+  async listByUser(userId: string, activeOnly = true): Promise<Membership[]> {
+    return this.list({ userId, activeOnly });
+  }
+
+  async listBySpace(spaceId: string, source?: Membership['source']): Promise<Membership[]> {
+    return this.list({ spaceId, source });
+  }
+
+  async remove(id: string): Promise<void> {
+    await this.pool.query('DELETE FROM membership WHERE id=$1', [id]);
+  }
+
+  async removeByKey(userId: string, spaceId: string, source: Membership['source']): Promise<void> {
+    await this.pool.query(
+      'DELETE FROM membership WHERE user_id=$1 AND space_id=$2 AND source=$3',
+      [userId, spaceId, source],
+    );
+  }
+}
+
+interface IdentityLinkRow {
+  id: string;
+  user_id: string;
+  provider: IdentityProvider;
+  external_id: string;
+  attributes: Record<string, unknown> | null;
+  created_at: Date | null;
+  updated_at: Date | null;
+}
+
+const IDENTITY_LINK_COLUMNS = 'id, user_id, provider, external_id, attributes, created_at, updated_at';
+
+function rowToIdentityLink(row: IdentityLinkRow): IdentityLink {
+  return {
+    id: row.id,
+    userId: row.user_id,
+    provider: row.provider,
+    externalId: row.external_id,
+    ...(row.attributes != null ? { attributes: row.attributes } : {}),
+    ...(iso(row.created_at) !== undefined ? { createdAt: iso(row.created_at) } : {}),
+    ...(iso(row.updated_at) !== undefined ? { updatedAt: iso(row.updated_at) } : {}),
+  };
+}
+
+class PostgresIdentityLinkRepository implements IdentityLinkRepository {
+  constructor(private readonly pool: pg.Pool) {}
+
+  async save(link: IdentityLink): Promise<void> {
+    await this.pool.query(
+      `INSERT INTO identity_link (${IDENTITY_LINK_COLUMNS}) VALUES ($1,$2,$3,$4,$5,$6,$7)
+       ON CONFLICT (provider, external_id) DO UPDATE SET
+         user_id=EXCLUDED.user_id, attributes=EXCLUDED.attributes, updated_at=EXCLUDED.updated_at`,
+      [
+        link.id, link.userId, link.provider, link.externalId,
+        link.attributes === undefined ? null : JSON.stringify(link.attributes),
+        link.createdAt ?? null, link.updatedAt ?? new Date().toISOString(),
+      ],
+    );
+  }
+
+  async get(id: string): Promise<IdentityLink | undefined> {
+    const { rows } = await this.pool.query<IdentityLinkRow>(
+      `SELECT ${IDENTITY_LINK_COLUMNS} FROM identity_link WHERE id=$1`, [id],
+    );
+    return rows[0] === undefined ? undefined : rowToIdentityLink(rows[0]);
+  }
+
+  async getByExternal(provider: IdentityProvider, externalId: string): Promise<IdentityLink | undefined> {
+    const { rows } = await this.pool.query<IdentityLinkRow>(
+      `SELECT ${IDENTITY_LINK_COLUMNS} FROM identity_link WHERE provider=$1 AND external_id=$2`,
+      [provider, externalId],
+    );
+    return rows[0] === undefined ? undefined : rowToIdentityLink(rows[0]);
+  }
+
+  async listByUser(userId: string): Promise<IdentityLink[]> {
+    const { rows } = await this.pool.query<IdentityLinkRow>(
+      `SELECT ${IDENTITY_LINK_COLUMNS} FROM identity_link WHERE user_id=$1`, [userId],
+    );
+    return rows.map(rowToIdentityLink);
+  }
+
+  async remove(id: string): Promise<void> {
+    await this.pool.query('DELETE FROM identity_link WHERE id=$1', [id]);
+  }
+}
+
 export class PostgresOrgRepository implements OrgRepository {
   readonly users: UserRepository;
   readonly teams: TeamRepository;
@@ -1108,6 +1360,9 @@ export class PostgresOrgRepository implements OrgRepository {
   readonly approvalTickets: ApprovalTicketRepository;
   readonly stageDocuments: StageDocumentRepository;
   readonly reassignmentAudits: ReassignmentAuditRepository;
+  readonly spaces: SpaceRepository;
+  readonly memberships: MembershipRepository;
+  readonly identityLinks: IdentityLinkRepository;
 
   private readonly pool: pg.Pool;
   private readonly ownsPool: boolean;
@@ -1135,6 +1390,9 @@ export class PostgresOrgRepository implements OrgRepository {
     this.approvalTickets = new PostgresApprovalTicketRepository(this.pool);
     this.stageDocuments = new PostgresStageDocumentRepository(this.pool);
     this.reassignmentAudits = new PostgresReassignmentAuditRepository(this.pool);
+    this.spaces = new PostgresSpaceRepository(this.pool);
+    this.memberships = new PostgresMembershipRepository(this.pool);
+    this.identityLinks = new PostgresIdentityLinkRepository(this.pool);
   }
 
   /** 幂等建表入口（组合根启动时调用）。 */
