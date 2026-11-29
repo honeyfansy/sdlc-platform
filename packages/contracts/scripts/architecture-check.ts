@@ -59,6 +59,8 @@ const RULE_CONFIG = {
       org: [],
       // 权限服务（全局横切能力，叶子包：判定引擎纯函数 + pg 仓储，不依赖任何 @dlc/*）
       authorize: [],
+      // 身份连接器（叶子包：快照 diff 纯函数，不依赖任何 @dlc/*）
+      'identity-connector': [],
       // M-QA-01 质量档案（叶子包）：实现 QualityArchive 接缝（BHS+成败记录+双周汇总）
       'quality-archive': [CONTRACTS_EXTERNAL, CONTRACTS_INTERNAL],
       // G-17 度量基线脚本（叶子包）：基线三选一 + Traceability 度量纯函数

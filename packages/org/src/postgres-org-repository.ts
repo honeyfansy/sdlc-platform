@@ -63,6 +63,8 @@ export async function ensureOrgSchema(pool: pg.Pool): Promise<void> {
   await pool.query(orgDdl);
   const identityDdl = readFileSync(new URL('./sql/002-identity-space.sql', import.meta.url), 'utf8');
   await pool.query(identityDdl);
+  const changeDdl = readFileSync(new URL('./sql/003-change-request.sql', import.meta.url), 'utf8');
+  await pool.query(changeDdl);
 }
 
 function isPgPool(value: unknown): value is pg.Pool {
