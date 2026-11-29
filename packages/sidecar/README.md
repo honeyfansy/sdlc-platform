@@ -13,7 +13,7 @@
 ## 与 contracts 的共享契约
 
 - 三端生成链（S0-2）产物之一 `packages/contracts/src/generated/generated.py`（pydantic model，
-  由 `datamodel-code-generator` 从 20 个 `*.schema.json` 生成，**git 跟踪、禁止手改**）供本目录消费。
+  由 `datamodel-code-generator` 从 28 个 `*.schema.json` 生成，**git 跟踪、禁止手改**）供本目录消费。
 - 生成命令：`pnpm --filter @dlc/contracts generate:py`（依赖本机 Python 环境）。
 
 ## 运行环境（S0 定案）

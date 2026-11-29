@@ -6,7 +6,7 @@ pnpm workspace + turbo 多包结构（契约冻结方案-S0 §四）。Node >= 2
 
 | 包 | 说明 | 依赖边界（AT-1） |
 |---|---|---|
-| `@dlc/contracts` | 契约单一事实源：20 个 schema + 生成链（TS/pydantic/ajv）+ AT 运行时 | 叶子包，禁 import 其他 @dlc/* |
+| `@dlc/contracts` | 契约单一事实源：28 个 schema + 生成链（TS/pydantic/ajv）+ AT 运行时 | 叶子包，禁 import 其他 @dlc/* |
 | `@dlc/orc-flow` | M-ORC-01 流程引擎（状态机唯一写者） | 仅 `@dlc/contracts` |
 | `@dlc/orc-gate` | M-ORC-02 门禁编排 | 仅 `@dlc/contracts` |
 | `@dlc/orc-human` | M-ORC-03 人工把关 | 仅 `@dlc/contracts` |
@@ -31,7 +31,7 @@ pnpm arch:check:selftest  # AT 规则自检（违规必捕获/合规零误报）
 ## 目录速览
 
 ```
-packages/contracts/src/schemas/   ← 20 个 *.schema.json（唯一事实源）
+packages/contracts/src/schemas/   ← 28 个 *.schema.json（唯一事实源）
 packages/contracts/src/generated/ ← 生成物 types.ts / generated.py（git 跟踪，禁手改）
 turbo.json                        ← build/test/lint/generate 任务管线
 tsconfig.base.json                ← 各包 tsconfig 的公共底座（严格模式）
