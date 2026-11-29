@@ -57,6 +57,8 @@ const RULE_CONFIG = {
       'tool-client': [CONTRACTS_EXTERNAL, CONTRACTS_INTERNAL],
       // 组织与需求管理域（应用层业务域，叶子包：纯 TS + pg，不依赖任何 @dlc/*）
       org: [],
+      // 权限服务（全局横切能力，叶子包：判定引擎纯函数 + pg 仓储，不依赖任何 @dlc/*）
+      authorize: [],
       // M-QA-01 质量档案（叶子包）：实现 QualityArchive 接缝（BHS+成败记录+双周汇总）
       'quality-archive': [CONTRACTS_EXTERNAL, CONTRACTS_INTERNAL],
       // G-17 度量基线脚本（叶子包）：基线三选一 + Traceability 度量纯函数
