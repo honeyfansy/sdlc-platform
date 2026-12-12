@@ -1,0 +1,48 @@
+{
+  "valid": [
+    {
+      "chunkId": "kb-flight-0421#3",
+      "text": "机票退改签：航班取消时按非自愿变更处理，全额退款或免费改期。",
+      "score": 0.87,
+      "sourceRef": "artifact://flight/refund-policy",
+      "docVersion": "v3",
+      "embeddingModel": "text-embedding-3-large",
+      "dim": 3072,
+      "namespace": "flight",
+      "meta": { "title": "退改签规则", "section": "2.1" }
+    },
+    {
+      "chunkId": "bm25-9",
+      "text": "keyword-only provider 无向量，dim 记为 1 并在 capabilities 里 semantic=false",
+      "score": 12.5,
+      "sourceRef": "wiki://dlc-common/onboarding",
+      "embeddingModel": "bm25",
+      "dim": 1
+    }
+  ],
+  "invalid": [
+    {
+      "chunkId": "no-model",
+      "text": "缺少 embeddingModel 与 dim，跨源分数不可比",
+      "score": 0.5,
+      "sourceRef": "x"
+    },
+    {
+      "chunkId": "bad-dim",
+      "text": "dim 必须 >= 1",
+      "score": 0.5,
+      "sourceRef": "x",
+      "embeddingModel": "m",
+      "dim": 0
+    },
+    {
+      "chunkId": "extra-field",
+      "text": "未声明字段",
+      "score": 0.5,
+      "sourceRef": "x",
+      "embeddingModel": "m",
+      "dim": 8,
+      "vector": [1, 2, 3]
+    }
+  ]
+}

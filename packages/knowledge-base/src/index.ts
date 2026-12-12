@@ -48,6 +48,14 @@ export * from './http-knowledge-library.js';
 // 按 space 路由装饰器（RoutingKnowledgeLibrary + KnowledgeRoute/Options/Error）：
 // 组合根据此让不同 team（space）走不同实现（http/Postgres），不改本文件接口与其余实现。
 export * from './routing-knowledge-library.js';
+// ADR-013 读写分面 + 能力协商：RetrievalProvider（必需）/ CorpusAdmin（可选）/ 命名空间映射表
+export * from './provider.js';
+// ADR-013 D4：能力感知路由 + 本地兜底
+export * from './capability-router.js';
+// ADR-013 D1/D3：HTTP 读平面 provider（只要求 /capabilities + /search 两个端点）
+export * from './http-retrieval-provider.js';
+// F-302：阶段检索策略（人机阶段只读、AI 驱动阶段关闭）
+export * from './retrieval-policy.js';
 
 /** 来源引用：支持契约#2 产物 artifactId（ArtifactRef.artifactId）或外部 URL / 文件名。 */
 export type KnowledgeSourceRef = string | ArtifactRef['artifactId'];

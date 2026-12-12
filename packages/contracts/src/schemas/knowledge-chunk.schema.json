@@ -1,0 +1,20 @@
+{
+  "$schema": "http://json-schema.org/draft-07/schema#",
+  "$id": "https://dlc/contracts/knowledge-chunk.schema.json",
+  "title": "KnowledgeChunk",
+  "description": "契约#6 知识检索返回单元（ADR-013 D2）：所有 RetrievalProvider 统一返回该结构；embeddingModel + dim 必填，用于判定跨源分数是否可比",
+  "type": "object",
+  "required": ["chunkId", "text", "score", "sourceRef", "embeddingModel", "dim"],
+  "additionalProperties": false,
+  "properties": {
+    "chunkId": { "type": "string", "description": "provider 内稳定的片段标识（同源内可去重/更新）" },
+    "text": { "type": "string", "description": "片段正文（直接进 prompt 的那段）" },
+    "score": { "type": "number", "description": "同源排序分（0~1 或 provider 自带区间）；**不跨源比较**" },
+    "sourceRef": { "type": "string", "description": "来源引用：产物 artifactId / 外部 URL / 文件名" },
+    "docVersion": { "type": "string", "description": "来源文档版本（换 embedding 或原文更新时用于失效判定）" },
+    "embeddingModel": { "type": "string", "description": "产生该向量/该分数的模型标识（必填，ADR-013 D2）" },
+    "dim": { "type": "integer", "minimum": 1, "description": "向量维度（必填）；与 embeddingModel 一起构成「分数可比域」" },
+    "namespace": { "type": "string", "description": "provider 侧命名空间（由平台映射表给出，不在代码里拼）" },
+    "meta": { "type": "object", "description": "provider 自定义元数据（标题、章节、tag 等），平台只透传不解释" }
+  }
+}

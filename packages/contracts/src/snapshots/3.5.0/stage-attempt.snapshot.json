@@ -1,0 +1,76 @@
+{
+  "contractVersion": "3.5.0",
+  "schema": "stage-attempt.schema.json",
+  "capturedAt": "2026-12-12T08:33:55.639Z",
+  "signature": {
+    "type": "object",
+    "required": [
+      "endedAt",
+      "seq",
+      "startedAt",
+      "status"
+    ],
+    "additionalProperties": false,
+    "properties": {
+      "seq": {
+        "type": "integer",
+        "minimum": 1
+      },
+      "startedAt": {
+        "type": "string",
+        "format": "date-time"
+      },
+      "endedAt": {
+        "type": "string",
+        "format": "date-time"
+      },
+      "status": {
+        "type": "string",
+        "enum": [
+          "back-to-spec-pending",
+          "blocked",
+          "done",
+          "failed",
+          "in-progress",
+          "needs-review",
+          "pending",
+          "skipped"
+        ]
+      },
+      "failure": {
+        "type": "object",
+        "additionalProperties": false,
+        "properties": {
+          "code": {
+            "type": "string"
+          },
+          "reason": {
+            "type": "string"
+          },
+          "retryable": {
+            "type": "boolean"
+          },
+          "occurredAt": {
+            "type": "string",
+            "format": "date-time"
+          }
+        }
+      },
+      "gateReport": {
+        "ref": "gate-report.schema.json"
+      },
+      "trigger": {
+        "type": "string",
+        "enum": [
+          "approve",
+          "auto-rework",
+          "initial",
+          "reject",
+          "request-changes",
+          "retry",
+          "transition"
+        ]
+      }
+    }
+  }
+}

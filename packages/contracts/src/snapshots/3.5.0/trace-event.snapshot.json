@@ -1,0 +1,111 @@
+{
+  "contractVersion": "3.5.0",
+  "schema": "trace-event.schema.json",
+  "capturedAt": "2026-12-12T08:33:55.652Z",
+  "signature": {
+    "type": "object",
+    "required": [
+      "spanId",
+      "timestamp",
+      "traceId",
+      "type"
+    ],
+    "additionalProperties": false,
+    "properties": {
+      "traceId": {
+        "type": "string"
+      },
+      "spanId": {
+        "type": "string"
+      },
+      "parentSpanId": {
+        "type": "string"
+      },
+      "type": {
+        "type": "string",
+        "enum": [
+          "back-to-spec",
+          "decision",
+          "gate",
+          "human-gate",
+          "lifecycle",
+          "progress",
+          "stage-end",
+          "stage-start",
+          "step",
+          "tool-call",
+          "trace"
+        ]
+      },
+      "stageId": {
+        "type": "string"
+      },
+      "projectId": {
+        "type": "string"
+      },
+      "runId": {
+        "type": "string"
+      },
+      "attempt": {
+        "type": "integer",
+        "minimum": 1
+      },
+      "epoch": {
+        "type": "integer",
+        "minimum": 0
+      },
+      "seq": {
+        "type": "integer",
+        "minimum": 1
+      },
+      "status": {
+        "type": "string"
+      },
+      "channel": {
+        "type": "string",
+        "enum": [
+          "orchestration",
+          "sidecar"
+        ]
+      },
+      "agentProfile": {
+        "type": "object",
+        "additionalProperties": false,
+        "properties": {
+          "profileId": {
+            "type": "string"
+          },
+          "agentId": {
+            "type": "string"
+          },
+          "modelId": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "agentId",
+          "modelId",
+          "profileId"
+        ]
+      },
+      "metrics": {
+        "type": "object",
+        "additionalProperties": false,
+        "properties": {
+          "tokens": {
+            "type": "integer",
+            "minimum": 0
+          },
+          "durationMs": {
+            "type": "integer",
+            "minimum": 0
+          }
+        }
+      },
+      "timestamp": {
+        "type": "string",
+        "format": "date-time"
+      }
+    }
+  }
+}

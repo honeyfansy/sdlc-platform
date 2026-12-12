@@ -1,0 +1,30 @@
+{
+  "valid": [
+    {
+      "keyword": true,
+      "semantic": true,
+      "rerank": false,
+      "writeback": true,
+      "approval": false,
+      "namespace": true,
+      "versioning": true,
+      "quota": { "maxChunksPerQuery": 50, "maxQps": 20 },
+      "embeddingModel": "text-embedding-3-large",
+      "dim": 3072,
+      "providerName": "dify",
+      "contractVersion": "3.5.0"
+    },
+    {
+      "keyword": true,
+      "semantic": false,
+      "writeback": false,
+      "approval": false,
+      "providerName": "local",
+      "contractVersion": "3.5.0"
+    }
+  ],
+  "invalid": [
+    { "keyword": true, "semantic": true, "writeback": true },
+    { "keyword": true, "semantic": true, "writeback": false, "approval": false, "dim": 0 }
+  ]
+}

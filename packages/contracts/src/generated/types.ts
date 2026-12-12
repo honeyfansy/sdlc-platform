@@ -270,6 +270,102 @@ export interface HumanGateDecision {
   comment?: string;
   timestamp: string;
 }
+/**
+ * 契约#6 知识库能力声明（ADR-013 D3）：provider 通过 GET /capabilities 自述能力，平台据此降级，不靠运行期试错
+ */
+export interface KnowledgeCapabilities {
+  /**
+   * 支持关键词检索
+   */
+  keyword: boolean;
+  /**
+   * 支持语义/向量检索；缺则平台降级关键词
+   */
+  semantic: boolean;
+  /**
+   * 支持重排（带来跨源不可比分数时可关闭）
+   */
+  rerank?: boolean;
+  /**
+   * 支持 CorpusAdmin 写平面（ingest/writeBack）
+   */
+  writeback: boolean;
+  /**
+   * 支持审批队列；缺则审批语义由平台 Gate 承担（ADR-013 D6）
+   */
+  approval: boolean;
+  /**
+   * 支持多命名空间隔离
+   */
+  namespace?: boolean;
+  /**
+   * 支持文档版本/重建索引
+   */
+  versioning?: boolean;
+  /**
+   * 配额声明（可选）：maxChunksPerQuery / maxQps / maxDocs
+   */
+  quota?: {
+    [k: string]: unknown;
+  };
+  /**
+   * provider 默认 embedding 模型（无则为关键词/BM25 型）
+   */
+  embeddingModel?: string;
+  /**
+   * provider 默认向量维度
+   */
+  dim?: number;
+  /**
+   * 实现名（dify / ragflow / pgvector / local …）
+   */
+  providerName?: string;
+  /**
+   * provider 适配的契约版本（ADR-013 D7）
+   */
+  contractVersion?: string;
+}
+/**
+ * 契约#6 知识检索返回单元（ADR-013 D2）：所有 RetrievalProvider 统一返回该结构；embeddingModel + dim 必填，用于判定跨源分数是否可比
+ */
+export interface KnowledgeChunk {
+  /**
+   * provider 内稳定的片段标识（同源内可去重/更新）
+   */
+  chunkId: string;
+  /**
+   * 片段正文（直接进 prompt 的那段）
+   */
+  text: string;
+  /**
+   * 同源排序分（0~1 或 provider 自带区间）；**不跨源比较**
+   */
+  score: number;
+  /**
+   * 来源引用：产物 artifactId / 外部 URL / 文件名
+   */
+  sourceRef: string;
+  /**
+   * 来源文档版本（换 embedding 或原文更新时用于失效判定）
+   */
+  docVersion?: string;
+  /**
+   * 产生该向量/该分数的模型标识（必填，ADR-013 D2）
+   */
+  embeddingModel: string;
+  /**
+   * 向量维度（必填）；与 embeddingModel 一起构成「分数可比域」
+   */
+  dim: number;
+  /**
+   * provider 侧命名空间（由平台映射表给出，不在代码里拼）
+   */
+  namespace?: string;
+  /**
+   * provider 自定义元数据（标题、章节、tag 等），平台只透传不解释
+   */
+  meta?: {};
+}
 export interface Metrics {
   tokens: number;
   durationMs: number;

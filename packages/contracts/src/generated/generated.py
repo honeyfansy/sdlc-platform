@@ -302,6 +302,70 @@ class HumanGateDecision(BaseModel):
     timestamp: AwareDatetime
 
 
+class KnowledgeCapabilities(BaseModel):
+    model_config = ConfigDict(
+        extra='forbid',
+    )
+    keyword: bool = Field(..., description='支持关键词检索')
+    semantic: bool = Field(..., description='支持语义/向量检索；缺则平台降级关键词')
+    rerank: bool | None = Field(
+        None, description='支持重排（带来跨源不可比分数时可关闭）'
+    )
+    writeback: bool = Field(
+        ..., description='支持 CorpusAdmin 写平面（ingest/writeBack）'
+    )
+    approval: bool = Field(
+        ..., description='支持审批队列；缺则审批语义由平台 Gate 承担（ADR-013 D6）'
+    )
+    namespace: bool | None = Field(None, description='支持多命名空间隔离')
+    versioning: bool | None = Field(None, description='支持文档版本/重建索引')
+    quota: dict[str, Any] | None = Field(
+        None, description='配额声明（可选）：maxChunksPerQuery / maxQps / maxDocs'
+    )
+    embeddingModel: str | None = Field(
+        None, description='provider 默认 embedding 模型（无则为关键词/BM25 型）'
+    )
+    dim: conint(ge=1) | None = Field(None, description='provider 默认向量维度')
+    providerName: str | None = Field(
+        None, description='实现名（dify / ragflow / pgvector / local …）'
+    )
+    contractVersion: str | None = Field(
+        None, description='provider 适配的契约版本（ADR-013 D7）'
+    )
+
+
+class KnowledgeChunk(BaseModel):
+    model_config = ConfigDict(
+        extra='forbid',
+    )
+    chunkId: str = Field(
+        ..., description='provider 内稳定的片段标识（同源内可去重/更新）'
+    )
+    text: str = Field(..., description='片段正文（直接进 prompt 的那段）')
+    score: float = Field(
+        ..., description='同源排序分（0~1 或 provider 自带区间）；**不跨源比较**'
+    )
+    sourceRef: str = Field(
+        ..., description='来源引用：产物 artifactId / 外部 URL / 文件名'
+    )
+    docVersion: str | None = Field(
+        None, description='来源文档版本（换 embedding 或原文更新时用于失效判定）'
+    )
+    embeddingModel: str = Field(
+        ..., description='产生该向量/该分数的模型标识（必填，ADR-013 D2）'
+    )
+    dim: conint(ge=1) = Field(
+        ..., description='向量维度（必填）；与 embeddingModel 一起构成「分数可比域」'
+    )
+    namespace: str | None = Field(
+        None, description='provider 侧命名空间（由平台映射表给出，不在代码里拼）'
+    )
+    meta: dict[str, Any] | None = Field(
+        None,
+        description='provider 自定义元数据（标题、章节、tag 等），平台只透传不解释',
+    )
+
+
 class MetaHeader(BaseModel):
     model_config = ConfigDict(
         extra='forbid',

@@ -1,0 +1,23 @@
+{
+  "$schema": "http://json-schema.org/draft-07/schema#",
+  "$id": "https://dlc/contracts/knowledge-capabilities.schema.json",
+  "title": "KnowledgeCapabilities",
+  "description": "契约#6 知识库能力声明（ADR-013 D3）：provider 通过 GET /capabilities 自述能力，平台据此降级，不靠运行期试错",
+  "type": "object",
+  "required": ["keyword", "semantic", "writeback", "approval"],
+  "additionalProperties": false,
+  "properties": {
+    "keyword": { "type": "boolean", "description": "支持关键词检索" },
+    "semantic": { "type": "boolean", "description": "支持语义/向量检索；缺则平台降级关键词" },
+    "rerank": { "type": "boolean", "description": "支持重排（带来跨源不可比分数时可关闭）" },
+    "writeback": { "type": "boolean", "description": "支持 CorpusAdmin 写平面（ingest/writeBack）" },
+    "approval": { "type": "boolean", "description": "支持审批队列；缺则审批语义由平台 Gate 承担（ADR-013 D6）" },
+    "namespace": { "type": "boolean", "description": "支持多命名空间隔离" },
+    "versioning": { "type": "boolean", "description": "支持文档版本/重建索引" },
+    "quota": { "type": "object", "description": "配额声明（可选）：maxChunksPerQuery / maxQps / maxDocs", "additionalProperties": true },
+    "embeddingModel": { "type": "string", "description": "provider 默认 embedding 模型（无则为关键词/BM25 型）" },
+    "dim": { "type": "integer", "minimum": 1, "description": "provider 默认向量维度" },
+    "providerName": { "type": "string", "description": "实现名（dify / ragflow / pgvector / local …）" },
+    "contractVersion": { "type": "string", "description": "provider 适配的契约版本（ADR-013 D7）" }
+  }
+}

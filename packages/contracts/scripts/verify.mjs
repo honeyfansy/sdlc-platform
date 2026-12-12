@@ -32,7 +32,7 @@ console.log('[verify] ajv (draft-07) 运行时校验入口 = src/validate.ts');
 console.log(`[verify] schema 目录 = ${SCHEMAS_DIR}`);
 
 // 1) schema 全部注册并编译成功（S0 基线 + 逐批新增；新增 git-ref 后共 28 个）
-check(`全部 schema 注册编译成功 (${schemaFiles.length} 个)`, schemaFiles.length === 28, `实际 ${schemaFiles.length} 个`);
+check(`全部 schema 注册编译成功 (${schemaFiles.length} 个)`, schemaFiles.length === 30, `实际 ${schemaFiles.length} 个`);
 
 // 2) 合法样本必须通过
 const ok = validator.validate('stage-result.schema.json', valid);
