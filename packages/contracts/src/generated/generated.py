@@ -631,6 +631,22 @@ class TraceEvent(BaseModel):
     projectId: str | None = Field(
         None, description='项目/需求 ID（token 按人归因：stageId→阶段负责人→人）'
     )
+    runId: str | None = Field(
+        None,
+        description='单次执行身份（project+stage+attempt 派生），workspace 隔离与事件归并的键（ADR-012 D2，3.3.0 起为可选，4.0.0 转必填）',
+    )
+    attempt: conint(ge=1) | None = Field(
+        None,
+        description='该 stage 的第几次尝试，与 pipeline.json 的 StageAttempt.seq 对齐（ADR-012 D2）',
+    )
+    epoch: conint(ge=0) | None = Field(
+        None,
+        description='接管纪元：同一次 attempt 内每换一次执行体/会话接管 +1，0 表示首次（ADR-012 D2）',
+    )
+    seq: conint(ge=1) | None = Field(
+        None,
+        description='事件在本次 run 内的单调序号，progress 心跳与 no-progress 判死共用（ADR-012 D5）',
+    )
     status: str | None = None
     channel: Channel | None = None
     agentProfile: AgentProfile1 | None = Field(
@@ -729,6 +745,14 @@ class StageContext(BaseModel):
         description='test-strategy 阶段两拍第一拍粗筛的测试代码接入意图：none=不产测试代码/不接 git（缺省，缺字段即 none）；automation=意向产出自动化/E2E 测试代码，由 test-case 产出期以 gitRef 最终绑定。由编排层从上游 test-strategy stage-state 透传，供 sidecar 决定是否走 git 侧车。',
     )
     traceId: constr(pattern=r'^[0-9a-fA-F]{32}$')
+    runId: str | None = Field(
+        None,
+        description='单次执行身份（编排层按 projectId+stageId+attempt 确定性派生）。sidecar 以它为 workspace/沙箱目录键，实现按 run 隔离、副本无状态（ADR-011 D3）；缺省时回落 conversation_id（旧行为）',
+    )
+    attempt: conint(ge=1) | None = Field(
+        None,
+        description='该 stage 的第几次尝试，与 StageAttempt.seq 同源；与 runId 配套用于日志/事件归并与 workspace 隔离（ADR-012 D2）',
+    )
 
 
 class StageResult(BaseModel):

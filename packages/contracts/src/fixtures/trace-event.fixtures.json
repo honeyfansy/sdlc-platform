@@ -16,8 +16,30 @@
       "stageId": "develop",
       "status": "ok",
       "channel": "sidecar",
-      "metrics": { "tokens": 500, "durationMs": 1200 },
+      "metrics": {
+        "tokens": 500,
+        "durationMs": 1200
+      },
       "timestamp": "2026-08-29T10:00:01Z"
+    },
+    {
+      "traceId": "trace-0003",
+      "spanId": "span-0003",
+      "parentSpanId": "span-0001",
+      "type": "tool-call",
+      "stageId": "develop",
+      "projectId": "proj-1",
+      "runId": "run-7f3a2c",
+      "attempt": 2,
+      "epoch": 1,
+      "seq": 42,
+      "status": "ok",
+      "channel": "sidecar",
+      "metrics": {
+        "tokens": 800,
+        "durationMs": 2100
+      },
+      "timestamp": "2026-12-12T10:00:02Z"
     }
   ],
   "invalid": [
@@ -39,6 +61,20 @@
       "type": "gate",
       "channel": "bogus",
       "timestamp": "2026-08-29T10:00:00Z"
+    },
+    {
+      "traceId": "trace-0001",
+      "spanId": "span-0001",
+      "type": "tool-call",
+      "seq": 0,
+      "timestamp": "2026-12-12T10:00:00Z"
+    },
+    {
+      "traceId": "trace-0001",
+      "spanId": "span-0001",
+      "type": "tool-call",
+      "attempt": 0,
+      "timestamp": "2026-12-12T10:00:00Z"
     }
   ]
 }

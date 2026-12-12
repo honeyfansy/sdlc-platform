@@ -453,6 +453,14 @@ export interface StageContext {
    */
   testCodeIntent?: 'none' | 'automation';
   traceId: string;
+  /**
+   * 单次执行身份（编排层按 projectId+stageId+attempt 确定性派生）。sidecar 以它为 workspace/沙箱目录键，实现按 run 隔离、副本无状态（ADR-011 D3）；缺省时回落 conversation_id（旧行为）
+   */
+  runId?: string;
+  /**
+   * 该 stage 的第几次尝试，与 StageAttempt.seq 同源；与 runId 配套用于日志/事件归并与 workspace 隔离（ADR-012 D2）
+   */
+  attempt?: number;
 }
 /**
  * 给 AI 的 schema 文档（架构/设计阶段的机器可读产物：工程、git 仓库、分支、测试服务依赖）
@@ -623,6 +631,22 @@ export interface TraceEvent {
    * 项目/需求 ID（token 按人归因：stageId→阶段负责人→人）
    */
   projectId?: string;
+  /**
+   * 单次执行身份（project+stage+attempt 派生），workspace 隔离与事件归并的键（ADR-012 D2，3.3.0 起为可选，4.0.0 转必填）
+   */
+  runId?: string;
+  /**
+   * 该 stage 的第几次尝试，与 pipeline.json 的 StageAttempt.seq 对齐（ADR-012 D2）
+   */
+  attempt?: number;
+  /**
+   * 接管纪元：同一次 attempt 内每换一次执行体/会话接管 +1，0 表示首次（ADR-012 D2）
+   */
+  epoch?: number;
+  /**
+   * 事件在本次 run 内的单调序号，progress 心跳与 no-progress 判死共用（ADR-012 D5）
+   */
+  seq?: number;
   status?: string;
   channel?: 'orchestration' | 'sidecar';
   /**

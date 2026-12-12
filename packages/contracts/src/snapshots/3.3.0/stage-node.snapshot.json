@@ -1,0 +1,62 @@
+{
+  "contractVersion": "3.3.0",
+  "schema": "stage-node.schema.json",
+  "capturedAt": "2026-12-12T07:21:19.280Z",
+  "signature": {
+    "type": "object",
+    "required": [
+      "dependsOn",
+      "libraryRef",
+      "stageId"
+    ],
+    "additionalProperties": false,
+    "properties": {
+      "stageId": {
+        "type": "string"
+      },
+      "libraryRef": {
+        "type": "string",
+        "enum": [
+          "architecture",
+          "code-review",
+          "develop",
+          "document",
+          "prepare",
+          "requirement",
+          "test",
+          "test-case",
+          "test-strategy"
+        ]
+      },
+      "dependsOn": {
+        "type": "array",
+        "items": {
+          "ref": "depends-on.schema.json"
+        }
+      },
+      "optional": {
+        "type": "boolean"
+      },
+      "mode": {
+        "type": "string",
+        "enum": [
+          "ai",
+          "manual",
+          "skip"
+        ]
+      },
+      "rejectToStepKey": {
+        "type": "string"
+      },
+      "config": {
+        "ref": "stage-config-override.schema.json"
+      },
+      "docTypes": {
+        "type": "array",
+        "items": {
+          "ref": "stage-doc-type.schema.json"
+        }
+      }
+    }
+  }
+}

@@ -1,6 +1,6 @@
 # ADR-012 全 Agent 执行记录器：单一事件 Envelope
 
-> 状态：🟡 提议 ｜ 日期：2026-11-30
+> 状态：🟡 提议（D2 关联键已入契约 3.3.0）｜ 日期：2026-11-30 ｜ 更新：2026-12-12
 > 关联：ADR-004（事件 Claim Check）、`bhs-definition.md`、`长任务存活检测`（进展心跳）、`deployment-architecture.md`（事件三载体）
 > 现有实现：`packages/observability`（span 树 / JSONL / OTLP / BHS / 成本）
 
@@ -80,3 +80,14 @@
 2. `span-tree.ts` 的合成根改为显式 `trace` 事件；
 3. 成本归因从 trace 粒度扩展到 `projectId + stageId + attempt`；
 4. 存活检测的「进展心跳」直接复用 `progress` 事件，删除重复设计。
+
+### 落地状态（2026-12-12）
+
+| # | 项 | 状态 |
+|---|---|---|
+| D2 关联键 | ✅ 契约 3.3.0：`TraceEvent` += `runId/attempt/epoch/seq`（可选），`StageContext` += `runId/attempt`；三端同批重生成，回归 51/51、55/55、breaking=0 | 
+| — | 说明：**为什么先做可选而非必填**——现有生产者（编排/sidecar）尚未产出这四个键，直接必填会打断全部夹具与在跑的调用链；4.0.0 待两侧都产出后转必填 | 
+| D3 事件五族 | ⛔ 未做。`type` 枚举仍 6 类；扩族会使 `observability/span-tree.ts:kindOfEvent` 与 `impl.ts:countTraceEvents` 的 switch 需要新分支（含显式 trace 根） | 
+| D4–D7 | ⛔ 未做（JSONL 权威源、progress 心跳通道、不采样、导出补偿） | 
+
+**事实更正**：本 ADR 一节称"缺 attempt"，实为 **attempt 已存在**——`StageAttempt.seq` 在 `pipeline.json` 内按阶段记录尝试序，`packages/worker/src/workflows.ts` 的 `openAttempt/endAttempt` 维护它。缺的是它**没有进入事件与执行上下文**，故本次补进契约。

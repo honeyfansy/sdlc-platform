@@ -1,0 +1,68 @@
+{
+  "contractVersion": "3.3.0",
+  "schema": "test-result-report.schema.json",
+  "capturedAt": "2026-12-12T07:21:19.281Z",
+  "signature": {
+    "type": "object",
+    "required": [
+      "cases",
+      "coverage",
+      "failed",
+      "passRate",
+      "passed",
+      "total"
+    ],
+    "additionalProperties": false,
+    "properties": {
+      "total": {
+        "type": "integer",
+        "minimum": 0
+      },
+      "passed": {
+        "type": "integer",
+        "minimum": 0
+      },
+      "failed": {
+        "type": "integer",
+        "minimum": 0
+      },
+      "coverage": {
+        "type": "number",
+        "minimum": 0,
+        "maximum": 100
+      },
+      "passRate": {
+        "type": "number",
+        "minimum": 0,
+        "maximum": 100
+      },
+      "cases": {
+        "type": "array",
+        "items": {
+          "type": "object",
+          "additionalProperties": false,
+          "properties": {
+            "name": {
+              "type": "string"
+            },
+            "status": {
+              "type": "string",
+              "enum": [
+                "failed",
+                "passed",
+                "skipped"
+              ]
+            },
+            "message": {
+              "type": "string"
+            }
+          },
+          "required": [
+            "name",
+            "status"
+          ]
+        }
+      }
+    }
+  }
+}

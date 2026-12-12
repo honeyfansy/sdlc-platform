@@ -12,7 +12,7 @@
 |---|---|---|
 | 阶段数 | **6 阶段 + 可选第 7**（`design/最终WBS与流程蓝图…md` v1.5）：Prep → Req → Arch → Dev → Test → CI/CD，可选 Doc / 持续演进 | 根目录 `CLAUDE.md` 的「5 阶段」= 早期设计稿；`需求文档…v1.md` 的「六阶段」同义 |
 | Schema 数量 | **28 个**（`packages/contracts/src/schemas/*.schema.json` 实际文件数，2026-11-28 核对） | 仓库 `README.md` 旧写「20 个」；`契约冻结方案-S0.md` 写「12 外部 + 1 内部」= S0 当时规划 |
-| 契约版本 | **3.2.0**（`contract-regression` 基线；2026-11-28 验证：合法 49/49、非法 52/52 被拒、无 breaking） | — |
+| 契约版本 | **3.3.0**（`contract-regression` 基线；2026-12-12 验证：合法 51/51、非法 55/55 被拒、无 breaking）。3.2.0 → 3.3.0 为兼容增量：`TraceEvent` 新增 `runId/attempt/epoch/seq`，`StageContext` 新增 `runId/attempt`（ADR-012 D2） | — |
 | 执行引擎 | **Temporal 编排底座 + 工具层执行体（OpenHands / CLI runner）互补**，见 `ADR-001` 与 `PoC对比汇总` | 「二选一」的早期表述 |
 | 架构纪律 | AT-1 ~ AT-6 **6/6 通过**（`pnpm arch:check`，2026-11-28） | — |
 | Git 远端 | `git@git.io.pkfare.com:aido/sdlc-platform.git`（内网 GitLab，非 GitHub） | — |
