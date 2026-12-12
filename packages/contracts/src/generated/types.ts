@@ -625,7 +625,21 @@ export interface TraceEvent {
   traceId: string;
   spanId: string;
   parentSpanId?: string;
-  type: 'stage-start' | 'stage-end' | 'gate' | 'human-gate' | 'tool-call' | 'back-to-spec';
+  /**
+   * 事件族（ADR-012 D3）：trace=run 根节点 / lifecycle=run·stage·attempt 起止与重试 / step=每次 LLM 或工具调用返回 / decision=门禁·审批·暂停 / progress=心跳（seq 单调）；后 6 个为早期六类，保留为兼容别名，语义映射见文档
+   */
+  type:
+    | 'trace'
+    | 'lifecycle'
+    | 'step'
+    | 'decision'
+    | 'progress'
+    | 'stage-start'
+    | 'stage-end'
+    | 'gate'
+    | 'human-gate'
+    | 'tool-call'
+    | 'back-to-spec';
   stageId?: string;
   /**
    * 项目/需求 ID（token 按人归因：stageId→阶段负责人→人）

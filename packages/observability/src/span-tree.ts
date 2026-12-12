@@ -26,8 +26,8 @@ import type { TraceEvent } from '@dlc/contracts';
 /** span 层级（对应设计文档 spanType，由 TraceEvent.type 派生；'trace' 为合成根） */
 export type SpanKind = 'trace' | 'stage' | 'gate' | 'human-gate' | 'tool-call';
 
-/** 事件可派生的层级（不含合成 trace 根） */
-export type EventSpanKind = Exclude<SpanKind, 'trace'>;
+/** 事件可派生的层级（含显式 trace 根：ADR-012 D3 起 `trace` 事件承载根身份） */
+export type EventSpanKind = SpanKind;
 
 export interface SpanNode {
   /** 本节点对应的事件；合成 trace 根为 null */
@@ -43,7 +43,7 @@ export interface SpanNode {
 
 export interface SpanTree {
   traceId: string;
-  /** 合成 trace 根（kind='trace'，event=null） */
+  /** 根节点：优先显式 `trace` 事件，否则合成根（kind='trace'，event=null，spanId=`<traceId>:root`） */
   root: SpanNode;
   /** 全部真实事件节点（插入序） */
   nodes: SpanNode[];
@@ -58,22 +58,52 @@ export class SpanTreeError extends Error {
   }
 }
 
-/** 由事件 type 派生 span 层级 */
-export function kindOfEvent(type: TraceEvent['type']): EventSpanKind {
-  // TODO(seams): 设计文档 v0.3 契约#5 的 TraceEvent 带 spanType（'trace'|'stage'|'gate'|'human-gate'|'tool-call'），
-  // 生成类型只有 type + parentSpanId、无 'trace' 类型事件。本实现由 type 派生层级、trace 根为合成节点；
-  // 若集成阶段需要显式 trace 根事件（spanType='trace'），需在 contracts 侧补类型/枚举，勿改本包硬编码。
+/**
+ * 「本事件不进树」的信号（不是错误）：如 `progress` 心跳只落 JSONL，不建 span。
+ * 调用方（ObservabilityImpl.ingest）应**静默忽略**，不能当成层级违规记进 diagnostics。
+ */
+export class SpanTreeSkipped extends Error {
+  constructor(
+    readonly spanId: string,
+    readonly traceId: string,
+  ) {
+    super(`event '${spanId}' skipped: not a span-bearing event type`);
+    this.name = 'SpanTreeSkipped';
+  }
+}
+
+/**
+ * 由事件 type 派生 span 层级；返回 `null` 表示该事件**不进 span 树**。
+ *
+ * 映射（ADR-012 D3，新旧两套名字并存，旧名保留为兼容别名）：
+ * | 事件族 | 本层映射 | 说明 |
+ * |---|---|---|
+ * | `trace` | `trace` | run 根节点，显式声明 trace 身份（无父） |
+ * | `lifecycle` / `stage-start` / `stage-end` | `stage` | run·stage·attempt 起止与重试 |
+ * | `decision` / `gate` | `gate` | 门禁判定 |
+ * | `human-gate` / `back-to-spec` | `human-gate` | 人工审批/打回 |
+ * | `step` / `tool-call` | `tool-call` | 每次 LLM 或工具调用返回 |
+ * | `progress` | `null` | 心跳，只落 JSONL 不进树（否则一棵树被心跳淹没） |
+ */
+export function kindOfEvent(type: TraceEvent['type']): SpanKind | null {
   switch (type) {
+    case 'trace':
+      return 'trace';
+    case 'lifecycle':
     case 'stage-start':
     case 'stage-end':
       return 'stage';
+    case 'decision':
     case 'gate':
       return 'gate';
     case 'human-gate':
     case 'back-to-spec':
       return 'human-gate';
+    case 'step':
     case 'tool-call':
       return 'tool-call';
+    case 'progress':
+      return null;
   }
 }
 
@@ -116,9 +146,14 @@ export class SpanTreeBuilder {
         `parent span '${event.parentSpanId}' not found for span '${event.spanId}' in trace '${event.traceId}'`,
       );
     }
-    if (this.strictHierarchy) this.assertHierarchy(event, parent);
-
     const kind = kindOfEvent(event.type);
+    if (kind === null) {
+      // progress 等「不计树」的事件：只保留 spanId 去重语义，不建节点（事件本身已由
+      // ObservabilityImpl 落 JSONL，事实不丢）。
+      throw new SpanTreeSkipped(event.spanId, event.traceId);
+    }
+    if (this.strictHierarchy) this.assertHierarchy(event, parent, kind);
+
     const node: SpanNode = {
       event,
       kind,
@@ -160,23 +195,39 @@ export class SpanTreeBuilder {
     return this.treeFor(id);
   }
 
-  /** 取某 trace 当前已装配的树 */
+  /**
+   * 取某 trace 当前已装配的树。
+   *
+   * 若该 trace 恰好有一个**无父的 `trace` 事件**（ADR-012 D3 显式根），它直接充当 `tree.root`，
+   * 深度整体上移一位；否则退回合成根 `${traceId}:root`（兼容旧事件流与无根事件流）。
+   */
   treeFor(traceId: string): SpanTree {
+    const roots = this.roots.get(traceId) ?? [];
+    const explicit =
+      roots.length === 1 && roots[0]!.kind === 'trace' && !roots[0]!.parentSpanId
+        ? roots[0]!
+        : undefined;
+    const nodes = [...(this.byId.get(traceId)?.values() ?? [])];
+    const lookup = (spanId: string) => this.byId.get(traceId)?.get(spanId);
+
+    if (explicit) {
+      const shift = (node: SpanNode, delta: number): void => {
+        node.depth += delta;
+        for (const child of node.children) shift(child, delta);
+      };
+      if (explicit.depth !== 0) shift(explicit, -explicit.depth);
+      return { traceId, root: explicit, nodes, get: lookup };
+    }
+
     const root: SpanNode = {
       event: null,
       kind: 'trace',
       traceId,
       spanId: `${traceId}:root`,
       depth: 0,
-      children: this.roots.get(traceId) ?? [],
+      children: roots,
     };
-    const nodes = [...(this.byId.get(traceId)?.values() ?? [])];
-    return {
-      traceId,
-      root,
-      nodes,
-      get: (spanId: string) => this.byId.get(traceId)?.get(spanId),
-    };
+    return { traceId, root, nodes, get: lookup };
   }
 
   /** 清空全部内部状态（复用构建器） */
@@ -186,16 +237,25 @@ export class SpanTreeBuilder {
     this.seen.clear();
   }
 
-  private assertHierarchy(event: TraceEvent, parent: SpanNode | undefined): void {
+  private assertHierarchy(
+    event: TraceEvent,
+    parent: SpanNode | undefined,
+    childKind: EventSpanKind,
+  ): void {
     if (!parent) return; // 无父 → 挂合成 trace 根，宽松放行
-    const childKind = kindOfEvent(event.type);
+    if (childKind === 'trace') {
+      throw new SpanTreeError(
+        `trace root '${event.spanId}' must not have a parent span (got '${event.parentSpanId}')`,
+      );
+    }
     const parentKind = parent.kind;
+    // stage 可挂在合成根或**显式 trace 根**之下（ADR-012 D3：trace 事件承载根身份）
     const allowed: ReadonlySet<SpanKind> =
       childKind === 'gate' || childKind === 'human-gate'
         ? new Set<SpanKind>(['stage'])
         : childKind === 'tool-call'
-          ? new Set<SpanKind>(['stage', 'gate', 'human-gate'])
-          : new Set<SpanKind>(['stage']);
+          ? new Set<SpanKind>(['stage', 'gate', 'human-gate', 'trace'])
+          : new Set<SpanKind>(['stage', 'trace']);
     if (!allowed.has(parentKind)) {
       throw new SpanTreeError(
         `invalid hierarchy: ${childKind} span '${event.spanId}' cannot be child of ${parentKind} span '${event.parentSpanId}'`,

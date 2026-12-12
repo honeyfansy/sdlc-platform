@@ -1,0 +1,62 @@
+{
+  "contractVersion": "3.4.0",
+  "schema": "stage-document.schema.json",
+  "capturedAt": "2026-12-12T08:17:54.314Z",
+  "signature": {
+    "type": "object",
+    "required": [
+      "content",
+      "contentType",
+      "id",
+      "requirementId",
+      "stageId",
+      "title",
+      "uploadedAt",
+      "uploadedBy"
+    ],
+    "additionalProperties": false,
+    "properties": {
+      "id": {
+        "type": "string"
+      },
+      "requirementId": {
+        "type": "string"
+      },
+      "stageId": {
+        "type": "string"
+      },
+      "title": {
+        "type": "string"
+      },
+      "docType": {
+        "type": "string"
+      },
+      "docKey": {
+        "type": "string"
+      },
+      "docName": {
+        "type": "string"
+      },
+      "content": {
+        "type": "string"
+      },
+      "contentType": {
+        "type": "string",
+        "enum": [
+          "file",
+          "paste"
+        ]
+      },
+      "uploadedBy": {
+        "type": "string"
+      },
+      "uploadedAt": {
+        "type": "string"
+      },
+      "version": {
+        "type": "string",
+        "pattern": "^v[0-9]+$"
+      }
+    }
+  }
+}

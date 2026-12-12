@@ -3,7 +3,7 @@
  */
 import { describe, expect, it } from 'vitest';
 import type { TraceEvent } from '@dlc/contracts';
-import { SpanTreeBuilder, SpanTreeError, kindOfEvent } from '../src/index.js';
+import { SpanTreeBuilder, SpanTreeError, SpanTreeSkipped, kindOfEvent } from '../src/index.js';
 
 const TS = '2025-03-14T10:00:00.000Z';
 
@@ -122,5 +122,71 @@ describe('SpanTreeBuilder', () => {
     expect(kindOfEvent('gate')).toBe('gate');
     expect(kindOfEvent('human-gate')).toBe('human-gate');
     expect(kindOfEvent('tool-call')).toBe('tool-call');
+  });
+
+  // ADR-012 D3：五族事件 + 旧六类别名
+  it('kindOfEvent 映射新事件族（ADR-012 D3）', () => {
+    expect(kindOfEvent('trace')).toBe('trace');
+    expect(kindOfEvent('lifecycle')).toBe('stage');
+    expect(kindOfEvent('decision')).toBe('gate');
+    expect(kindOfEvent('step')).toBe('tool-call');
+    expect(kindOfEvent('progress')).toBeNull();
+  });
+
+  it('显式 trace 根事件入树，作为 trace 身份的最新载体（无父）', () => {
+    const tree = new SpanTreeBuilder().build(
+      [
+        ev({ spanId: 'run-1', type: 'trace', runId: 'run-x' }),
+        ev({ spanId: 'life-1', type: 'lifecycle', parentSpanId: 'run-1', status: 'in-progress' }),
+        ev({ spanId: 'dec-1', type: 'decision', parentSpanId: 'life-1', status: 'PASS' }),
+        ev({ spanId: 'step-1', type: 'step', parentSpanId: 'dec-1', seq: 1 }),
+      ],
+      'tr-1',
+    );
+
+    expect(tree.get('run-1')?.kind).toBe('trace');
+    expect(tree.get('run-1')?.depth).toBe(0); // 显式根直接充当根
+    expect(tree.root.spanId).toBe('run-1');
+    expect(tree.get('life-1')?.kind).toBe('stage');
+    expect(tree.get('step-1')?.kind).toBe('tool-call');
+    expect(tree.get('step-1')?.depth).toBe(3);
+  });
+
+  it('trace 根事件带父 → SpanTreeError（根必须无父）', () => {
+    const b = new SpanTreeBuilder();
+    b.add(ev({ spanId: 'stage-1', type: 'stage-start' }));
+    expect(() => b.add(ev({ spanId: 'run-1', type: 'trace', parentSpanId: 'stage-1' }))).toThrow(
+      SpanTreeError,
+    );
+  });
+
+  it('显式 trace 事件充当树根（取代合成根），深度整体上移一位', () => {
+    const tree = new SpanTreeBuilder().build(
+      [
+        ev({ spanId: 'run-1', type: 'trace' }),
+        ev({ spanId: 'life-1', type: 'lifecycle', parentSpanId: 'run-1' }),
+      ],
+      'tr-1',
+    );
+    expect(tree.root.spanId).toBe('run-1');
+    expect(tree.root.depth).toBe(0);
+    expect(tree.get('life-1')?.depth).toBe(1);
+  });
+
+  it('无显式根时仍用合成根（兼容旧事件流）', () => {
+    const tree = new SpanTreeBuilder().build(sampleEvents(), 'tr-1');
+    expect(tree.root.spanId).toBe('tr-1:root');
+    expect(tree.root.event).toBeNull();
+  });
+
+  it('progress 事件不进树（SpanTreeSkipped），但不影响同 trace 其它事件', () => {
+    const b = new SpanTreeBuilder();
+    b.add(ev({ spanId: 'stage-1', type: 'stage-start' }));
+    expect(() => b.add(ev({ spanId: 'hb-1', type: 'progress', parentSpanId: 'stage-1', seq: 2 }))).toThrow(
+      SpanTreeSkipped,
+    );
+    const tree = b.treeFor('tr-1');
+    expect(tree.get('hb-1')).toBeUndefined();
+    expect(tree.get('stage-1')).toBeDefined();
   });
 });

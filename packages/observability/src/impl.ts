@@ -10,7 +10,7 @@
  */
 import type { Observability, TraceSummary } from '@dlc/contracts-internal';
 import type { TraceEvent } from '@dlc/contracts';
-import { SpanTreeBuilder } from './span-tree.js';
+import { SpanTreeBuilder, SpanTreeSkipped } from './span-tree.js';
 import { FileJsonlSink, type JsonlSink } from './jsonl-sink.js';
 import { HttpOtlpExporter, MockOtlpExporter, type OtlpExportResult, type OtlpExporter } from './otlp.js';
 
@@ -169,11 +169,14 @@ export class ObservabilityImpl implements Observability {
       try {
         this.tree.add(event);
       } catch (err) {
-        this.validationIssues.push({
-          traceId: event.traceId,
-          spanId: event.spanId,
-          message: err instanceof Error ? err.message : String(err),
-        });
+        // progress 等心跳事件不进树，属正常路径（事件仍进缓冲/JSONL），不入 diagnostics
+        if (!(err instanceof SpanTreeSkipped)) {
+          this.validationIssues.push({
+            traceId: event.traceId,
+            spanId: event.spanId,
+            message: err instanceof Error ? err.message : String(err),
+          });
+        }
       }
       const bucket = this.buffer.get(event.traceId);
       if (bucket) bucket.push(event);

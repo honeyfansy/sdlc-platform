@@ -1,0 +1,25 @@
+{
+  "contractVersion": "3.4.0",
+  "schema": "failure.schema.json",
+  "capturedAt": "2026-12-12T08:17:54.308Z",
+  "signature": {
+    "type": "object",
+    "required": [
+      "code",
+      "reason",
+      "retryable"
+    ],
+    "additionalProperties": false,
+    "properties": {
+      "code": {
+        "type": "string"
+      },
+      "reason": {
+        "type": "string"
+      },
+      "retryable": {
+        "type": "boolean"
+      }
+    }
+  }
+}

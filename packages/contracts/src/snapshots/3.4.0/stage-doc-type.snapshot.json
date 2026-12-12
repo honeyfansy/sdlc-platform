@@ -1,0 +1,32 @@
+{
+  "contractVersion": "3.4.0",
+  "schema": "stage-doc-type.schema.json",
+  "capturedAt": "2026-12-12T08:17:54.313Z",
+  "signature": {
+    "type": "object",
+    "required": [
+      "key",
+      "name"
+    ],
+    "additionalProperties": false,
+    "properties": {
+      "key": {
+        "type": "string"
+      },
+      "name": {
+        "type": "string"
+      },
+      "required": {
+        "type": "boolean"
+      },
+      "audience": {
+        "type": "string",
+        "enum": [
+          "ai",
+          "both",
+          "human"
+        ]
+      }
+    }
+  }
+}

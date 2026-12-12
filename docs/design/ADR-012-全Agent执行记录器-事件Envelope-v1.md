@@ -87,7 +87,7 @@
 |---|---|---|
 | D2 关联键 | ✅ 契约 3.3.0：`TraceEvent` += `runId/attempt/epoch/seq`（可选），`StageContext` += `runId/attempt`；三端同批重生成，回归 51/51、55/55、breaking=0 | 
 | — | 说明：**为什么先做可选而非必填**——现有生产者（编排/sidecar）尚未产出这四个键，直接必填会打断全部夹具与在跑的调用链；4.0.0 待两侧都产出后转必填 | 
-| D3 事件五族 | ⛔ 未做。`type` 枚举仍 6 类；扩族会使 `observability/span-tree.ts:kindOfEvent` 与 `impl.ts:countTraceEvents` 的 switch 需要新分支（含显式 trace 根） | 
+| D3 事件五族 | ✅ 已落地（契约 3.4.0 + observability）。`type` 枚举扩为 11 值（五族 + 旧 6 类别名）；`kindOfEvent` 五族映射，`progress` 返回 `null` 不进树；新增 `SpanTreeSkipped` 作为「不进树」信号，`ingest` 静默忽略、不记入 diagnostics；`trace` 事件必须无父（带父即 `SpanTreeError`），且当 trace 只有一个无父 `trace` 事件时它直接充当 `tree.root`（深度整体上移一位），无则回退合成根。**未做**：`countTraceEvents` 的 4 桶未扩（`TraceSummary.eventCounts` 是多处 mock 的接缝类型，扩字段会波及 `orc-human`/`orc-flow`/`orc-gate`） | 
 | D4–D7 | ⛔ 未做（JSONL 权威源、progress 心跳通道、不采样、导出补偿） | 
 
 **事实更正**：本 ADR 一节称"缺 attempt"，实为 **attempt 已存在**——`StageAttempt.seq` 在 `pipeline.json` 内按阶段记录尝试序，`packages/worker/src/workflows.ts` 的 `openAttempt/endAttempt` 维护它。缺的是它**没有进入事件与执行上下文**，故本次补进契约。

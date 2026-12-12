@@ -40,6 +40,33 @@
         "durationMs": 2100
       },
       "timestamp": "2026-12-12T10:00:02Z"
+    },
+    {
+      "traceId": "trace-0004",
+      "spanId": "span-0004",
+      "type": "step",
+      "stageId": "develop",
+      "runId": "run-7f3a2c",
+      "attempt": 1,
+      "epoch": 0,
+      "seq": 7,
+      "status": "ok",
+      "channel": "sidecar",
+      "metrics": {
+        "tokens": 120,
+        "durationMs": 300
+      },
+      "timestamp": "2026-12-12T10:00:03Z"
+    },
+    {
+      "traceId": "trace-0004",
+      "spanId": "span-0005",
+      "type": "progress",
+      "stageId": "develop",
+      "runId": "run-7f3a2c",
+      "attempt": 1,
+      "seq": 8,
+      "timestamp": "2026-12-12T10:00:04Z"
     }
   ],
   "invalid": [
