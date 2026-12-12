@@ -281,15 +281,19 @@ def test_metrics_in_flight_counts_run_and_returns_to_zero():
 
 
 def test_metrics_in_flight_max_concurrency_env(monkeypatch):
-    """DLC_SIDECAR_MAX_CONCURRENCY 覆盖并发上限（HPA 阈值基准）。"""
+    """DLC_MAX_CONCURRENT_STAGES 覆盖并发上限（与信号量同源，HPA 阈值基准）。"""
     from app.metrics import InFlightGauge
 
     gauge = InFlightGauge(8)
     assert gauge.max_concurrency == 8
     assert gauge.snapshot()["max_concurrency"] == 8
     # env 读取路径（新实例构造时）
-    monkeypatch.setenv("DLC_SIDECAR_MAX_CONCURRENCY", "16")
+    monkeypatch.setenv("DLC_MAX_CONCURRENT_STAGES", "16")
     assert InFlightGauge().max_concurrency == 16
+    # 废弃别名仍兜底（正式名未设置时）
+    monkeypatch.delenv("DLC_MAX_CONCURRENT_STAGES", raising=False)
+    monkeypatch.setenv("DLC_SIDECAR_MAX_CONCURRENCY", "12")
+    assert InFlightGauge().max_concurrency == 12
 
 
 # --------------------------------------------------------------------------

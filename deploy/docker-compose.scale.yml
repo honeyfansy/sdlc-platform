@@ -85,8 +85,9 @@ services:
       DLC_OPENHANDS_LLM_BASE_URL: ${DLC_OPENHANDS_LLM_BASE_URL:-https://llm-cn.pkfare-inc.com/v1}
       DLC_OPENHANDS_LLM_MODEL: ${DLC_OPENHANDS_LLM_MODEL:-openai/deepseek-v4-pro#oai}
       DLC_LLM_API_KEY: ${DLC_LLM_API_KEY:-}
-      # 并发上限（in-flight 扩容阈值基准，默认 40 = uvicorn 线程池上限）
-      DLC_SIDECAR_MAX_CONCURRENCY: ${DLC_SIDECAR_MAX_CONCURRENCY:-40}
+      # 并发上限（唯一真源：信号量 + /v1/metrics/in-flight 的 max_concurrency 同读此值）
+      # ADR-011：曾用 DLC_SIDECAR_MAX_CONCURRENCY（默认 40）只喂指标，导致 HPA 阈值永不成立；已合并
+      DLC_MAX_CONCURRENT_STAGES: ${DLC_MAX_CONCURRENT_STAGES:-4}
       DLC_MODEL_TEMPLATE: ${DLC_MODEL_TEMPLATE:-}
     volumes:
       # ① 与 agent-server 共享同一宿主 workspace（单副本联调：sidecar 和 agent-server 必须看同一目录）

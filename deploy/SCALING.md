@@ -24,7 +24,7 @@
 |---|---|---|---|
 | api | 无状态（Temporal 模式） | ✅ | 切 Temporal 模式 + 仓储切 PG + 产物接对象存储（Phase 1） |
 | worker | 无状态 | ✅ | 同 taskQueue 多副本即分发；依赖改共享（对象存储 + OTLP） |
-| sidecar | 半有状态（workspace/SSH key 本地） | ⚠️ 有条件 | 共享 workspace 卷 + SSH key 共享卷 + **会话亲和** |
+| sidecar | 半有状态（workspace/SSH key 本地） | ⚠️ 有条件 | **当前**：共享 workspace 卷 + SSH key 共享卷 + 会话亲和；**目标**（ADR-011）：workspace 按 runId 隔离，副本无状态 |
 | Agent Server | 半有状态（沙箱） | ⚠️ 有条件 | 与 sidecar 1:N 联动 + 共享 workspace + 亲和路由 |
 | Postgres / Temporal | 有状态 | ❌ 单写/单数据 | PgBouncer 连接池 + 只读副本；Temporal 扩进程不扩数据 |
 | LLM 网关 | 无状态（外部） | ⚠️ 上游配额 | 客户端退避 + 熔断，**不能无脑扩 sidecar 打爆上游** |
@@ -55,7 +55,7 @@
 |---|---|---|---|---|---|
 | **api** | ① QPS ② p99 延迟 ③ CPU | QPS 持续 **3min** > 80% 单实例承载（示例 100/副本）；CPU > 70% | QPS < 30% 且 CPU < 70% 持续 **10min** | **2 / 10** | 双指标（QPS + CPU）任一超即扩；缩容慢速（每次 -1）。p99 > 500ms 且 CPU 低 → 查慢查询而非扩容 |
 | **worker** | ① task queue backlog ② 活跃 workflow 数 | backlog 持续 **5min** > 0 且增长 | backlog = 0 持续 **10min** | **2 / 20** | Temporal 天然分发，多副本即消费加速；缩容安全（workflow 状态在 history） |
-| **sidecar** | ① **in-flight** ② 线程池排队深度 ③ CPU | in-flight 持续 **3min** > 80% × max_concurrency（默认 40 → 阈值 32） | in-flight < 30%（12）持续 **10min** | **1 / 8** | **必须**会话亲和 + 共享卷；缩容排空（见 §5）；封顶 8 防无脑扩打爆上游 |
+| **sidecar** | ① **in-flight** ② 线程池排队深度 ③ CPU | in-flight 持续 **3min** > 80% × max_concurrency（默认 4 → 阈值 3，实际 75%） | in-flight < 30%（≈1）持续 **10min** | **1 / 8** | **当前**必须会话亲和 + 共享卷（待 ADR-011 D3 改造为按 run 隔离 workspace 后取消）；缩容排空（见 §5）；封顶 8 防无脑扩打爆上游 |
 | Agent Server | ① 活跃 conversation 数 ② 内存 | 活跃 conversation > 压测值（示例 10/实例）持续 3min | — | 与 sidecar 1:N 联动 | OpenHands 沙箱有状态，conversation 数 = 承载量；随 sidecar 扩缩路由 |
 | Postgres | ① 连接数（PgBouncer 池占用）② 慢查询 | 连接 > 80% 池上限 → 告警 + 扩池/加 replica | — | **不自动扩缩**（单写） | 只读副本扩缩（看板/度量读走 replica）；写路径固定 |
 | Temporal | ① history shard 负载 ② 持久化延迟 | shard 不均 → 扩 server 进程 | — | 多进程（frontend/history/matching） | 有状态，扩进程不扩数据 |
@@ -80,12 +80,18 @@
 - **api**：无状态，任意扩；多副本共享同一 Temporal + Postgres。
 - **worker**：同一 taskQueue 多副本由 Temporal 分发，任意扩。
 - **sidecar**（有条件扩，**顺序：先亲和后扩**）：
+  > ⚠️ **口径变更（ADR-011）**：目标形态是「每 run 一个一次性沙箱、workspace 按 `runId` 隔离、
+  > 副本无状态、取消会话亲和」。但 workspace 键仍是 `conversation_id`（`openhands_executor.py`），
+  > 平台链路上还没有 `runId`（阻塞于 ADR-012 的 runId/attempt 契约）。**因此下列 1–4 步在改造完成前仍然适用**，
+  > 不要把本节的“必须亲和”当成长期结论。
+
   1. workspace 改**共享卷**（compose 命名卷 `dlc_workspace_shared` / k8s PVC-NFS/EFS）；
   2. SSH key 目录（`DLC_SSH_KEY_DIR`，含 `{teamId}/id_rsa`）以**共享卷只读挂载**到所有副本；
   3. **会话亲和路由**：conversation_id 是确定性 uuid5（`conversation.py:16-21`），上层网关按
      conversation_id 一致性哈希把同一会话固定路由到同一 sidecar 副本，规避 C9
      （同 conversation 并发写 workspace 互踩：git index.lock / 文件互踩）；
-  4. 上限封顶（max 8）+ 并发信号量（`DLC_SIDECAR_MAX_CONCURRENCY`），防打爆 LLM 上游。
+  4. 上限封顶（max 8）+ 并发信号量 `DLC_MAX_CONCURRENT_STAGES`（默认 4；与
+     `/v1/metrics/in-flight` 的 `max_concurrency` 同源，HPA 阈值按此值算），防打爆 LLM 上游。
 
 ---
 

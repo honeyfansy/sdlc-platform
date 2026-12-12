@@ -250,8 +250,8 @@ def metrics_in_flight() -> InFlightMetricsResponse:
     - ``in_flight``        当前同时执行的 stage 数（供 HPA/Prometheus 采集）；
     - ``peak``             进程启动以来峰值（压测标定容量参考）；
     - ``total``            进程启动以来累计执行数；
-    - ``max_concurrency``  并发上限（DLC_SIDECAR_MAX_CONCURRENCY，默认 40 =
-      uvicorn 同步 def 路由的线程池上限）；
+    - ``max_concurrency``  并发上限（与信号量同源：DLC_MAX_CONCURRENT_STAGES，
+      默认 4；HPA 阈值 = 本值的 80%）；
     - ``utilization``      in_flight / max_concurrency。
 
     采集路径：Prometheus json_exporter（或 scrape shim）→ prometheus-adapter →

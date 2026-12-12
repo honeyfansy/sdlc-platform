@@ -6,20 +6,21 @@
   一次 OpenHands conversation = 一串 LLM 调用，in-flight 直接度量 AI 执行瓶颈，
   比 QPS/CPU 更早反映排队（报告 §5.1）。
 
-- 并发上限：默认 40（uvicorn 同步 def 路由的线程池上限，见 main.py:120 注释），
-  可用 ``DLC_SIDECAR_MAX_CONCURRENCY`` 覆盖；HPA 阈值按「in-flight 接近
-  max_concurrency 的 80% 持续 3min」扩容（SCALING.md §3）。
+- 并发上限：与信号量同源（``concurrency.get_max_concurrent``，正式名
+  ``DLC_MAX_CONCURRENT_STAGES``，默认 4）。HPA 阈值按「in-flight 接近
+  max_concurrency 的 80% 持续 3min」扩容（SCALING.md §3）。历史缺陷：本模块
+  曾自读 ``DLC_SIDECAR_MAX_CONCURRENCY``（默认 40），而真实闸门是 4，
+  导致 utilization 永远不到 80%、扩容永不触发（ADR-011 D1）。不要再在本
+  模块单独读环境变量。
 
 零契约变更：本模块只读计数，不改变任何既有端点/响应体；新增端点见 main.py。
 """
 
 from __future__ import annotations
 
-import os
 import threading
 
-_MAX_CONCURRENCY_ENV = "DLC_SIDECAR_MAX_CONCURRENCY"
-_DEFAULT_MAX_CONCURRENCY = 40  # uvicorn 默认线程池上限（同步 def 路由跑在线程池）
+from .concurrency import get_max_concurrent
 
 
 class InFlightGauge:
@@ -65,14 +66,8 @@ class InFlightGauge:
 
 
 def _read_max_concurrency() -> int:
-    raw = os.environ.get(_MAX_CONCURRENCY_ENV)
-    if raw is None:
-        return _DEFAULT_MAX_CONCURRENCY
-    try:
-        value = int(raw.strip())
-        return value if value > 0 else _DEFAULT_MAX_CONCURRENCY
-    except ValueError:
-        return _DEFAULT_MAX_CONCURRENCY
+    """并发上限 —— 委托给 concurrency 的单一读取点（ADR-011 D1）。"""
+    return get_max_concurrent()
 
 
 # 进程级单例（与 get_executor() 同风格：路由层直接引用；测试可重建实例验证计数）。

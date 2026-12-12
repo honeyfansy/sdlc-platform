@@ -90,7 +90,7 @@ spec:
     kind: Deployment
     name: sidecar
   minReplicas: 1
-  maxReplicas: 8           # 有状态约束（共享 workspace + SSH key + 会话亲和），封顶防无脑扩
+  maxReplicas: 8           # 封顶防无脑扩打爆 LLM 上游；workspace 仍按 conversation_id 隔离，多副本需会话亲和（ADR-011 目标态为按 runId 隔离、可去亲和）
   behavior:
     scaleUp:
       stabilizationWindowSeconds: 180   # 持续 3min 才扩（report §5.2：in-flight 接近上限持续 3min）
@@ -111,7 +111,7 @@ spec:
           name: dlc_sidecar_in_flight   # GET /v1/metrics/in-flight（json_exporter 转文本）
         target:
           type: AverageValue
-          averageValue: "32"            # 80% × max_concurrency(40)；DLC_SIDECAR_MAX_CONCURRENCY 同步
+          averageValue: "3"             # 80% × max_concurrency(4)=3.2 → 取 3（实际 75%）；max_concurrency 与信号量同源 DLC_MAX_CONCURRENT_STAGES
 ---
 # ----------------------------------------------------------------------------
 # 3. worker HPA：Temporal task queue backlog（首选；积压 = 消费者不足）

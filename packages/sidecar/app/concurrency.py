@@ -9,8 +9,13 @@ MVP：单实例进程内 ``threading.BoundedSemaphore``（线程安全；FastAPI
 跑在线程池，acquire/release 与执行线程一致）。多副本共享计数（Redis 分布式
 信号量）留 TODO（配合会话亲和路由后做）。
 
-env：
-- ``DLC_MAX_CONCURRENT_STAGES`` —— 并发上限（默认 4）。
+env（唯一真源，ADR-011 D1）：
+- ``DLC_MAX_CONCURRENT_STAGES`` —— 并发上限（默认 4）。信号量与本模块
+  :func:`get_max_concurrent` 同读此值；``metrics.InFlightGauge.max_concurrency``
+  也来自这里，保证 HPA 的 utilization 与真实闸门一致。
+- ``DLC_SIDECAR_MAX_CONCURRENCY`` —— 已废弃别名，仅在正式名未设置时兜底并告警。
+  历史上 metrics 读它（默认 40）、信号量读正式名（默认 4），导致 HPA 阈值
+  80%×40 永不成立、扩容永不触发；合并后不再允许两处各自取值。
 """
 
 from __future__ import annotations
@@ -23,6 +28,38 @@ logger = logging.getLogger(__name__)
 
 _DEFAULT_MAX_CONCURRENT = 4
 _MAX_CONCURRENT_ENV = "DLC_MAX_CONCURRENT_STAGES"
+_LEGACY_MAX_CONCURRENT_ENV = "DLC_SIDECAR_MAX_CONCURRENCY"
+
+
+def _parse_limit(raw: str, source: str) -> int:
+    """解析并发上限；非正整数回退默认并记 warning。"""
+    try:
+        limit = int(raw)
+    except ValueError:
+        logger.warning("忽略非法 %s=%r，回退默认 %d", source, raw, _DEFAULT_MAX_CONCURRENT)
+        return _DEFAULT_MAX_CONCURRENT
+    if limit < 1:
+        logger.warning("%s=%r 必须 >= 1，回退默认 %d", source, raw, _DEFAULT_MAX_CONCURRENT)
+        return _DEFAULT_MAX_CONCURRENT
+    return limit
+
+
+def get_max_concurrent() -> int:
+    """并发上限的唯一读取点（信号量与 metrics 共用，避免两处各取一值）。"""
+    raw = os.environ.get(_MAX_CONCURRENT_ENV, "").strip()
+    if raw:
+        return _parse_limit(raw, _MAX_CONCURRENT_ENV)
+    legacy = os.environ.get(_LEGACY_MAX_CONCURRENT_ENV, "").strip()
+    if legacy:
+        logger.warning(
+            "%s 已废弃，请改用 %s（本次沿用 %s=%s）",
+            _LEGACY_MAX_CONCURRENT_ENV,
+            _MAX_CONCURRENT_ENV,
+            _LEGACY_MAX_CONCURRENT_ENV,
+            legacy,
+        )
+        return _parse_limit(legacy, _LEGACY_MAX_CONCURRENT_ENV)
+    return _DEFAULT_MAX_CONCURRENT
 
 
 class ConcurrencyLimiter:
@@ -48,7 +85,7 @@ _limiter_lock = threading.Lock()  # arch:allow-lock 进程内单例惰性初始�
 
 
 def get_stage_limiter() -> ConcurrencyLimiter:
-    """进程级单例：并发上限读 ``DLC_MAX_CONCURRENT_STAGES``（默认 4）。
+    """进程级单例：并发上限读 :func:`get_max_concurrent`（默认 4）。
 
     非法值（非正整数）回退默认并记 warning。单例在进程生命周期内固定——
     环境变量只在首次创建时生效（测试用 ``reset_stage_limiter`` 重建）。
@@ -56,21 +93,7 @@ def get_stage_limiter() -> ConcurrencyLimiter:
     global _limiter
     with _limiter_lock:
         if _limiter is None:
-            raw = os.environ.get(_MAX_CONCURRENT_ENV, "").strip()
-            limit = _DEFAULT_MAX_CONCURRENT
-            if raw:
-                try:
-                    limit = int(raw)
-                except ValueError:
-                    logger.warning(
-                        "忽略非法 %s=%r，回退默认 %d", _MAX_CONCURRENT_ENV, raw, limit
-                    )
-                if limit < 1:
-                    logger.warning(
-                        "%s=%r 必须 >= 1，回退默认 %d", _MAX_CONCURRENT_ENV, raw, limit
-                    )
-                    limit = _DEFAULT_MAX_CONCURRENT
-            _limiter = ConcurrencyLimiter(limit)
+            _limiter = ConcurrencyLimiter(get_max_concurrent())
         return _limiter
 
 
