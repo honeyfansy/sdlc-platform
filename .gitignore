@@ -17,3 +17,6 @@ packages/api/events/
 keys/
 .docs-trash/
 .superpowers/
+
+# 本机原生开发环境（scripts/dev-env.sh 生成）
+.dev-venv/

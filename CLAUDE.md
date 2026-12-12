@@ -1,3 +1,5 @@
+> 本机环境事实、工具链真实路径、契约改动纪律见 **`AGENTS.md`**（与本文件同级），动手前先读。
+
 # sdlc-platform — Agentic DLC Level 2 平台仓库
 
 本仓库是 **Agentic DLC Level 2（Phase-Level AI Integration）** 的实现载体：把 AI 集成到 ALM、DevOps、QA 等工具链的多个 SDLC 阶段。阶段内部自动化，阶段间由人工缝合。
