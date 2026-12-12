@@ -52,6 +52,21 @@ export default defineConfig({
       component: './Teams',
     },
     {
+      name: '协作空间',
+      path: '/spaces',
+      component: './Spaces',
+    },
+    {
+      name: '权限策略',
+      path: '/policies',
+      component: './Policies',
+    },
+    {
+      name: '组织变更单',
+      path: '/change-requests',
+      component: './ChangeRequests',
+    },
+    {
       name: 'Agent 配置',
       path: '/agent-profiles',
       component: './AgentProfile',

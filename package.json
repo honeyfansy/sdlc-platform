@@ -25,6 +25,7 @@
     "contract:bump": "pnpm --dir packages/contracts run contract:bump"
   },
   "devDependencies": {
+    "@rolldown/binding-wasm32-wasi": "1.2.6",
     "@types/node": "^24.13.3",
     "eslint": "^10.9.1",
     "turbo": "^2.10.12",

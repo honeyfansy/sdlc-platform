@@ -22,6 +22,7 @@
  */
 import type { FastifyInstance } from 'fastify';
 import type { OrgRepository, Team, TeamMember, User } from '@dlc/org';
+import { syncIdentitySnapshot } from './identity-sync.js';
 
 function env(name: string): string | undefined {
   const v = process.env[name];
@@ -259,6 +260,15 @@ export interface DingtalkSyncStats {
   syncedUsers: number;
   syncedTeams: number;
   syncedMembers: number;
+  /** 新模型（space/membership/identity_link）同步统计 */
+  identity?: {
+    linkedIdentities: number;
+    createdSpaces: number;
+    renamedSpaces: number;
+    addedMembers: number;
+    removedMembers: number;
+    changeRequests: number;
+  };
 }
 
 /** 执行一次通讯录全量同步（幂等 upsert，返回本次新建统计）。 */
@@ -284,6 +294,11 @@ async function runDingtalkSync(org: OrgRepository, cfg: { appKey: string; appSec
     teamIdByDeptId.set(dept.dept_id, team.id);
   }
 
+  // 新模型投影输入：部门→org space（sourceRef=dept_id），用户→identity_link
+  const identityNodes: Array<{ sourceRef: string; name: string; parentRef?: string; memberRefs: string[] }> = [];
+  const identityUsers: Array<{ externalId: string; userId: string }> = [];
+  const knownUsers = new Map<string, string>(); // unionid → 内部 userId
+
   // 用户按所属部门挂成员（遍历全部部门，含三级及更深）：depth<=2 部门挂自己的
   // team；depth>=3 部门挂 teamAncestorDeptId（最近二级部门）的 team。
   for (const dept of departments) {
@@ -294,11 +309,29 @@ async function runDingtalkSync(org: OrgRepository, cfg: { appKey: string; appSec
     for (const du of users) {
       const { user, created: userCreated } = await upsertUser(org, du);
       if (userCreated) stats.syncedUsers += 1;
+      if (!knownUsers.has(du.unionid)) {
+        knownUsers.set(du.unionid, user.id);
+        identityUsers.push({ externalId: du.unionid, userId: user.id });
+      }
       // 防御：该部门及团队祖先都未落 Team → 不挂成员，但用户仍 upsert。
       if (teamId === undefined) continue;
       if (await upsertMember(org, teamId, user.id)) stats.syncedMembers += 1;
     }
+    // 新模型：每个部门（含三级）都是独立 space，成员用 unionid
+    identityNodes.push({
+      sourceRef: String(dept.dept_id),
+      name: dept.name,
+      ...(dept.parent_dept_id !== undefined ? { parentRef: String(dept.parent_dept_id) } : {}),
+      memberRefs: users.map((u) => u.unionid),
+    });
   }
+
+  // 投影到新模型（与旧 Team 写入并行，向后兼容）
+  stats.identity = await syncIdentitySnapshot(org, {
+    provider: 'dingtalk',
+    nodes: identityNodes,
+    users: identityUsers,
+  });
 
   return stats;
 }

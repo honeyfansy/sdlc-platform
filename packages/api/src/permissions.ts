@@ -12,10 +12,17 @@
  */
 import type { OrgRepository, TeamMember, User } from '@dlc/org';
 import { isGlobalAdmin } from '@dlc/org';
+import { guard, bootstrapPolicies as defaultPolicies, type GuardMode } from './authorize-guard.js';
 
 export interface PermissionContext {
   org: OrgRepository;
   currentUser: User;
+  /** 阶段 #3 判定模式与策略配置（不传则用环境变量 + 默认策略） */
+  shadow?: {
+    policies?: Parameters<typeof guard>[0]['policies'];
+    onDiff?: Parameters<typeof guard>[0]['onDecisionDiff'];
+    mode?: GuardMode;
+  };
 }
 
 export async function currentTeamMember(ctx: PermissionContext, teamId: string): Promise<TeamMember | undefined> {
@@ -23,8 +30,44 @@ export async function currentTeamMember(ctx: PermissionContext, teamId: string):
   return members.find((m) => m.userId === ctx.currentUser.id);
 }
 
+/**
+ * 阶段 4 影子对比：并行跑新判定引擎，记录与旧判定的差异，不改变行为。
+ * 调用方传旧判定结果；影子模式永远返回旧结果。
+ */
+async function shadowCheck(
+  ctx: PermissionContext,
+  action: string,
+  resourceType: string,
+  resourceId: string,
+  teamId: string | undefined,
+  legacyAllowed: boolean,
+  extraAttributes?: Record<string, unknown>,
+): Promise<boolean> {
+  // guard 始终调用（即使未配置 shadow），以便统一判定入口生效；
+  // 未配置时用默认策略，模式由环境变量决定。
+  return guard(
+    {
+      org: ctx.org,
+      currentUser: ctx.currentUser,
+      policies: (ctx.shadow?.policies ?? []).length > 0 ? ctx.shadow?.policies : defaultPolicies(),
+      mode: ctx.shadow?.mode,
+      onDecisionDiff: ctx.shadow?.onDiff,
+    },
+    {
+      action,
+      resource: {
+        type: resourceType,
+        id: resourceId,
+        attributes: { ...(teamId === undefined ? {} : { teamId }), ...(extraAttributes ?? {}) },
+      },
+      legacyAllowed,
+    },
+  );
+}
+
 /** 换人目标的需求视图（权限判定只关心 ownerId / teamId / lifecycle）。 */
 export interface ReassignableRequirement {
+  id?: string;
   ownerId: string;
   teamId?: string;
   lifecycle: string;
@@ -37,12 +80,23 @@ export async function assertCanReassign(
   if (requirement.lifecycle === 'done' || requirement.lifecycle === 'cancelled' || requirement.lifecycle === 'archived') {
     throw Object.assign(new Error('需求已到终态，不可换人'), { statusCode: 409 });
   }
-  if (isGlobalAdmin(ctx.currentUser)) return;
-  if (requirement.ownerId === ctx.currentUser.id) return;
-  if (requirement.teamId !== undefined) {
+  let allowed = false;
+  if (isGlobalAdmin(ctx.currentUser)) allowed = true;
+  else if (requirement.ownerId === ctx.currentUser.id) allowed = true;
+  else if (requirement.teamId !== undefined) {
     const member = await currentTeamMember(ctx, requirement.teamId);
-    if (member?.role === 'lead') return;
+    if (member?.role === 'lead') allowed = true;
   }
+
+  // 业务语义资格（需求负责人）由业务侧推入，权限服务不反查业务关系
+  await shadowCheck(
+    ctx, 'requirement:reassign', 'requirement',
+    requirement.id ?? 'requirement',
+    requirement.teamId, allowed,
+    { ownerId: requirement.ownerId },
+  );
+
+  if (allowed) return;
   throw Object.assign(new Error('无权换人：仅需求负责人 / 团队负责人 / 全局管理员可操作'), { statusCode: 403 });
 }
 
@@ -85,6 +139,9 @@ export async function assertCanMaintainTeam(
     isGlobalAdmin(ctx.currentUser) ||
     (member !== undefined && (member.role === 'lead' || member.subAdmin === true)) ||
     (await isParentTeamLead(ctx, teamId));
+  // 影子对比：新判定引擎并行跑，差异可观测；返回仍以旧判定为准
+  await shadowCheck(ctx, 'team:maintain-members', 'team', teamId, teamId, can);
+
   if (!can) {
     throw Object.assign(new Error('无权维护该团队成员名单'), { statusCode: 403 });
   }

@@ -11,6 +11,9 @@ import type {
   ApprovalTicketListFilter,
   ApprovalTicketRepository,
   ApprovalTicketVote,
+  ChangeRequest,
+  ChangeRequestRepository,
+  ChangeRequestStatus,
   IdentityLink,
   IdentityLinkRepository,
   IdentityProvider,
@@ -518,6 +521,39 @@ class InMemoryIdentityLinkRepository implements IdentityLinkRepository {
   }
 }
 
+class InMemoryChangeRequestRepository implements ChangeRequestRepository {
+  private readonly store = new Map<string, ChangeRequest>();
+
+  async save(req: ChangeRequest): Promise<void> {
+    this.store.set(req.id, { ...req });
+  }
+
+  async get(id: string): Promise<ChangeRequest | undefined> {
+    const r = this.store.get(id);
+    return r === undefined ? undefined : { ...r };
+  }
+
+  async list(status?: ChangeRequestStatus): Promise<ChangeRequest[]> {
+    return [...this.store.values()]
+      .filter((r) => status === undefined || r.status === status)
+      .map((r) => ({ ...r }));
+  }
+
+  async confirm(id: string, resolution: NonNullable<ChangeRequest['resolution']>): Promise<ChangeRequest> {
+    const r = this.store.get(id);
+    if (r === undefined) throw new Error(`变更单不存在: ${id}`);
+    const updated = { ...r, status: 'confirmed' as const, resolution, updatedAt: new Date().toISOString() };
+    this.store.set(id, updated);
+    return { ...updated };
+  }
+
+  async reject(id: string): Promise<void> {
+    const r = this.store.get(id);
+    if (r === undefined) throw new Error(`变更单不存在: ${id}`);
+    this.store.set(id, { ...r, status: 'rejected', updatedAt: new Date().toISOString() });
+  }
+}
+
 /** 组装一个全内存 OrgRepository（默认 / 测试用）。 */
 export function createInMemoryOrgRepository(): OrgRepository {
   return {
@@ -534,5 +570,6 @@ export function createInMemoryOrgRepository(): OrgRepository {
     spaces: new InMemorySpaceRepository(),
     memberships: new InMemoryMembershipRepository(),
     identityLinks: new InMemoryIdentityLinkRepository(),
+    changeRequests: new InMemoryChangeRequestRepository(),
   };
 }

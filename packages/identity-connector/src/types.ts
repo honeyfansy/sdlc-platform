@@ -76,3 +76,34 @@ export interface SyncPlan {
   changeRequests: ChangeRequestDraft[];
   diff: OrgDiff;
 }
+
+/**
+ * 已确认变更单的最小视图（叶子包自带，不 import @dlc/org 以保持零依赖）。
+ * 由组合层从 org.changeRequests 映射而来。
+ */
+export interface ConfirmedChange {
+  id: string;
+  kind: 'merge' | 'split' | 'ambiguous';
+  provider: string;
+  disappearedRefs: string[];
+  affectedData: Array<{ type: string; id: string; spaceId: string }>;
+  resolution: { targetSpaceId: string; operatorId: string; note?: string; decidedAt: string };
+  status: 'confirmed';
+}
+
+/** 执行端依赖倒置端口：由组合层实现具体的数据迁移与归档。 */
+export interface ApplyPorts {
+  /** 把一条业务数据的 spaceRef 改到目标 space */
+  moveData(type: string, id: string, fromSpaceId: string, toSpaceId: string): Promise<void>;
+  /** 归档旧 space（只读保留，不删除） */
+  archiveSpace(spaceId: string): Promise<void>;
+  /** 把成员关系从旧 space 迁到目标 space（可选：无成员关系则 no-op） */
+  moveMembership?(fromSpaceId: string, toSpaceId: string): Promise<void>;
+}
+
+export interface ApplyResult {
+  changeRequestId: string;
+  movedData: number;
+  archivedSpaces: number;
+  errors: string[];
+}

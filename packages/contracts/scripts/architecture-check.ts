@@ -88,6 +88,10 @@ const RULE_CONFIG = {
         '@dlc/observability',
         '@dlc/tool-client',
         '@dlc/org',
+        // 权限服务：api 挂接统一判定 guard（组合根装配）
+        '@dlc/authorize',
+        // 身份连接器：api 的钉钉同步调用快照 diff（组合根装配）
+        '@dlc/identity-connector',
         // #3 Temporal 统一：api 组合根允许 import worker 的 TemporalFlowEngine（真实 Temporal 执行体）
         '@dlc/worker',
       ],

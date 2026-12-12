@@ -107,6 +107,12 @@ import {
   type User,
 } from '@dlc/org';
 import {
+  createInMemoryAuthorizeRepository,
+  PostgresAuthorizeRepository,
+  type AuthorizeRepository,
+} from '@dlc/authorize';
+import { bootstrapPolicies } from './authorize-guard.js';
+import {
   InMemoryPromptLibrary,
   PostgresPromptLibrary,
   ensurePromptSchema,
@@ -229,6 +235,8 @@ export interface ComposedRuntime {
   toolExecutor: ToolExecutor;
   /** 组织与需求管理域仓储（用户/团队/成员/需求/阶段分配）。 */
   org: OrgRepository;
+  /** 权限服务仓储（阶段 5：策略/授权/审计）。 */
+  authorize: AuthorizeRepository;
   /**
    * 流程模板仓储（M-ORC-05，FlowTemplate：get/list/save）—— 默认 resolveTemplate 的数据源；
    * 测试/集成阶段可注册非默认模板（缺省仅预置 DEFAULT_TEMPLATE）。
@@ -323,6 +331,13 @@ export async function assemble(options: AssembleOptions = {}): Promise<ComposedR
   // ---- 组织与需求管理域（用户/团队/成员/需求/阶段分配）----
   const org: OrgRepository = pool ? new PostgresOrgRepository(pool) : createInMemoryOrgRepository();
   await org.templates.save(DEFAULT_REQUIREMENT_TEMPLATE); // bootstrap：默认流程模板入仓（UPSERT 幂等）
+
+  // 权限服务（阶段 5）：策略/授权/审计仓储，物理复用同一 Postgres
+  const authorize = pool
+    ? new PostgresAuthorizeRepository(pool)
+    : createInMemoryAuthorizeRepository();
+  // 种子策略（幂等 UPSERT，固定 id）：enforce 模式的前置条件，让新引擎能复现现有权限语义
+  for (const p of bootstrapPolicies()) await authorize.policies.save(p);
   // A2 用户数据源：空库预置默认管理员 + 演示用户（生产应由钉钉同步填充，见 seedDefaultUsers 注释）。
   await seedDefaultUsers(org);
 
@@ -529,6 +544,7 @@ export async function assemble(options: AssembleOptions = {}): Promise<ComposedR
     observability,
     toolExecutor,
     org,
+    authorize,
     agentProfileStore,
     templateRepository: repository,
     gateProfileRepository,

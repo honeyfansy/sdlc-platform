@@ -8,6 +8,8 @@ import type {
   ApprovalLog,
   ApprovalTicket,
   ApprovalTicketDecision,
+  ChangeRequest,
+  ChangeRequestStatus,
   IdentityLink,
   IdentityProvider,
   Membership,
@@ -30,6 +32,8 @@ export type {
   ApprovalTicket,
   ApprovalTicketDecision,
   ApprovalTicketVote,
+  ChangeRequest,
+  ChangeRequestStatus,
   IdentityLink,
   IdentityProvider,
   Membership,
@@ -301,6 +305,20 @@ export interface IdentityLinkRepository {
 }
 
 // ===========================================================================
+// 组织同步变更单（阶段 5）
+// ===========================================================================
+
+export interface ChangeRequestRepository {
+  save(req: ChangeRequest): Promise<void>;
+  get(id: string): Promise<ChangeRequest | undefined>;
+  list(status?: ChangeRequestStatus): Promise<ChangeRequest[]>;
+  /** 人工确认：写 resolution 与 status=confirmed；页面只提交结果 */
+  confirm(id: string, resolution: NonNullable<ChangeRequest['resolution']>): Promise<ChangeRequest>;
+  /** 驳回变更单 */
+  reject(id: string): Promise<void>;
+}
+
+// ===========================================================================
 // 聚合（组合根一次注入）
 // ===========================================================================
 
@@ -318,4 +336,5 @@ export interface OrgRepository {
   spaces: SpaceRepository;
   memberships: MembershipRepository;
   identityLinks: IdentityLinkRepository;
+  changeRequests: ChangeRequestRepository;
 }

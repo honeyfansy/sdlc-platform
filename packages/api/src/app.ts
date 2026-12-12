@@ -50,6 +50,7 @@ import {
   transitionStageBodySchema,
 } from './schemas.js';
 import type { OrgRepository } from '@dlc/org';
+import type { AuthorizeRepository } from '@dlc/authorize';
 import type {
   GateProfileBindingRepository,
   GateProfileRepository,
@@ -60,6 +61,7 @@ import type { KnowledgeLibrary } from '@dlc/knowledge-base';
 import type { RequirementLearningArchive } from '@dlc/quality-archive';
 import type { InMemoryAgentProfileStore } from './agent-profile-store.js';
 import { registerOrgRoutes } from './org-routes.js';
+import { registerAuthorizeRoutes } from './authorize-routes.js';
 import { registerDingtalkRoutes } from './dingtalk.js';
 import { registerDingtalkSyncRoutes } from './dingtalk-sync.js';
 import { registerMetricsRoutes } from './metrics-routes.js';
@@ -80,6 +82,8 @@ export interface AppDeps {
   configService: ConfigService;
   observability: Observability;
   org: OrgRepository;
+  /** 权限服务仓储（阶段 5：space/policy/grant 管理 API；可选以保持现有测试构造兼容）。 */
+  authorize?: AuthorizeRepository;
   /** prompt 模板库（G-08 / WBS 3.6：promptRef → 模板 CRUD）。 */
   promptLibrary: PromptLibrary;
   /** 知识库（G-01 / WBS 3.3：条目 CRUD + 检索 + 写回 + 导入）。 */
@@ -354,6 +358,11 @@ export async function buildApp(deps: AppDeps, options: BuildAppOptions = {}): Pr
   });
   registerDingtalkRoutes(app, { org: deps.org });
   registerDingtalkSyncRoutes(app, { org: deps.org });
+
+  // 身份与权限管理 API（阶段 5：space / membership / policy / grant / change-request）
+  if (deps.authorize !== undefined) {
+    registerAuthorizeRoutes(app, { org: deps.org, authorize: deps.authorize });
+  }
 
   // =========================================================================
   // G-06 度量看板 v1（只读聚合：summary / bhs / gates / failure-modes）

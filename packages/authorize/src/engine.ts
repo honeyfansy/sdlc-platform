@@ -23,6 +23,7 @@ import type {
 
 /** 动作匹配：精确相等，或模块级前缀（'requirement' 匹配 'requirement:read'）。 */
 export function actionMatches(pattern: string, action: string): boolean {
+  if (pattern === '*') return true; // 全局允许
   if (pattern === action) return true;
   if (pattern.endsWith(':*')) return action.startsWith(pattern.slice(0, -1));
   // 模块级：'requirement' 覆盖 'requirement:xxx'
@@ -70,7 +71,7 @@ export function conditionHolds(cond: PolicyCondition | undefined, req: DecisionR
 /** 策略是否命中当前请求（含生效时间与资源类型、动作、匹配、条件）。 */
 export function policyMatches(policy: Policy, req: DecisionRequest): boolean {
   if (!policy.enabled) return false;
-  if (policy.resourceType !== req.resource.type) return false;
+  if (policy.resourceType !== '*' && policy.resourceType !== req.resource.type) return false;
   if (!policy.actions.some((a) => actionMatches(a, req.action))) return false;
 
   const at = req.at === undefined ? Date.now() : Date.parse(req.at);
@@ -84,6 +85,9 @@ export function policyMatches(policy: Policy, req: DecisionRequest): boolean {
     // attribute 模式：表达式形如 'space in subject.qualifications'
     // 解析 'X in Y' / 'X notIn Y'，X 取资源属性值，Y 为主体资格或属性数组
     const expr = typeof policy.match.expression === 'string' ? policy.match.expression : '';
+    if (expr === 'always') {
+      // 无条件命中（配合 condition 或全局策略使用）
+    } else {
     const m = /^(\S+)\s+(in|notIn)\s+(\S+)$/.exec(expr);
     if (m === null) {
       // 无法解析的表达式不命中（fail-closed）
@@ -97,6 +101,7 @@ export function policyMatches(policy: Policy, req: DecisionRequest): boolean {
     const inRight = Array.isArray(rightVal) && rightVal.includes(leftVal);
     if (op === 'in' && !inRight) return false;
     if (op === 'notIn' && inRight) return false;
+    }
   }
 
   return conditionHolds(policy.condition, req);

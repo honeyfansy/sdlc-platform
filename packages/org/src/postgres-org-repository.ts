@@ -14,6 +14,8 @@ import type {
   ApprovalTicketDecisionHook,
   ApprovalTicketListFilter,
   ApprovalTicketRepository,
+  ChangeRequestRepository,
+  ChangeRequestStatus,
   IdentityLinkRepository,
   MembershipListFilter,
   MembershipRepository,
@@ -36,6 +38,7 @@ import type {
   ApprovalLog,
   ApprovalRule,
   ApprovalTicketVote,
+  ChangeRequest,
   IdentityLink,
   IdentityProvider,
   Membership,
@@ -90,6 +93,9 @@ function resolveConnectionString(poolOrConfig: pg.PoolConfig | string | undefine
 
 function iso(d: Date | null | undefined): string | undefined {
   return d == null ? undefined : d.toISOString();
+}
+function jsonOrNull(v: unknown): string | null {
+  return v === undefined ? null : JSON.stringify(v);
 }
 
 // ===========================================================================
@@ -1351,6 +1357,65 @@ class PostgresIdentityLinkRepository implements IdentityLinkRepository {
   }
 }
 
+interface ChangeRequestRow {
+  id: string; kind: ChangeRequest['kind']; provider: string; source_ref: string | null;
+  disappeared_space_ids: unknown[]; member_moves: unknown | null; affected_data: unknown | null;
+  status: ChangeRequestStatus; resolution: ChangeRequest['resolution'] | null;
+  created_at: Date; updated_at: Date | null;
+}
+const CR_COLUMNS = 'id, kind, provider, source_ref, disappeared_space_ids, member_moves, affected_data, status, resolution, created_at, updated_at';
+function rowToChangeRequest(r: ChangeRequestRow): ChangeRequest {
+  return {
+    id: r.id, kind: r.kind, provider: r.provider,
+    ...(r.source_ref != null ? { sourceRef: r.source_ref } : {}),
+    disappearedSpaceIds: r.disappeared_space_ids as string[],
+    ...(r.member_moves != null ? { memberMoves: r.member_moves as ChangeRequest['memberMoves'] } : {}),
+    ...(r.affected_data != null ? { affectedData: r.affected_data as ChangeRequest['affectedData'] } : {}),
+    status: r.status,
+    ...(r.resolution != null ? { resolution: r.resolution } : {}),
+    createdAt: r.created_at instanceof Date ? r.created_at.toISOString() : String(r.created_at),
+    ...(iso(r.updated_at) !== undefined ? { updatedAt: iso(r.updated_at) } : {}),
+  };
+}
+class PostgresChangeRequestRepository implements ChangeRequestRepository {
+  constructor(private readonly pool: pg.Pool) {}
+  async save(cr: ChangeRequest): Promise<void> {
+    await this.pool.query(
+      `INSERT INTO change_request (${CR_COLUMNS}) VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11)
+       ON CONFLICT (id) DO UPDATE SET status=EXCLUDED.status, resolution=EXCLUDED.resolution, updated_at=EXCLUDED.updated_at`,
+      [cr.id, cr.kind, cr.provider, cr.sourceRef ?? null, JSON.stringify(cr.disappearedSpaceIds),
+       jsonOrNull(cr.memberMoves), jsonOrNull(cr.affectedData), cr.status, jsonOrNull(cr.resolution),
+       cr.createdAt, new Date().toISOString()],
+    );
+  }
+  async get(id: string): Promise<ChangeRequest | undefined> {
+    const { rows } = await this.pool.query<ChangeRequestRow>(`SELECT ${CR_COLUMNS} FROM change_request WHERE id=$1`, [id]);
+    return rows[0] === undefined ? undefined : rowToChangeRequest(rows[0]);
+  }
+  async list(status?: ChangeRequestStatus): Promise<ChangeRequest[]> {
+    const { rows } = await this.pool.query<ChangeRequestRow>(
+      `SELECT ${CR_COLUMNS} FROM change_request${status === undefined ? '' : ' WHERE status=$1'} ORDER BY created_at DESC`,
+      status === undefined ? [] : [status],
+    );
+    return rows.map(rowToChangeRequest);
+  }
+  async confirm(id: string, resolution: NonNullable<ChangeRequest['resolution']>): Promise<ChangeRequest> {
+    await this.pool.query(
+      `UPDATE change_request SET status='confirmed', resolution=$2, updated_at=$3 WHERE id=$1`,
+      [id, JSON.stringify(resolution), new Date().toISOString()],
+    );
+    const updated = await this.get(id);
+    if (updated === undefined) throw new Error(`变更单不存在: ${id}`);
+    return updated;
+  }
+  async reject(id: string): Promise<void> {
+    await this.pool.query(
+      `UPDATE change_request SET status='rejected', updated_at=$2 WHERE id=$1`,
+      [id, new Date().toISOString()],
+    );
+  }
+}
+
 export class PostgresOrgRepository implements OrgRepository {
   readonly users: UserRepository;
   readonly teams: TeamRepository;
@@ -1365,6 +1430,7 @@ export class PostgresOrgRepository implements OrgRepository {
   readonly spaces: SpaceRepository;
   readonly memberships: MembershipRepository;
   readonly identityLinks: IdentityLinkRepository;
+  readonly changeRequests: ChangeRequestRepository;
 
   private readonly pool: pg.Pool;
   private readonly ownsPool: boolean;
@@ -1395,6 +1461,7 @@ export class PostgresOrgRepository implements OrgRepository {
     this.spaces = new PostgresSpaceRepository(this.pool);
     this.memberships = new PostgresMembershipRepository(this.pool);
     this.identityLinks = new PostgresIdentityLinkRepository(this.pool);
+    this.changeRequests = new PostgresChangeRequestRepository(this.pool);
   }
 
   /** 幂等建表入口（组合根启动时调用）。 */

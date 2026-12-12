@@ -25,11 +25,15 @@ export function diffSnapshots(before: OrgSnapshot, after: OrgSnapshot): OrgDiff 
   const disappearedRefs: string[] = [];
   const appearedRefs: string[] = [];
 
-  // 新增节点
+  // 新增节点：与消失节点对称，也要为其成员生成 member-added，
+  // 否则首次同步时新部门的成员不会被写入 membership（applyAction 只认 member-added）。
   for (const [ref, node] of afterMap) {
     if (!beforeMap.has(ref)) {
       appearedRefs.push(ref);
       items.push({ kind: 'node-added', sourceRef: ref, name: node.name });
+      for (const m of node.memberRefs) {
+        items.push({ kind: 'member-added', sourceRef: ref, memberRef: m });
+      }
     }
   }
 

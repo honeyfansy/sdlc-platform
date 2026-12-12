@@ -332,3 +332,25 @@ export interface IdentityLink {
   createdAt?: string;
   updatedAt?: string;
 }
+
+/** 变更单状态：待确认 → 已确认/驳回 → 已执行。 */
+export type ChangeRequestStatus = 'pending' | 'confirmed' | 'rejected' | 'applied';
+
+/**
+ * 组织同步变更单 —— 歧义变更的待确认记录。
+ * 连接器后台生成；页面只做展示与归属确认，不参与判断逻辑。
+ */
+export interface ChangeRequest {
+  id: string;
+  kind: 'merge' | 'split' | 'ambiguous';
+  provider: string;
+  sourceRef?: string;
+  disappearedSpaceIds: string[];
+  memberMoves?: Array<{ memberRef: string; fromRef: string; toRef?: string }>;
+  affectedData?: Array<{ type: string; id: string; spaceId: string; title?: string }>;
+  status: ChangeRequestStatus;
+  /** 人工确认结果：数据迁到哪个 space */
+  resolution?: { targetSpaceId: string; operatorId: string; note?: string; decidedAt: string };
+  createdAt: string;
+  updatedAt?: string;
+}
