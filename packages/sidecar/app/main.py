@@ -35,6 +35,7 @@ from .conversation import generate_conversation_id
 from .executor import ExecParams, get_executor
 from .gate import build_pr_report, run_l1_check, summarize_l1
 from .metrics import get_in_flight_gauge
+from .run_registry import candidate_keys
 
 logger = logging.getLogger(__name__)
 
@@ -314,15 +315,24 @@ def _safe_child(root: Path, conversation_id: str, uri: str) -> Path:
 @app.get(
     "/v1/artifacts/content",
     response_model=ArtifactContentResponse,
-    summary="读取阶段产物文件内容（workspace/sandbox 按 conversation_id 定位）",
+    summary="读取阶段产物文件内容（run 级工作区，按 runId/最新 run 定位）",
 )
 def artifact_content(
-    projectId: str, stageId: str, uri: str, goalRef: str | None = None
+    projectId: str,
+    stageId: str,
+    uri: str,
+    goalRef: str | None = None,
+    runId: str | None = None,
 ) -> ArtifactContentResponse:
-    """读取某阶段最近执行会话产物文件内容。
+    """读取阶段产物文件内容。
 
-    产物文件真实落在 sidecar 可寻址根（openhands-workspace 或 sandbox）下的
-    ``{conversation_id}/{uri}`` 目录；conversation_id 由 (projectId, stageId) 确定性推导，
+    ADR-011 D3 起 workspace 按 **run** 隔离（``<workspace_base>/<runId>/``），路径无法再由
+    conversation_id 反推，因此本端点按以下顺序解析目录（见 ``run_registry.candidate_keys``）：
+
+    1. 显式 ``runId``（调用方知道是哪一次执行时最准）；
+    2. 该 (projectId, stageId) **最新登记的 run**（索引目录 ``_runs/``）；
+    3. ``conversation_id``（旧数据、readOnly 阶段的沙箱目录仍按会话键）。
+
     uri 为产物收集时的相对路径（如 ``docs/code-review/code-review-report.md``）。
     sidecar 持有工作区卷，故由本端点负责读内容——编排层/看板不直接碰文件系统。
 
@@ -330,10 +340,19 @@ def artifact_content(
     二进制（pdf/png 等）encoding=base64（content 为 base64，下载端解码）。
     """
     conversation_id = generate_conversation_id(projectId, stageId, goalRef)
+    roots = _artifact_roots()
+    keys = candidate_keys(
+        roots[0] if roots else Path("."),
+        project_id=projectId,
+        stage_id=stageId,
+        conversation_id=conversation_id,
+        run_id=runId,
+    )
     last_err: Exception | None = None
-    for root in _artifact_roots():
+    candidates = [(root, key) for root in roots for key in keys]
+    for root, key in candidates:
         try:
-            path = _safe_child(root, conversation_id, uri)
+            path = _safe_child(root, key, uri)
         except (ValueError, OSError):
             continue
         try:

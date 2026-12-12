@@ -726,11 +726,19 @@ export async function sdlcPipelineWorkflow(input: PipelineWorkflowInput): Promis
         }
       }
     }
+    // ADR-012 D2 / ADR-011 D3：本次执行身份 = (projectId, stageId, attempt) 确定性派生。
+    // 同一 attempt 的 activity 重试拿到同一个 runId → workspace 幂等复用；换 attempt（重跑/
+    // 打回重入）即换目录，不会再读到上一轮残留。attempt 取当前进行中的尝试序（openAttempt
+    // 已先行开启，缺省 1）。
+    const attempts = attemptsByStage.get(stageId) ?? [];
+    const attempt = attempts.length > 0 ? attempts[attempts.length - 1]!.seq : 1;
     return {
       projectId,
       // TODO(seams): 模板 stageId 为自由字符串，而 StageContext.stageId 收窄为阶段库联合类型；
       // 与 orc-flow 同款 as 断言，集成阶段裁决是否放宽（见 packages/worker/REPORT.md）。
       stageId: stageId as StageContext['stageId'],
+      runId: hash32hex(`${projectId}:${stageId}:${attempt}`),
+      attempt,
       stageInputs,
       ...(upstreamTestCodeIntent !== undefined ? { testCodeIntent: upstreamTestCodeIntent } : {}),
       ...(input.agentProfiles?.[stageId] !== undefined

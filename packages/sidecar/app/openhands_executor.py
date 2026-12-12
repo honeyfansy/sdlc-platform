@@ -130,7 +130,7 @@ class OpenHandsExecutor(HttpAgentExecutor):
         """POST /api/conversations → conversation id（服务器生成，或复用传入的 conversation_id）。"""
         body = {
             "conversation_id": conversation_id,
-            "workspace": {"working_dir": f"/workspace/{conversation_id}", "kind": "LocalWorkspace"},
+            "workspace": {"working_dir": f"/workspace/{workspace_dir.name}", "kind": "LocalWorkspace"},
             "agent": {
                 "kind": "Agent",
                 "llm": {

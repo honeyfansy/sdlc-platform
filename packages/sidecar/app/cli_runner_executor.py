@@ -85,7 +85,7 @@ class CliRunnerExecutor(HttpAgentExecutor):
             "run_id": conversation_id,
             # C1：runner 容器内工作路径 = /workspace/{conversation_id}
             # （host ./openhands-workspace 挂到 runner 容器 /workspace，与 OpenHandsExecutor 对齐）。
-            "working_dir": f"/workspace/{conversation_id}",
+            "working_dir": f"/workspace/{workspace_dir.name}",
             "llm": {
                 "model": self.llm_model,
                 "base_url": self.llm_base_url,

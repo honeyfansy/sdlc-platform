@@ -91,6 +91,7 @@ from ._contracts import (
 )
 from .agent_trace import append_trace
 from .executor import StageExecutor
+from .run_registry import register_run, run_key
 from .ci_build import (
     BUILD_SOURCE_DOC,
     BuildError,
@@ -401,6 +402,22 @@ class HttpAgentExecutor(StageExecutor):
         if not self.llm_api_key:
             return self._failure("DLC_LLM_API_KEY 未配置，无法调用 LLM", started)
 
+        # ADR-011 D3：workspace 键从 conversation_id 换成 run 级（context.runId，缺失回落）。
+        # 登记是旁路：写索引失败只记日志，不能因为「产物端点可能读不到」就不执行阶段。
+        run_id = run_key(context, conversation_id)
+        try:
+            register_run(
+                self.workspace_base,
+                run_id=run_id,
+                project_id=context.projectId,
+                stage_id=context.stageId.value,
+                conversation_id=conversation_id,
+                attempt=getattr(context, "attempt", None),
+                goal_ref=context.goalRef,
+            )
+        except OSError as exc:  # pragma: no cover - 磁盘满/权限异常
+            logger.warning("run 索引登记失败（不阻断执行）: %s", exc)
+
         # 缺口⑧ + ADR-002（行动 9/13）：repo/branch 与凭据按「仓」维度解析——test-case
         # 产码（automation 意图）走独立测试仓（scope="test"，env 优先、缺省回退产品仓）；
         # develop/test 等其余阶段 scope="product"（被测产品仓，行为不变）。
@@ -419,6 +436,7 @@ class HttpAgentExecutor(StageExecutor):
                     branch=branch,
                     ssh_key=ssh_key,
                     ssh_known_hosts=ssh_known_hosts,
+                    run_id=run_id,
                 )
             except OpenHandsError as exc:
                 # ADR-002 D4 按需建仓挂点（scope="test" 独立测试仓，行动 9/12 平台侧）：
@@ -838,8 +856,13 @@ class HttpAgentExecutor(StageExecutor):
         branch: str | None = None,
         ssh_key: Path | None = None,
         ssh_known_hosts: str | None = None,
+        run_id: str | None = None,
     ) -> Path:
-        """宿主侧 workspace 目录（挂载到执行体容器 /workspace/{conversation_id}）。
+        """宿主侧 workspace 目录（挂载到执行体容器 ``/workspace/{目录名}``）。
+
+        **目录键 = ``run_id``**（ADR-011 D3：每 run 一个一次性工作区），缺失时回落
+        ``conversation_id`` 以兼容尚未下传 runId 的调用链。按 run 隔离后，重试不再复用
+        上一次的残留文件，多副本也不再因「同 conversation 同目录」互踩。
 
         缺口⑧：配置了 repo 且**非 readOnly** 时，AI 写代码前先 ``git clone`` 到该目录，
         分支非默认分支时 ``git checkout -b {branch}``；clone 失败抛 OpenHandsError
@@ -852,7 +875,7 @@ class HttpAgentExecutor(StageExecutor):
         非 readOnly 先恢复 owner 写位（防上一次 readOnly 运行遗留的只读权限阻断
         clone/写产物）。**沙箱目录（sandbox_root）不受影响，保持可写**。
         """
-        d = self.workspace_base / conversation_id
+        d = self.workspace_base / (run_id or conversation_id)
         if repo and not self.read_only:
             _ensure_tree_writable(d)
             try:
