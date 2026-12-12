@@ -73,25 +73,49 @@
 
 | 路径 | 命令/做法 | 适用 |
 |---|---|---|
-| ① 本地进程（现状） | api/worker 无状态：pm2 cluster / systemd 多进程；sidecar 需共享 workspace + SSH key 目录 + 亲和路由 | 联调/测试 |
+| ① 本地进程 | api/worker 无状态：pm2 cluster / systemd 多进程；sidecar 与 Agent Server 走同一 workspace 卷 | 联调/测试 |
 | ② docker compose | `docker compose -f docker-compose.mvp.yml -f docker-compose.scale.yml up -d --scale api=3 --scale worker=2 --scale sidecar=2`（⚠️ 需先补 packages/*/Dockerfile，Phase 2 产物） | 单机多副本验证 |
 | ③ K8s（生产） | `kubectl apply -f k8s/hpa-example.yaml`（自动扩缩） | 生产 |
 
 - **api**：无状态，任意扩；多副本共享同一 Temporal + Postgres。
 - **worker**：同一 taskQueue 多副本由 Temporal 分发，任意扩。
-- **sidecar**（有条件扩，**顺序：先亲和后扩**）：
-  > ⚠️ **口径变更（ADR-011）**：目标形态是「每 run 一个一次性沙箱、workspace 按 `runId` 隔离、
-  > 副本无状态、取消会话亲和」。但 workspace 键仍是 `conversation_id`（`openhands_executor.py`），
-  > 平台链路上还没有 `runId`（阻塞于 ADR-012 的 runId/attempt 契约）。**因此下列 1–4 步在改造完成前仍然适用**，
-  > 不要把本节的“必须亲和”当成长期结论。
+- **sidecar**：**每 run 一个一次性沙箱，无会话亲和**（ADR-011 已落地）。
 
-  1. workspace 改**共享卷**（compose 命名卷 `dlc_workspace_shared` / k8s PVC-NFS/EFS）；
-  2. SSH key 目录（`DLC_SSH_KEY_DIR`，含 `{teamId}/id_rsa`）以**共享卷只读挂载**到所有副本；
-  3. **会话亲和路由**：conversation_id 是确定性 uuid5（`conversation.py:16-21`），上层网关按
-     conversation_id 一致性哈希把同一会话固定路由到同一 sidecar 副本，规避 C9
-     （同 conversation 并发写 workspace 互踩：git index.lock / 文件互踩）；
-  4. 上限封顶（max 8）+ 并发信号量 `DLC_MAX_CONCURRENT_STAGES`（默认 4；与
-     `/v1/metrics/in-flight` 的 `max_concurrency` 同源，HPA 阈值按此值算），防打爆 LLM 上游。
+### 4.1 sidecar 的伸缩前提（口径变更，ADR-011 已落地）
+
+早期设计假设「sidecar 常驻 + 会话亲和」，理由是 workspace 按 `conversation_id` 落盘，
+同一会话的并发写会互踩 git index.lock。该假设**已作废**：
+
+| 旧前提 | 现状 |
+|---|---|
+| workspace 按 `conversation_id` | 按 **`runId`**（`projectId:stageId:attempt` 派生）；`workspace_base/<runId>/`，索引在 `_runs/<runId>.json` |
+| 必须会话亲和路由 | **不需要**。同一 run 只可能由一个 sidecar 实例处理；跨 run 天然隔离 |
+| 常驻实例池 + 预热 | **不留预热池**。按 run 创建、执行完销毁；从零扩容靠 Karpenter（镜像启动即冷启动成本） |
+| 缩容要先 drain 会话 | 缩容即放弃该 run，由 Temporal 重试到新实例（见 §5.2） |
+
+因此多副本部署只剩三个硬约束：
+
+1. **共享卷**：`workspace_base` 必须是共享卷（compose 命名卷 `dlc_workspace_shared` / k8s PVC-NFS/EFS），
+   否则 run 重试落到另一副本时读不到上次产物；`_runs/<runId>.json` 就在同一卷下。
+2. **SSH key 目录**（`DLC_SSH_KEY_DIR`，含 `{teamId}/id_rsa`）以**共享卷只读**挂到所有副本。
+3. **并发封顶**：单实例并发信号量 `DLC_MAX_CONCURRENT_STAGES`（默认 4，与
+   `/v1/metrics/in-flight` 的 `max_concurrency` 同源，HPA 阈值按它算），防打爆 LLM 上游。
+
+> 历史兼容：`/v1/artifacts/content` 仍支持老的 `conversation_id` 目录（`candidate_keys` 回落），
+> 所以改造前产生的 workspace 不会读不到；新 run 一律落 `runId` 目录。
+
+### 4.2 伸缩依据
+
+**不看 CPU**。沙箱多数时间在等 LLM 返回，CPU 打不满，按 CPU 扩容只会扩出一堆闲置副本。
+
+| 组件 | 扩容信号 | 说明 |
+|---|---|---|
+| worker | Temporal taskQueue backlog（`temporal_task_queue_depth`） | 排队深度是真实压力 |
+| sidecar | 待执行 run 数（准入在 worker，队列深度传导） | 一个 run 一个沙箱，副本数 ≈ 并发 run 数 |
+| api | QPS（HPA CPU 兜底即可） | 无状态，扩容成本低 |
+
+LLM 配额是硬上限：并发 run 数超过上游配额时，扩容只会把限流错误放大。**超配额的扩容是负收益**，
+所以 `DLC_MAX_CONCURRENT_STAGES` 与配额同源配置，HPA 上限也按配额设。
 
 ---
 
@@ -104,10 +128,13 @@
 | 层 | 机制 | 说明 |
 |---|---|---|
 | **worker** | Temporal durable execution | workflow 状态在 Temporal history；缩掉一个 worker，其 Activity 由心跳/startToClose 超时 + retryPolicy 重试到其他 worker —— **天然安全** |
-| **sidecar** | 会话亲和 + 优雅关停（drain） | 同 conversation 只路由到固定副本；该副本缩容前**排空**（见 5.2） |
-| **Agent Server** | 会话亲和路由 | 与 sidecar 同路由键（conversation_id 哈希），不缩正在跑 conversation 的实例 |
+| **sidecar** | run 级沙箱 + 优雅关停（drain） | 一个 run 一个沙箱、无亲和；缩容前**排空**在跑 run（见 5.2）。被强行缩掉的 run 由 Temporal 重试到新实例，代价是重跑该 stage |
+| **Agent Server** | 跟随 sidecar 生命周期 | 与沙箱 1:N 联动，不独立缩容 |
 
 ### 5.2 sidecar 缩容排空（drain）流程
+
+> ADR-011 后不再有「亲和把会话钉在副本上」这层保护，drain 是**唯一**避免中断的手段。
+> 排空失败的 run 会重跑整个 stage（attempt +1），所以 stage 必须保持幂等。
 
 1. **PDB**：`PodDisruptionBudget minAvailable: 1`（hpa-example.yaml 尾部），缩容不能把
    sidecar 缩没（AI 执行随时可能来）。
