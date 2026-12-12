@@ -4,7 +4,7 @@
  * 计数权威源：所有 TraceEvent append 到本地 JSONL（append-only 审计事实文件），
  * TraceSummary.eventCounts 由事件流重算（不回放丢数）。
  *
- * 路径布局：`{dir}/{traceId}/{yyyy-mm}/trace-{traceId}.jsonl`
+ * 路径布局：`{dir}/{projectId|_noproject}/{traceId}/{yyyy-mm}/trace-{traceId}.jsonl`（ADR-012 D4）
  * （base dir 可配置；月份按事件 timestamp 的 UTC 年月分区）。
  *
  * 实现：
@@ -53,11 +53,19 @@ export function sanitizePathSegment(value: string): string {
   return out === '' || out === '.' || out === '..' ? '_' : out;
 }
 
-/** 相对路径：`{traceId}/{yyyy-mm}/trace-{traceId}.jsonl` */
-export function traceFileRelPath(traceId: string, month: string): string {
-  // TODO(seams): TraceEvent 无 projectId 字段，目录按 traceId 分区（spec 允许 projectId or traceId）。
+/** 无 projectId 的事件落此分区（保持历史事件可读） */
+export const NO_PROJECT_PARTITION = '_noproject';
+
+/**
+ * 相对路径：`{projectId}/{traceId}/{yyyy-mm}/trace-{traceId}.jsonl`（ADR-012 D4）。
+ *
+ * 分区键 `projectId + traceId`：多项目共用一份事件根目录时 traceId 可能撞车，
+ * 项目段先分片，trace 段再做时间分月，便于按项目归档到 S3。
+ */
+export function traceFileRelPath(traceId: string, month: string, projectId?: string): string {
+  const project = sanitizePathSegment(projectId ?? NO_PROJECT_PARTITION);
   const seg = sanitizePathSegment(traceId);
-  return path.join(seg, month, `trace-${seg}.jsonl`);
+  return path.join(project, seg, month, `trace-${seg}.jsonl`);
 }
 
 /** 从 `trace-{sanitizedTraceId}.jsonl` 文件名还原（净化后）traceId；非法文件名 → 空串。 */
@@ -80,18 +88,21 @@ export class FileJsonlSink implements JsonlSink {
     const byTrace = new Map<string, Map<string, TraceEvent[]>>();
     for (const event of events) {
       const month = monthOf(event.timestamp);
-      let byMonth = byTrace.get(event.traceId);
+      // 分区键 = projectId + traceId（D4）；同批事件可能跨项目
+      const key = `${event.projectId ?? NO_PROJECT_PARTITION}\u0000${event.traceId}`;
+      let byMonth = byTrace.get(key);
       if (!byMonth) {
         byMonth = new Map();
-        byTrace.set(event.traceId, byMonth);
+        byTrace.set(key, byMonth);
       }
       const bucket = byMonth.get(month);
       if (bucket) bucket.push(event);
       else byMonth.set(month, [event]);
     }
-    for (const [traceId, byMonth] of byTrace) {
+    for (const [key, byMonth] of byTrace) {
+      const traceId = key.slice(key.indexOf('\u0000') + 1);
       for (const [month, group] of byMonth) {
-        const file = this.filePathFor(traceId, month);
+        const file = this.filePathFor(traceId, month, group[0]?.projectId);
         await mkdir(path.dirname(file), { recursive: true });
         const lines = group.map((e) => JSON.stringify(e)).join('\n');
         await appendFile(file, `${lines}\n`, 'utf8');
@@ -101,31 +112,42 @@ export class FileJsonlSink implements JsonlSink {
   }
 
   async readTrace(traceId: string): Promise<TraceEvent[]> {
-    const base = path.join(this.dir, sanitizePathSegment(traceId));
+    const seg = sanitizePathSegment(traceId);
     const out: TraceEvent[] = [];
-    let entries: Dirent[];
+    let projects: Dirent[];
     try {
-      entries = await readdir(base, { withFileTypes: true });
+      projects = await readdir(this.dir, { withFileTypes: true });
     } catch {
-      return out; // 目录不存在 → 无事件
+      return out; // 根目录不存在 → 无事件
     }
-    for (const entry of entries) {
-      if (!entry.isDirectory()) continue;
-      const file = path.join(base, entry.name, `trace-${sanitizePathSegment(traceId)}.jsonl`);
-      let content: string;
+    // 分区键含 projectId：同一 traceId 可能散落在多个项目段下，全部合并（D4）
+    for (const project of projects) {
+      if (!project.isDirectory()) continue;
+      const base = path.join(this.dir, project.name, seg);
+      let months: Dirent[];
       try {
-        content = await readFile(file, 'utf8');
+        months = await readdir(base, { withFileTypes: true });
       } catch {
-        continue; // 该分区无本 trace 文件
+        continue; // 该项目下无本 trace
       }
-      this.rememberWritten(traceId, file);
-      for (const line of content.split('\n')) {
-        const trimmed = line.trim();
-        if (!trimmed) continue;
+      for (const month of months) {
+        if (!month.isDirectory()) continue;
+        const file = path.join(base, month.name, `trace-${seg}.jsonl`);
+        let content: string;
         try {
-          out.push(JSON.parse(trimmed) as TraceEvent);
+          content = await readFile(file, 'utf8');
         } catch {
-          // 坏行跳过（事实文件仍保留原文）
+          continue; // 该分区无本 trace 文件
+        }
+        this.rememberWritten(traceId, file);
+        for (const line of content.split('\n')) {
+          const trimmed = line.trim();
+          if (!trimmed) continue;
+          try {
+            out.push(JSON.parse(trimmed) as TraceEvent);
+          } catch {
+            // 坏行跳过（事实文件仍保留原文）
+          }
         }
       }
     }
@@ -180,12 +202,12 @@ export class FileJsonlSink implements JsonlSink {
   traceStoreRef(traceId: string, latestEvent?: TraceEvent): string | undefined {
     const written = this.written.get(traceId);
     if (written && written.size > 0) return [...written].sort().at(-1);
-    if (latestEvent) return this.filePathFor(traceId, latestEvent.timestamp);
+    if (latestEvent) return this.filePathFor(traceId, latestEvent.timestamp, latestEvent.projectId);
     return undefined;
   }
 
-  private filePathFor(traceId: string, timestamp: string): string {
-    return path.join(this.dir, traceFileRelPath(traceId, monthOf(timestamp)));
+  private filePathFor(traceId: string, timestamp: string, projectId?: string): string {
+    return path.join(this.dir, traceFileRelPath(traceId, monthOf(timestamp), projectId));
   }
 
   private rememberWritten(traceId: string, file: string): void {

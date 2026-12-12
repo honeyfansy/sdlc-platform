@@ -61,8 +61,8 @@ describe('FileJsonlSink', () => {
     ]);
     await sink.flush();
 
-    expect(existsSync(path.join(dir, 'tr-1', '2025-03', 'trace-tr-1.jsonl'))).toBe(true);
-    expect(existsSync(path.join(dir, 'tr-1', '2025-04', 'trace-tr-1.jsonl'))).toBe(true);
+    expect(existsSync(path.join(dir, '_noproject', 'tr-1', '2025-03', 'trace-tr-1.jsonl'))).toBe(true);
+    expect(existsSync(path.join(dir, '_noproject', 'tr-1', '2025-04', 'trace-tr-1.jsonl'))).toBe(true);
 
     const readBack = await sink.readTrace('tr-1');
     expect(readBack.map((e) => e.spanId).sort()).toEqual(['m1', 'm2']);
@@ -74,8 +74,8 @@ describe('FileJsonlSink', () => {
     await sink.append([ev('a', '2025-03-14T10:00:00.000Z', 'tr-1'), ev('b', '2025-03-14T10:00:00.000Z', 'tr-2')]);
     await sink.flush();
 
-    expect(existsSync(path.join(dir, 'tr-1', '2025-03', 'trace-tr-1.jsonl'))).toBe(true);
-    expect(existsSync(path.join(dir, 'tr-2', '2025-03', 'trace-tr-2.jsonl'))).toBe(true);
+    expect(existsSync(path.join(dir, '_noproject', 'tr-1', '2025-03', 'trace-tr-1.jsonl'))).toBe(true);
+    expect(existsSync(path.join(dir, '_noproject', 'tr-2', '2025-03', 'trace-tr-2.jsonl'))).toBe(true);
     expect(await sink.readTrace('tr-1')).toHaveLength(1);
     expect(await sink.readTrace('tr-2')).toHaveLength(1);
   });
@@ -86,11 +86,11 @@ describe('FileJsonlSink', () => {
     expect(sink.traceStoreRef('tr-1')).toBeUndefined();
 
     const ref = sink.traceStoreRef('tr-1', ev('b', '2025-03-14T10:00:00.000Z'));
-    expect(ref).toBe(path.join(dir, 'tr-1', '2025-03', 'trace-tr-1.jsonl'));
+    expect(ref).toBe(path.join(dir, '_noproject', 'tr-1', '2025-03', 'trace-tr-1.jsonl'));
 
     await sink.append([ev('a', '2025-04-02T00:00:00.000Z')]);
     await sink.flush();
-    expect(sink.traceStoreRef('tr-1')).toBe(path.join(dir, 'tr-1', '2025-04', 'trace-tr-1.jsonl'));
+    expect(sink.traceStoreRef('tr-1')).toBe(path.join(dir, '_noproject', 'tr-1', '2025-04', 'trace-tr-1.jsonl'));
   });
 
   it('readTrace 回填 written → 重启后 traceStoreRef 仍可用', async () => {
@@ -101,7 +101,7 @@ describe('FileJsonlSink', () => {
 
     const fresh = new FileJsonlSink({ dir }); // 模拟进程重启（written 为空）
     await fresh.readTrace('tr-1');
-    expect(fresh.traceStoreRef('tr-1')).toBe(path.join(dir, 'tr-1', '2025-03', 'trace-tr-1.jsonl'));
+    expect(fresh.traceStoreRef('tr-1')).toBe(path.join(dir, '_noproject', 'tr-1', '2025-03', 'trace-tr-1.jsonl'));
   });
 
   it('无目录/无文件 → readTrace 返回空数组', async () => {
@@ -134,5 +134,27 @@ describe('MemoryJsonlSink', () => {
     expect(readBack[0]!.spanId).toBe('a');
     expect(sink.traceStoreRef('tr-1')).toBe('memory://traces/tr-1');
     expect(sink.traceStoreRef('ghost')).toBeUndefined();
+  });
+});
+
+describe('FileJsonlSink 分区键 projectId + traceId（ADR-012 D4）', () => {
+  it('同 traceId 不同 projectId 落不同项目段，readTrace 合并', async () => {
+    const dir = await mkdtemp(path.join(tmpdir(), 'obs-sink-'));
+    tmpDirs.push(dir);
+    const sink = new FileJsonlSink({ dir });
+    const base = { traceId: 'tr-9', type: 'stage-start' as const, stageId: 'develop', timestamp: '2025-03-01T00:00:00.000Z' };
+
+    await sink.append([
+      { ...base, spanId: 'p1-s1', projectId: 'proj-a' },
+      { ...base, spanId: 'p2-s1', projectId: 'proj-b' },
+      { ...base, spanId: 'n-s1' }, // 无 projectId → _noproject
+    ]);
+
+    expect(existsSync(path.join(dir, 'proj-a', 'tr-9', '2025-03', 'trace-tr-9.jsonl'))).toBe(true);
+    expect(existsSync(path.join(dir, 'proj-b', 'tr-9', '2025-03', 'trace-tr-9.jsonl'))).toBe(true);
+    expect(existsSync(path.join(dir, '_noproject', 'tr-9', '2025-03', 'trace-tr-9.jsonl'))).toBe(true);
+
+    const merged = await sink.readTrace('tr-9');
+    expect(merged.map((e) => e.spanId).sort()).toEqual(['n-s1', 'p1-s1', 'p2-s1']);
   });
 });

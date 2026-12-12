@@ -12,6 +12,7 @@ import {
   MemoryJsonlSink,
   MockOtlpExporter,
   ObservabilityImpl,
+  SAMPLE_RATE,
   countTraceEvents,
 } from '../src/index.js';
 
@@ -77,11 +78,11 @@ describe('ObservabilityImpl.flush → JSONL 落盘', () => {
 
     await impl.emitBatch(fullTrace());
     // flush 前：事件只在内存缓冲，磁盘还没有
-    expect(existsSync(path.join(dir, 'tr-1', '2025-03', 'trace-tr-1.jsonl'))).toBe(false);
+    expect(existsSync(path.join(dir, '_noproject', 'tr-1', '2025-03', 'trace-tr-1.jsonl'))).toBe(false);
     expect((await impl.summarize('tr-1')).eventCounts.stage).toBe(2);
 
     await impl.flush();
-    const file = path.join(dir, 'tr-1', '2025-03', 'trace-tr-1.jsonl');
+    const file = path.join(dir, '_noproject', 'tr-1', '2025-03', 'trace-tr-1.jsonl');
     expect(existsSync(file)).toBe(true);
     const summary = await impl.summarize('tr-1');
     expect(summary.eventCounts).toEqual({ stage: 2, gate: 1, humanGate: 1, toolCall: 1 }); // 不重复
@@ -150,5 +151,68 @@ describe('ObservabilityImpl 旁路语义', () => {
     // 前两个事件已落盘（sink），第三个仍在 impl 缓冲
     expect((await sink.readTrace('tr-1')).map((e) => e.spanId)).toEqual(['a', 'b']);
     expect(impl.getDiagnostics().totalEvents).toBe(3);
+  });
+});
+
+describe('ADR-012 D4/D6/D7 导出与分区', () => {
+  const T = '2026-12-12T10:00:00.000Z';
+  function ev(over: Partial<TraceEvent> & { spanId: string }): TraceEvent {
+    return { traceId: 'tr-x', type: 'stage-start', timestamp: T, ...over };
+  }
+
+  it('JSONL 先落盘再导出；导出拿到全量事件（不采样，D6）', async () => {
+    const seen: TraceEvent[][] = [];
+    const impl = new ObservabilityImpl({
+      sink: new MemoryJsonlSink(),
+      exporter: { exportTraces: async (e) => (seen.push(e), { ok: true, status: 200, errors: [] }) },
+    });
+    const events = Array.from({ length: 50 }, (_, i) => ev({ spanId: `s${i}`, seq: i + 1 }));
+    await impl.emitBatch(events);
+    await impl.flush();
+    expect(seen).toHaveLength(1);
+    expect(seen[0]).toHaveLength(50); // 50 条全导出，无抽样
+    expect(SAMPLE_RATE).toBe(1);
+  });
+
+  it('导出失败进重传队列，下次 flush 一并重试；成功后队列清空（D7）', async () => {
+    const calls: number[] = [];
+    let fail = true;
+    const impl = new ObservabilityImpl({
+      sink: new MemoryJsonlSink(),
+      exporter: {
+        exportTraces: async (e) => {
+          calls.push(e.length);
+          return fail
+            ? { ok: false, status: 207, errors: [{ message: 'partial' }] }
+            : { ok: true, status: 200, errors: [] };
+        },
+      },
+    });
+    await impl.emitBatch([ev({ spanId: 'a', seq: 1 }), ev({ spanId: 'b', seq: 2 })]);
+    await impl.flush();
+    expect(impl.getDiagnostics().retryQueueDepth).toBe(2);
+    expect(impl.getDiagnostics().consecutiveExportFailures).toBe(1);
+
+    fail = false;
+    await impl.emitBatch([ev({ spanId: 'c', seq: 3 })]);
+    await impl.flush();
+    expect(calls.at(-1)).toBe(3); // 2 条积压 + 1 条新增
+    expect(impl.getDiagnostics().retryQueueDepth).toBe(0);
+    expect(impl.getDiagnostics().consecutiveExportFailures).toBe(0);
+  });
+
+  it('重传队列超过上限时最旧的降级为「已落盘未上报」，主流程不阻塞（D7）', async () => {
+    const impl = new ObservabilityImpl({
+      sink: new MemoryJsonlSink(),
+      exporter: { exportTraces: async () => ({ ok: false, status: 500, errors: [] }) },
+      maxRetryQueue: 2,
+    });
+    await impl.emitBatch([ev({ spanId: 'a', seq: 1 }), ev({ spanId: 'b', seq: 2 }), ev({ spanId: 'c', seq: 3 })]);
+    await impl.flush();
+    const d = impl.getDiagnostics();
+    expect(d.retryQueueDepth).toBe(2);
+    expect(d.unreportedEvents).toBe(1);
+    // 事实文件不受影响：仍能读回全部 3 条
+    expect(await impl.readEvents()).toHaveLength(3);
   });
 });

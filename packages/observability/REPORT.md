@@ -8,7 +8,7 @@
 | 模块 | 文件 | 说明 |
 |---|---|---|
 | span 树 | `src/span-tree.ts` | `SpanTreeBuilder`：`add`（增量）/`build`（整批）构建 trace→stage→gate/human-gate→tool-call 层级；校验 **spanId 唯一**、**parent 存在**（坏 parent 抛 `SpanTreeError`）、严格层级（`strictHierarchy`，可关）；合成 trace 根；`treeFor` 取装配结果 |
-| JSONL 事实文件（Claim Check） | `src/jsonl-sink.ts` | `JsonlSink` 接口 + `FileJsonlSink`（`{dir}/{traceId}/{yyyy-mm}/trace-{traceId}.jsonl`，月份 UTC 分区，`mkdir -p` + append-only）+ `MemoryJsonlSink`（单测 stub）；`sanitizePathSegment` 防路径穿越 |
+| JSONL 事实文件（Claim Check） | `src/jsonl-sink.ts` | `JsonlSink` 接口 + `FileJsonlSink`（`{dir}/{projectId\|_noproject}/{traceId}/{yyyy-mm}/trace-{traceId}.jsonl`，月份 UTC 分区，`mkdir -p` + append-only）+ `MemoryJsonlSink`（单测 stub）；`sanitizePathSegment` 防路径穿越 |
 | 观测摘要 | `src/impl.ts` | `countTraceEvents`：按 type 分类计数（stage-start/end→stage，gate→gate，human-gate→humanGate，tool-call→toolCall）；`ObservabilityImpl.summarize` = 内存缓冲 + 已落盘 readTrace 合并重算（不重复、不丢失） |
 | OTLP exporter | `src/otlp.ts` | `OtlpExporter` 抽象 + `MockOtlpExporter`（默认，本地 stub）+ `HttpOtlpExporter`（真实 HTTP，Node 内置 `fetch`，**默认不启用**，需显式 endpoint 或 `DLC_OTLP_ENDPOINT` env）；`/api/public/otel/v1/traces` + `x-langfuse-ingestion-version: 4` 头；**必须解析 207 响应体 `errors` 数组**（假成功 bug 防护）；`toOtlpTracePayload` OTLP/JSON 转换（traceId 32 hex / spanId 16 hex） |
 | BHS | `src/bhs.ts` | `computeBhs` 纯函数：总分 = `100 - Σ(维度扣分×权重)`，clamp [0,100]；权重可配置（默认 `DEFAULT_BHS_WEIGHTS` 15/20/30/5/2，试点后校准）；`computeDimensions` 出五独立维度分（0-100 不带权重）；`extractBhsInputs` 从事件流提取 5 类指标（MVP 启发式，行业命名 planAdherence/toolRepetition/toolHallucination/stepEfficiency/tokenAnomaly，见文件头） |
@@ -39,12 +39,13 @@
 
 ## 5. TODO(seams) 与发现的问题
 
-1. **`TraceEvent` 无 `spanType` 字段**（设计文档 v0.3 契约#5 有 `spanType` + `type='trace'` 根事件，生成类型只有 `type`+`parentSpanId`）：本实现由 `type` 派生层级、trace 根为合成节点。若集成阶段需要显式 trace 根事件，需 contracts 侧补类型（见 `span-tree.ts` TODO(seams)）。
-2. **`TraceEvent` 无 `projectId`**：JSONL 目录按 traceId 分区（spec 允许 projectId or traceId），见 `jsonl-sink.ts` TODO(seams)；**成本归因（F-702）MVP 只能按 traceId**，projectId/stageId 维度待 contracts 补字段后扩展（见 `src/cost.md` 遗留 TODO）。
-3. **BHS 提取为 MVP 启发式**：planAdherence（stage 重入，原 Rf）、toolRepetition（stage-end FAILED，原 Rb）、toolHallucination（tool-call error/failed，原 Rh）、stepEfficiency（步数超预估，原 S）、tokenAnomaly（token 超基线，原 T）——真实判定（plan 差异度、文件覆盖检测等）留集成阶段；`computeBhs` 公式本身精确。权重为默认占位（15/20/30/5/2），试点攒数据后校准；下游消费方（如 apps/web 手工同步的 BhsInputs 类型）需按新行业命名人工同步。
-4. **OTLP id 转换**：UUID 去横线直用；非 UUID 短 id 用 sha256 截断（确定性，理论碰撞风险，MVP 可接受）。
-5. **bufferLimit 自动落盘为 fire-and-forget**：`sink.append` 失败会把事件放回缓冲并记 persistenceFailures；同 trace 并发自动落盘存在理论重复追加窗口（append-only 幂等性由集成阶段与 at-least-once 语义对齐）。
-6. **OTLP 导出时机**：MVP 只在 `flush()` 批量导出（Activity 后置）；自动落盘不触发导出。
+1. ~~`TraceEvent` 无 `spanType` 字段~~ **已关闭（ADR-012 D3，2026-12-12）**：契约 3.4.0 起 `type` 枚举含 `trace`，显式根事件可直接入树（唯一无父 `trace` 事件即为 `tree.root`，无则回退合成根 `${traceId}:root`）；`progress` 不进树，改由 `liveness.ts` 按 seq 停滞判活。
+2. ~~`TraceEvent` 无 `projectId`~~ **已关闭（ADR-012 D4）**：`projectId` 已在契约中（可选），`FileJsonlSink` 分区键改为 `projectId + traceId`；无 projectId 的事件落 `_noproject/`（历史事件仍可读）。成本归因仍按 traceId（F-702 未扩维度，见 `src/cost.md`）。
+3. **JSONL 权威源的扩容前提**：`readAll` 是全量递归扫描，事件量大到十万级 trace 时需换「月份索引 + 按项目分片并行读」，否则度量看板会拖慢；分区键已就位（D4），属于查询面优化，不影响写入路径。
+4. **BHS 提取为 MVP 启发式**：planAdherence（stage 重入，原 Rf）、toolRepetition（stage-end FAILED，原 Rb）、toolHallucination（tool-call error/failed，原 Rh）、stepEfficiency（步数超预估，原 S）、tokenAnomaly（token 超基线，原 T）——真实判定（plan 差异度、文件覆盖检测等）留集成阶段；`computeBhs` 公式本身精确。权重为默认占位（15/20/30/5/2），试点攒数据后校准；下游消费方（如 apps/web 手工同步的 BhsInputs 类型）需按新行业命名人工同步。
+5. **OTLP id 转换**：UUID 去横线直用；非 UUID 短 id 用 sha256 截断（确定性，理论碰撞风险，MVP 可接受）。
+6. **bufferLimit 自动落盘为 fire-and-forget**：`sink.append` 失败会把事件放回缓冲并记 persistenceFailures；同 trace 并发自动落盘存在理论重复追加窗口（append-only 幂等性由集成阶段与 at-least-once 语义对齐）。
+7. **OTLP 导出时机**：只在 `flush()` 批量导出（Activity 后置）；自动落盘不触发导出。D7 的失败重传只在后续 `flush()` 时发生，进程若在两次 flush 之间被杀，未上报事件仍可从 JSONL 回放补导（事实源不丢）。
 
 ## 6. 验证结果（本包）
 

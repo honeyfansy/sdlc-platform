@@ -11,6 +11,7 @@ export const PACKAGE_VERSION = '0.1.0';
 
 export * from './span-tree.js';
 export * from './jsonl-sink.js';
+export * from './liveness.js';
 export * from './bhs.js';
 export * from './cost.js';
 export * from './metrics.js';

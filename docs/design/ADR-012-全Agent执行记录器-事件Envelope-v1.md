@@ -88,6 +88,9 @@
 | D2 关联键 | ✅ 契约 3.3.0：`TraceEvent` += `runId/attempt/epoch/seq`（可选），`StageContext` += `runId/attempt`；三端同批重生成，回归 51/51、55/55、breaking=0 | 
 | — | 说明：**为什么先做可选而非必填**——现有生产者（编排/sidecar）尚未产出这四个键，直接必填会打断全部夹具与在跑的调用链；4.0.0 待两侧都产出后转必填 | 
 | D3 事件五族 | ✅ 已落地（契约 3.4.0 + observability）。`type` 枚举扩为 11 值（五族 + 旧 6 类别名）；`kindOfEvent` 五族映射，`progress` 返回 `null` 不进树；新增 `SpanTreeSkipped` 作为「不进树」信号，`ingest` 静默忽略、不记入 diagnostics；`trace` 事件必须无父（带父即 `SpanTreeError`），且当 trace 只有一个无父 `trace` 事件时它直接充当 `tree.root`（深度整体上移一位），无则回退合成根。**未做**：`countTraceEvents` 的 4 桶未扩（`TraceSummary.eventCounts` 是多处 mock 的接缝类型，扩字段会波及 `orc-human`/`orc-flow`/`orc-gate`） | 
-| D4–D7 | ⛔ 未做（JSONL 权威源、progress 心跳通道、不采样、导出补偿） | 
+| D4 JSONL 权威源与分区键 | ✅ 已落地。`flush` 顺序本就是「先 append JSONL 再 OTLP 导出」，计数以 JSONL 重算；`FileJsonlSink` 路径改为 `{projectId \| _noproject}/{traceId}/{yyyy-mm}/trace-{traceId}.jsonl`，`readTrace` 跨项目段合并，`readAll` 递归不变 |
+| D5 progress 心跳与存活检测同通道 | ✅ 已落地。新增 `observability/src/liveness.ts`：`isHeartbeat(event)` 只认 `progress`，`assessLiveness(events,{now,stallAfterMs})` 按 **seq 停滞**裁决 `alive/stalled/unknown`，seq 回退直接判 `stalled`，无 seq 事件判 `unknown` 不误杀；默认阈值 120s |
+| D6 不采样 | ✅ 已落地。`SAMPLE_RATE = 1` 常量化并加测试断言「50 条全量导出」；降量只能在 Langfuse 查询面按项目过滤 |
+| D7 导出与失败补偿 | ✅ 已落地。`flush` 把重传队列与新事件一起导出；失败入 `retryQueue`（默认上限 20000），超限最旧降级为「已落盘未上报」并计 `unreportedEvents`，主流程不阻塞；成功一次即清空并归零 `consecutiveExportFailures`（207 partial 由既有 `OtlpExportResult.errors` 解析判定为 `ok:false`） | 
 
 **事实更正**：本 ADR 一节称"缺 attempt"，实为 **attempt 已存在**——`StageAttempt.seq` 在 `pipeline.json` 内按阶段记录尝试序，`packages/worker/src/workflows.ts` 的 `openAttempt/endAttempt` 维护它。缺的是它**没有进入事件与执行上下文**，故本次补进契约。

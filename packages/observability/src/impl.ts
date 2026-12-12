@@ -26,7 +26,16 @@ export interface ObservabilityImplOptions {
   otlpAuthToken?: string;
   /** 单 trace 内存缓冲上限；超限自动落盘防膨胀（默认 5000） */
   bufferLimit?: number;
+  /** 导出失败重传队列上限（超过则最旧的降级为「已落盘未上报」，默认 20000 条） */
+  maxRetryQueue?: number;
 }
+
+/**
+ * 采样率固定为 1（ADR-012 D6：不采样）。
+ * 事件是全 Agent 执行记录器的事实源，抽样即丢证据；Langfuse 侧如需降量，
+ * 在查询面按项目开关过滤，不能在这里丢数据。
+ */
+export const SAMPLE_RATE = 1;
 
 export interface SpanTreeIssue {
   traceId: string;
@@ -39,6 +48,12 @@ export interface ObservabilityDiagnostics {
   validationIssues: SpanTreeIssue[];
   persistenceFailures: SpanTreeIssue[];
   exporterResults: OtlpExportResult[];
+  /** 待重传事件数（导出失败积压，ADR-012 D7） */
+  retryQueueDepth: number;
+  /** 连续导出失败次数；成功一次即归零 */
+  consecutiveExportFailures: number;
+  /** 已落盘但未上报、且因队列上限被降级丢弃计数的事件数（不入库但仍可回放 JSONL） */
+  unreportedEvents: number;
 }
 
 /** 按事件 type 分类计数（TraceSummary.eventCounts 唯一来源） */
@@ -69,6 +84,11 @@ export class ObservabilityImpl implements Observability {
   private readonly exporter: OtlpExporter;
   private readonly tree: SpanTreeBuilder;
   private readonly bufferLimit: number;
+  private readonly maxRetryQueue: number;
+  /** 导出失败待重传事件（D7） */
+  private retryQueue: TraceEvent[] = [];
+  private consecutiveExportFailures = 0;
+  private unreportedEvents = 0;
 
   /** traceId → 内存缓冲事件（未落盘） */
   private readonly buffer = new Map<string, TraceEvent[]>();
@@ -94,6 +114,7 @@ export class ObservabilityImpl implements Observability {
     }
     this.tree = new SpanTreeBuilder();
     this.bufferLimit = options.bufferLimit ?? 5000;
+    this.maxRetryQueue = options.maxRetryQueue ?? 20000;
   }
 
   async emit(event: TraceEvent): Promise<void> {
@@ -131,10 +152,23 @@ export class ObservabilityImpl implements Observability {
         this.restoreBuffer(traceId, events);
       }
     }
-    if (flushed.length > 0) {
-      const result = await this.exporter.exportTraces(flushed);
-      this.exporterResults.push(result);
+    // D7：重传队列与本次新落盘事件一起导出；JSONL 已先落盘，导出失败只影响查询面
+    if (flushed.length === 0 && this.retryQueue.length === 0) return;
+    const pending = [...this.retryQueue, ...flushed];
+    const result = await this.exporter.exportTraces(pending);
+    this.exporterResults.push(result);
+
+    if (result.ok) {
+      this.retryQueue = [];
+      this.consecutiveExportFailures = 0;
+      return;
     }
+
+    this.consecutiveExportFailures += 1;
+    // 队列封顶：保留最新，最旧的降级为「已落盘未上报」（不上报但不丢事实文件，可回放）
+    const kept = pending.slice(-this.maxRetryQueue);
+    this.unreportedEvents += pending.length - kept.length;
+    this.retryQueue = kept;
   }
 
   /** 旁路诊断信息（非接缝成员，供测试/运维观察） */
@@ -144,6 +178,9 @@ export class ObservabilityImpl implements Observability {
       validationIssues: [...this.validationIssues],
       persistenceFailures: [...this.persistenceFailures],
       exporterResults: [...this.exporterResults],
+      retryQueueDepth: this.retryQueue.length,
+      consecutiveExportFailures: this.consecutiveExportFailures,
+      unreportedEvents: this.unreportedEvents,
     };
   }
 
