@@ -380,8 +380,12 @@ class HttpAgentExecutor(StageExecutor):
         context: StageContext,
         config: StageConfig,
         conversation_id: str,
+        *,
+        retrieval_allowed: bool = True,
     ) -> StageResult:
         started = time.monotonic()
+        # F-302 / ADR-013 §七：检索是否允许由 platform 判定后传入，执行体只消费布尔量。
+        self._retrieval_allowed = retrieval_allowed
         self._retries_used = 0  # Phase 4：每次执行重置退避重试计数（Metrics.retries）
         # 弱观测/日志：agent 执行轨迹起点（旁路，写失败不阻断）。对应架构报告 §6「对话事件
         # （OpenHands 事件流）→ 边车本地 JSONL」；LLM 级过程由子类 _wait 轮询快照续写。
@@ -396,6 +400,7 @@ class HttpAgentExecutor(StageExecutor):
                 "goal_ref": context.goalRef,
                 "executor": self.executor_name,
                 "llm_model": self.llm_model,
+                "retrieval_allowed": retrieval_allowed,
                 "timestamp": datetime.now(timezone.utc).isoformat(),
             },
         )
@@ -817,6 +822,21 @@ class HttpAgentExecutor(StageExecutor):
         # 归档清单（archive/ + ARCHIVE.md），不改动/删除上游文档；代码不归档。
         if stage_value == "document":
             prompt += self._archive_requirement_block()
+        # F-302（ADR-013 §七）：按阶段分档的检索约束。AI 驱动阶段关闭检索，
+        # 否则检索片段会被当成工程事实，与仓库真实状态冲突时门禁查不出来。
+        if getattr(self, "_retrieval_allowed", True):
+            prompt += (
+                "\n\n【检索约束（F-302）】\n"
+                "本阶段允许只读检索外部资料；引用时必须标注来源，"
+                "**不得用检索内容改写上游产物已确定的事实**。"
+            )
+        else:
+            prompt += (
+                "\n\n【检索约束（F-302）】\n"
+                "本阶段为 AI 驱动阶段，**禁止检索外部知识库/联网资料**："
+                "只允许使用上游产物、当前仓库真实代码与本阶段配置。\n"
+                "若信息不足，直接在产物中标注「信息缺口」，不要引用外部资料补齐。"
+            )
         # G-16 沙箱只读：注入「工作区只读，产物写入请走沙箱目录」约束。
         if sandbox_dir is not None:
             prompt += (

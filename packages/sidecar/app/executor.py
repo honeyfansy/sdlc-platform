@@ -82,6 +82,8 @@ class StageExecutor(ABC):
         context: StageContext,
         config: StageConfig,
         conversation_id: str,
+        *,
+        retrieval_allowed: bool = True,
     ) -> StageResult:
         """执行一个阶段，返回契约 StageResult（status 四值：SUCCESS/FAILED/GATE_BLOCKED/NEEDS_REVIEW）。"""
 
@@ -99,6 +101,8 @@ class MockExecutor(StageExecutor):
         context: StageContext,
         config: StageConfig,
         conversation_id: str,
+        *,
+        retrieval_allowed: bool = True,
     ) -> StageResult:
         digest = hashlib.sha256(
             _canonical_key(context, config, conversation_id).encode("utf-8")

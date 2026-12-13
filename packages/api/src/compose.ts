@@ -123,6 +123,8 @@ import {
   PostgresKnowledgeLibrary,
   ensureKnowledgeSchema,
   type KnowledgeLibrary,
+  type RetrievalProvider,
+  createLibraryRetrievalProvider,
 } from '@dlc/knowledge-base';
 import { InMemoryHookRuntime } from './hook-runtime.js';
 import { hashPassword } from './password.js';
@@ -196,6 +198,11 @@ export interface AssembleOptions {
    */
   knowledgeLibrary?: KnowledgeLibrary;
   /**
+   * 知识库读平面显式注入（ADR-013 D1/D3）：如 `HttpRetrievalProvider` 接外部中间件。
+   * 缺省时把 `knowledgeLibrary` 适配成读平面 provider（本地语义检索）。
+   */
+  retrievalProvider?: RetrievalProvider;
+  /**
    * 项目 → 流程模板解析（FlowEngineOptions.resolveTemplate）。
    * 缺省：按 projectId 查 org 需求（Requirement.templateRefId/templateRefVersion）→ 查流程模板
    * 仓库（@dlc/orc-config TemplateRepository）返回对应 FlowTemplate；需求不存在 / 未选模板 /
@@ -254,6 +261,12 @@ export interface ComposedRuntime {
   promptLibrary: PromptLibrary;
   /** 知识库（G-01 / WBS 3.3：条目 CRUD + 检索 + AI 写回 + 导入；G-21 知识导入数据源）。 */
   knowledgeLibrary: KnowledgeLibrary;
+  /**
+   * 知识库读平面（ADR-013 D1/D3）：外部中间件只需实现 `RetrievalProvider`。
+   * 默认把 `knowledgeLibrary` 适配成读平面 provider；接外部实现时用 `options.retrievalProvider`
+   * 注入（如 `HttpRetrievalProvider`）或 `options.retrievalRoutes` 走 `CapabilityAwareRouter`。
+   */
+  knowledgeRetrieval: RetrievalProvider;
   /** 校验历史（缺口⑤：每次校验留痕，按需求查询/diff/导出）。 */
   validationHistory: ValidationHistory;
   /**
@@ -387,6 +400,11 @@ export async function assemble(options: AssembleOptions = {}): Promise<ComposedR
   const knowledgeLibrary: KnowledgeLibrary =
     options.knowledgeLibrary ??
     (pool ? new PostgresKnowledgeLibrary(pool) : new InMemoryKnowledgeLibrary());
+
+  // ADR-013：读平面默认由既有库适配（能力声明 = 本地基线）；外部 provider 显式注入优先。
+  const knowledgeRetrieval: RetrievalProvider =
+    options.retrievalProvider ??
+    createLibraryRetrievalProvider(knowledgeLibrary, { name: 'knowledge-library' });
 
   // ---- 依赖注入接线（单向无环）----
   // L3 评估器注册表：evaluatorRef → 评估器（真实 LLM / 确定性规则集）。配了 evaluatorRef 就必须可解析，
@@ -553,6 +571,7 @@ export async function assemble(options: AssembleOptions = {}): Promise<ComposedR
     qualityArchive,
     promptLibrary,
     knowledgeLibrary,
+    knowledgeRetrieval,
     validationHistory,
     hookRuntime,
     sessionSecret,

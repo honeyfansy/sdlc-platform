@@ -48,12 +48,18 @@ import type {
   KnowledgeImportItem,
   KnowledgeLibrary,
   KnowledgeWriteBack,
+  RetrievalProvider,
 } from '@dlc/knowledge-base';
 // 运行时 live binding：仅请求处理器内引用（模块求值期不读取），与 app.ts 的循环导入安全。
 import { ApiResourceNotFoundError } from './app.js';
 
 export interface KnowledgeRoutesDeps {
   knowledgeLibrary: KnowledgeLibrary;
+  /**
+   * 知识库读平面（ADR-013 D1/D3）：可选。提供时暴露 `GET /api/v1/knowledge/capabilities`，
+   * 让前端/运维在接入外部 provider 前先看到能力矩阵，而不是运行期撞 `KnowledgeProtocolError`。
+   */
+  retrievalProvider?: RetrievalProvider;
 }
 
 /**
@@ -128,7 +134,20 @@ function optionalStringArray(value: unknown): string[] | undefined {
 
 /** 注册知识库路由（在 buildApp 内调用，见 app.ts）。 */
 export function registerKnowledgeRoutes(app: FastifyInstance, deps: KnowledgeRoutesDeps): void {
-  const { knowledgeLibrary } = deps;
+  const { knowledgeLibrary, retrievalProvider } = deps;
+
+  // =========================================================================
+  // 能力协商（ADR-013 D3）：provider 自述 keyword/semantic/writeback/approval…
+  // 用途：接入外部知识中间件前先看能力矩阵；缺 semantic 时调用方自动降级关键词，
+  // 缺 approval 时审批由平台 Gate 承担（D6），都不靠运行期抛错试错。
+  // =========================================================================
+  if (retrievalProvider !== undefined) {
+    const provider = retrievalProvider;
+    app.get('/api/v1/knowledge/capabilities', async () => {
+      const capabilities = await provider.capabilities();
+      return { provider: provider.name, capabilities };
+    });
+  }
 
   // =========================================================================
   // 知识条目（整合内容 = 唯一检索入口）

@@ -33,6 +33,7 @@ from ._contracts import StageConfig, StageContext, StageResult
 from .concurrency import get_stage_limiter
 from .conversation import generate_conversation_id
 from .executor import ExecParams, get_executor
+from .retrieval_policy import retrieval_allowed
 from .gate import build_pr_report, run_l1_check, summarize_l1
 from .metrics import get_in_flight_gauge
 from .run_registry import candidate_keys
@@ -183,13 +184,25 @@ def run_stage(payload: StageRunRequest) -> StageRunResponse | JSONResponse:
             if profile is not None
             else None
         )
+        # F-302 / ADR-013 §七：检索许可由平台侧策略判定，执行体只吃布尔量。
+        allowed = retrieval_allowed(payload.context.stageId.value)
+        if not allowed:
+            logger.info(
+                "阶段 %s 为 AI 驱动阶段：本次 run 关闭知识库检索（F-302）",
+                payload.context.stageId.value,
+            )
         result = get_executor(agent_id, exec_params).execute(
-            payload.context, payload.config, conversation_id
+            payload.context,
+            payload.config,
+            conversation_id,
+            retrieval_allowed=allowed,
         )
         return StageRunResponse(**result.model_dump(), conversationId=conversation_id)
     finally:
         gauge.dec()
         limiter.release()
+
+
 
 
 @app.post(

@@ -45,6 +45,10 @@ node packages/contracts/scripts/contract-regression.ts --bump minor|major       
   → `node packages/contracts/scripts/copy-schemas.mjs`。下游包（worker/api）读的是 `dist`，不重建会报
   「属性不存在」这类假错误。
 - 生成链可复现：不改 schema 重跑 `generated.py` 应零 diff，否则说明环境不对，别继续。
+- **包间类型/测试失败先怀疑 dist 陈旧**：`orc-config` / `orc-gate` / `knowledge-base` 等的 `dist` 落后于 `src` 时，
+  api 会以 `X is not a constructor`、`Y is not a function`、`has no exported member` 的形式炸一批测试
+  （曾误判为「api 58 条测试长期失败」）。修法：进该包 `node ../../node_modules/.pnpm/typescript@5.9.3/node_modules/typescript/lib/tsc.js -p tsconfig.json`，
+  再跑测试。判断依据：报错里的名字在 `src` 里能 grep 到、在 `dist` 里 grep 不到。
 
 ## 约定
 

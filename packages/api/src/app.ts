@@ -57,7 +57,7 @@ import type {
   TemplateRepository,
 } from '@dlc/orc-config';
 import type { PromptLibrary } from '@dlc/prompt-library';
-import type { KnowledgeLibrary } from '@dlc/knowledge-base';
+import type { KnowledgeLibrary, RetrievalProvider } from '@dlc/knowledge-base';
 import type { RequirementLearningArchive } from '@dlc/quality-archive';
 import type { InMemoryAgentProfileStore } from './agent-profile-store.js';
 import { registerOrgRoutes } from './org-routes.js';
@@ -88,6 +88,8 @@ export interface AppDeps {
   promptLibrary: PromptLibrary;
   /** 知识库（G-01 / WBS 3.3：条目 CRUD + 检索 + 写回 + 导入）。 */
   knowledgeLibrary: KnowledgeLibrary;
+  /** 知识库读平面（ADR-013 D1/D3：检索 + 能力声明；可选，缺省不暴露 /capabilities）。 */
+  knowledgeRetrieval?: RetrievalProvider;
   /** 质量档案（M-QA-01：BHS+成败记录 + 学习闭环按需求评估）。 */
   qualityArchive: RequirementLearningArchive;
   /** 校验历史（缺口⑤：每次校验留痕，按需求查询/diff/导出）。 */
@@ -386,7 +388,10 @@ export async function buildApp(deps: AppDeps, options: BuildAppOptions = {}): Pr
   // G-01/G-21 知识库 + 知识导入（WBS 3.3/5.1.1：CRUD / search / write-back / import）
   // =========================================================================
 
-  registerKnowledgeRoutes(app, { knowledgeLibrary: deps.knowledgeLibrary });
+  registerKnowledgeRoutes(app, {
+    knowledgeLibrary: deps.knowledgeLibrary,
+    retrievalProvider: deps.knowledgeRetrieval,
+  });
 
   // =========================================================================
   // 门禁配置单元 + 模板阶段绑定（M0/M2：多模板复用同一套 L1/L2/L3 配置）
