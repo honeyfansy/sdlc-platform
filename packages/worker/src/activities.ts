@@ -26,7 +26,7 @@ import type {
   Observability,
   ToolExecutor,
 } from '@dlc/contracts-internal';
-import { ApplicationFailure } from '@temporalio/activity';
+import { ApplicationFailure, Context } from '@temporalio/activity';
 import { SidecarHttpError, SidecarProtocolError } from '@dlc/tool-client';
 
 /**
@@ -106,13 +106,25 @@ export async function executeStageActivity(
   //    观测事件 + 记录 durationMs」，用观测事件流表达「任务还活着」，供 dashboard 探活。
   const heartbeatStartedAt = Date.now();
   await emit(observability, ctx, 'tool-call', 'heartbeat', { phase: 'start' });
+  // ADR-015 P0：workflow 取消这个 activity 时，同步通知边车停掉远端执行体。
+  // 只做一次（用 fired 去重），且不 await —— 取消路径不能因为边车无响应而卡住。
+  const cancellation = Context.current().cancellationSignal;
+  let cancelNotified = false;
+  const notifyCancel = (): void => {
+    if (cancelNotified) return;
+    cancelNotified = true;
+    void toolExecutor.cancelStage?.(ctx).catch(() => undefined);
+  };
+  cancellation.addEventListener('abort', notifyCancel);
   let result: StageResult;
   try {
-    result = await toolExecutor.executeStage(ctx, cfg);
+    // 取消信号透传：让 HTTP 请求能被真正 abort（否则 activity 只能等 30 分钟超时）。
+    result = await toolExecutor.executeStage(ctx, cfg, { signal: cancellation });
   } catch (err) {
     // 瞬时故障保持可重试（proxyActivities 自动重试）；配置/协议错误标 nonRetryable。
     throw toActivityError(err);
   } finally {
+    cancellation.removeEventListener('abort', notifyCancel);
     await emit(observability, ctx, 'tool-call', 'heartbeat', {
       phase: 'end',
       metrics: { durationMs: Date.now() - heartbeatStartedAt },

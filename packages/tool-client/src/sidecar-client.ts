@@ -185,9 +185,21 @@ export class SidecarHttpClient implements ToolExecutor {
   }
 
   /** 执行一个阶段 = 一次边车 Conversation run（POST /v1/stages/run）。 */
-  async executeStage(ctx: StageContext, cfg: StageConfig): Promise<StageResult> {
+  async executeStage(
+    ctx: StageContext,
+    cfg: StageConfig,
+    opts?: { signal?: AbortSignal },
+  ): Promise<StageResult> {
     const conversationId = generateConversationId(ctx.projectId, ctx.stageId, ctx.goalRef);
     const { signal, done } = this.withTimeout();
+    // ADR-015 P0：外部取消信号（activity 被取消）与内部超时要能同时生效，用组合 signal。
+    const combined =
+      opts?.signal === undefined
+        ? signal
+        : (AbortSignal as unknown as { any: (s: AbortSignal[]) => AbortSignal }).any([
+            signal,
+            opts.signal,
+          ]);
     try {
       const res = await this.fetchImpl(`${this.baseUrl}/v1/stages/run`, {
         method: 'POST',
@@ -196,7 +208,7 @@ export class SidecarHttpClient implements ToolExecutor {
           'X-DLC-Conversation-Id': conversationId,
         },
         body: JSON.stringify({ context: ctx, config: cfg }),
-        signal,
+        signal: combined,
         // undici 扩展项：长响应头/体超时（避免 AI 长跑时 HeadersTimeoutError）
         dispatcher: LONG_TIMEOUT_DISPATCHER,
       } as RequestInit & { dispatcher: typeof LONG_TIMEOUT_DISPATCHER });
@@ -213,6 +225,32 @@ export class SidecarHttpClient implements ToolExecutor {
         );
       }
       return parseStageResult(data);
+    } finally {
+      done();
+    }
+  }
+
+  /**
+   * ADR-015 P0：让边车停掉该阶段在飞的执行体（旁路止损，best-effort）。
+   *
+   * 调用时机只有一处：workflow 取消 activity 时，activity 侧发一次（见 worker/activities.ts）。
+   * 失败一律吞掉——取消的目的已经达成（阶段落 USER_CANCELED），远端停不下来是二级问题。
+   */
+  async cancelStage(ctx: StageContext): Promise<void> {
+    const conversationId = generateConversationId(ctx.projectId, ctx.stageId, ctx.goalRef);
+    const { signal, done } = this.withTimeout();
+    try {
+      await this.fetchImpl(`${this.baseUrl}/v1/stages/${encodeURIComponent(ctx.stageId)}/cancel`, {
+        method: 'POST',
+        headers: {
+          'content-type': 'application/json',
+          'X-DLC-Conversation-Id': conversationId,
+        },
+        body: JSON.stringify({ conversationId }),
+        signal,
+      });
+    } catch {
+      // best-effort：网络/超时/非 2xx 都不抛，不影响取消收口
     } finally {
       done();
     }

@@ -28,6 +28,8 @@
 import { Client, Connection } from '@temporalio/client';
 import type { WorkflowHandle } from '@temporalio/client';
 import type {
+  AbortPipelineCommand,
+  CancelStageCommand,
   FlowEngine,
   PauseCommand,
   ProjectTemplateSnapshot,
@@ -39,6 +41,8 @@ import type {
 } from '@dlc/contracts-internal';
 import type { FlowTemplate, PipelineJson, StageConfig } from '@dlc/contracts';
 import {
+  abortPipelineSignal,
+  cancelStageSignal,
   getPipelineQuery,
   getStageConfigsQuery,
   isRunningQuery,
@@ -203,6 +207,31 @@ export class TemporalFlowEngine implements FlowEngine {
     } else {
       await handle.signal(resumeStageSignal, payload);
     }
+  }
+
+  /**
+   * ADR-015 P0：取消单个阶段 → Signal `cancelStage`。
+   * Signal 是异步的（不等 workflow 落态），与 retryStage / applyPause 同一语义；调用方需要确认
+   * 落态请用 getPipeline 查询（status=failed + failure.code=USER_CANCELED）。
+   */
+  async cancelStage(cmd: CancelStageCommand): Promise<void> {
+    const handle = this.handle(cmd.projectId);
+    await handle.signal(cancelStageSignal, {
+      projectId: cmd.projectId,
+      stageId: cmd.stageId,
+      ...(cmd.by !== undefined ? { by: cmd.by } : {}),
+      ...(cmd.reason !== undefined ? { reason: cmd.reason } : {}),
+    });
+  }
+
+  /** ADR-015 P0：放弃整条 pipeline → Signal `abortPipeline`（workflow 收口全部未终态阶段后退出）。 */
+  async abortPipeline(cmd: AbortPipelineCommand): Promise<void> {
+    const handle = this.handle(cmd.projectId);
+    await handle.signal(abortPipelineSignal, {
+      projectId: cmd.projectId,
+      by: cmd.by,
+      ...(cmd.reason !== undefined ? { reason: cmd.reason } : {}),
+    });
   }
 
   // =========================================================================

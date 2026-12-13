@@ -59,6 +59,33 @@ export const retryStageBodySchema = {
   },
 } as const;
 
+/** POST /api/v1/stages/:stageId/cancel 请求体（ADR-015 CancelStageCommand）。 */
+export const cancelStageBodySchema = {
+  type: 'object',
+  additionalProperties: false,
+  required: ['requestId', 'projectId', 'stageId'],
+  properties: {
+    requestId: { type: 'string', minLength: 1 },
+    projectId: { type: 'string', minLength: 1 },
+    stageId: { type: 'string', minLength: 1 },
+    by: { type: 'string', enum: ['user', 'budget', 'scale_in'] },
+    reason: { type: 'string' },
+  },
+} as const;
+
+/** POST /api/v1/pipeline/abort 请求体（ADR-015 AbortPipelineCommand）。 */
+export const abortPipelineBodySchema = {
+  type: 'object',
+  additionalProperties: false,
+  required: ['requestId', 'projectId', 'by'],
+  properties: {
+    requestId: { type: 'string', minLength: 1 },
+    projectId: { type: 'string', minLength: 1 },
+    by: { type: 'string', enum: ['user', 'budget'] },
+    reason: { type: 'string' },
+  },
+} as const;
+
 /** POST /api/v1/stages/:stageId/transition 请求体（TransitionStageInput，门控流转）。 */
 export const transitionStageBodySchema = {
   type: 'object',

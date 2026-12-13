@@ -16,9 +16,12 @@
  *    maybeAutoRework —— 二者语义不变，QC-05）。
  *  - 不指定 nonRetryableErrorTypes（默认重试所有抛错）：当前 executeStageActivity 的全部抛错源
  *    是工具侧 infra 故障（依赖注入缺失属装配错误，应在 worker 启动时暴露）；不存在「抛错但不应
- *    重试」的语义 —— 暂停/恢复（pauseStage/resumeStage Signal）与取消在 **activity 完成后**由
- *    workflow 层处理（runStage 对 pause 的 condition 挂起），activity 执行本身不感知、不取消，
- *    因此不需要 CancelledFailure 等排除项。
+ *    重试」的语义。
+ *  - **ADR-015 P0 起，activity 会被取消**：cancelStage / abortPipeline 通过 CancellationScope
+ *    取消在飞 activity，activity 把 Temporal cancellationSignal 透传给 HTTP 请求（见
+ *    activities.ts / tool-client），因此需要 `cancellationType: 'WAIT_CANCELLATION_COMPLETED'`
+ *    —— 等 activity 确认取消（HTTP 请求被 abort）再让 workflow 落态，避免「阶段已记为取消、
+ *    远端其实还在跑」。取消不是失败，Temporal 不会对 CancelledFailure 走 retry 策略。
  *
  * 参数（用户验收 #1）：
  *  - maximumAttempts = 3：最多 3 次（含首次），超限把最后一次抛错交给 workflow → failState
@@ -27,6 +30,8 @@
  */
 export const executeStageActivityProxyOptions = {
   startToCloseTimeout: '30 minutes',
+  // ADR-015 P0：取消要「停干净」——等 activity 确认（HTTP abort）再让 workflow 落态。
+  cancellationType: 'WAIT_CANCELLATION_COMPLETED',
   retry: {
     maximumAttempts: 3,
     initialInterval: '30s',

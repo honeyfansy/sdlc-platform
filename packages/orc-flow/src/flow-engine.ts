@@ -48,8 +48,11 @@
  * （prev hooks 校验上游文档就绪 = 进入门槛；post hooks 校验本阶段上传文档 = 放行门槛）。
  */
 import type {
+  AbortPipelineCommand,
   ArtifactQualityEntry,
   ArtifactStore,
+  CancelActor,
+  CancelStageCommand,
   ConfigService,
   FlowEngine,
   GateChain,
@@ -248,6 +251,8 @@ export interface WorkflowRuntime {
   pausedStages: Set<string>;
   /** 已处理命令 requestId（AT-5 幂等）。 */
   processedRequests: Set<string>;
+  /** ADR-015：整条放弃留痕（存在即终态，引擎不再调度）。 */
+  aborted?: PipelineJson['aborted'];
   /** 回退目标阶段 → 已回退次数（rejectToStepKey 防死循环阈值）。 */
   rollbackCounts: Map<string, number>;
   /** CR 阶段 → 已打回次数（E1：verdict=reject 自动回流 / 人工 reject 裁决，独立于 rollbackCounts）。 */
@@ -256,6 +261,63 @@ export interface WorkflowRuntime {
 }
 
 const DEFAULT_NAMESPACE = 'dlc';
+
+/**
+ * ADR-015 P0：取消/放弃的落态规则（与 @dlc/worker 的 workflow-logic.canceledState /
+ * abortedState 保持同一语义；两处独立实现是刻意的——orc-flow 不能依赖 worker 包）。
+ * 复用 `failed` 而非新增状态：状态机/终态判定/前端分支零改动，retryStage 天然可重做。
+ */
+const TERMINAL_STATUSES: ReadonlySet<StageState['status']> = new Set([
+  'done',
+  'skipped',
+  'blocked',
+  'failed',
+]);
+
+const CANCEL_CODE_BY_ACTOR: Record<CancelActor, string> = {
+  user: 'USER_CANCELED',
+  budget: 'BUDGET_EXCEEDED',
+  scale_in: 'SCALE_IN_INTERRUPTED',
+};
+
+function cancelStageState(
+  stage: StageState,
+  by: CancelActor,
+  reason: string | undefined,
+  now: string,
+): StageState {
+  return {
+    ...stage,
+    status: 'failed',
+    failure: {
+      code: CANCEL_CODE_BY_ACTOR[by],
+      reason: reason?.trim() || `阶段被取消（canceledBy=${by}），本轮结果作废`,
+      retryable: true,
+      occurredAt: now,
+      canceledBy: by,
+    },
+    updatedAt: now,
+  };
+}
+
+function abortedStageState(
+  stage: StageState,
+  by: 'user' | 'budget',
+  now: string,
+): StageState {
+  return {
+    ...stage,
+    status: 'failed',
+    failure: {
+      code: 'PIPELINE_ABORTED',
+      reason: '整条 pipeline 已被放弃，本阶段未执行',
+      retryable: false,
+      occurredAt: now,
+      canceledBy: by,
+    },
+    updatedAt: now,
+  };
+}
 
 export class FlowEngineImpl implements FlowEngine {
   private readonly machine = new StageStateMachine();
@@ -776,13 +838,73 @@ export class FlowEngineImpl implements FlowEngine {
   }
 
   // =========================================================================
+  // ADR-015 P0 干预：取消阶段 / 放弃整条（内存引擎版）
+  // =========================================================================
+  //
+  // 语义与 @dlc/worker 的 workflow 实现保持一致（落态规则同构）；差异在「取消怎么送达」：
+  // 内存引擎的阶段执行是同步 await，没有在飞 activity 可取消，所以取消等价于
+  // 「立即落终态 + 不推进 + 不再调度」。真实 Temporal 模式下由 signal 取消 CancellationScope
+  // 让 activity 收到取消（见 packages/worker/src/workflows.ts 的 cancelStage / abortPipeline）。
+  async cancelStage(cmd: CancelStageCommand): Promise<void> {
+    const runtime = this.requireWorkflow(cmd.projectId);
+    const stage = this.requireStage(runtime, cmd.stageId);
+    if (runtime.processedRequests.has(cmd.requestId)) return; // AT-5 幂等
+    if (runtime.aborted !== undefined) return; // 整条已放弃 → no-op
+    if (TERMINAL_STATUSES.has(stage.status)) return; // 终态幂等
+    runtime.processedRequests.add(cmd.requestId);
+    const by: CancelActor = cmd.by ?? 'user';
+    const now = this.now();
+    runtime.stages[cmd.stageId] = cancelStageState(stage, by, cmd.reason, now);
+    runtime.pausedStages.delete(cmd.stageId);
+    await this.emit(runtime, 'stage-end', cmd.stageId, 'canceled', { canceledBy: by });
+    await this.audit(runtime, {
+      action: 'cancel-stage',
+      actor: 'system',
+      stageId: cmd.stageId,
+      requestId: cmd.requestId,
+      reason: cmd.reason ?? `canceledBy=${by}`,
+    });
+    await this.persist(runtime);
+  }
+
+  async abortPipeline(cmd: AbortPipelineCommand): Promise<void> {
+    const runtime = this.requireWorkflow(cmd.projectId);
+    if (runtime.processedRequests.has(cmd.requestId)) return; // AT-5 幂等
+    if (runtime.aborted !== undefined) return; // 只认第一次
+    runtime.processedRequests.add(cmd.requestId);
+    const now = this.now();
+    runtime.aborted = {
+      by: cmd.by,
+      ...(cmd.reason !== undefined ? { reason: cmd.reason } : {}),
+      at: now,
+    };
+    for (const [stageId, stage] of Object.entries(runtime.stages)) {
+      if (TERMINAL_STATUSES.has(stage.status)) continue;
+      const started = stage.status === 'in-progress' || stage.status === 'needs-review';
+      runtime.stages[stageId] = started
+        ? cancelStageState(stage, cmd.by, cmd.reason, now)
+        : abortedStageState(stage, cmd.by, now);
+      runtime.pausedStages.delete(stageId);
+    }
+    await this.emit(runtime, 'decision', 'pipeline', 'aborted', { by: cmd.by });
+    await this.audit(runtime, {
+      action: 'abort-pipeline',
+      actor: 'system',
+      stageId: 'pipeline',
+      requestId: cmd.requestId,
+      reason: cmd.reason ?? `abortedBy=${cmd.by}`,
+    });
+    await this.persist(runtime);
+  }
+
+  // =========================================================================
   // 只读观测辅助（非接缝方法，供组合根/测试读取运行态）
   // =========================================================================
 
   /** 重生成当前 pipeline.json 快照（纯函数，stages 为运行时单真相）。 */
   getPipeline(projectId: string): PipelineJson {
     const runtime = this.requireWorkflow(projectId);
-    return regeneratePipeline(runtime.projectId, runtime.templateRef, runtime.stages);
+    return regeneratePipeline(runtime.projectId, runtime.templateRef, runtime.stages, runtime.aborted);
   }
 
   /**

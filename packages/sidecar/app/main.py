@@ -30,6 +30,7 @@ from pydantic import AwareDatetime, BaseModel, Field
 
 from . import __version__
 from ._contracts import StageConfig, StageContext, StageResult
+from .cancellation import register as register_cancel, request_cancel, unregister as unregister_cancel
 from .concurrency import get_stage_limiter
 from .conversation import generate_conversation_id
 from .executor import ExecParams, get_executor
@@ -80,6 +81,23 @@ class ConfirmResponse(BaseModel):
     acknowledged: bool
     stageId: str
     policy: str
+    timestamp: AwareDatetime
+
+
+class CancelRequest(BaseModel):
+    """POST /v1/stages/{id}/cancel 可选请求体（ADR-015 P0）。
+
+    优先按 conversationId 精确取消（编排层正常路径）；只给 stageId 时按阶段粗粒度取消
+    （人工在 UI 上点「停止该阶段」，编排层还没算出 conversationId 时）。
+    """
+
+    conversationId: str | None = None
+
+
+class CancelResponse(BaseModel):
+    acknowledged: bool
+    stageId: str
+    canceled: list[str] = []
     timestamp: AwareDatetime
 
 
@@ -175,6 +193,9 @@ def run_stage(payload: StageRunRequest) -> StageRunResponse | JSONResponse:
             payload.context.stageId.value,
             payload.context.goalRef,
         )
+        # ADR-015 P0：登记取消位——编排层取消 activity 后会打 POST /v1/stages/{id}/cancel，
+        # 执行体在轮询循环里看到标记就停远端 run，避免「没人要了还在烧 token」。
+        register_cancel(conversation_id, payload.context.stageId.value)
         # 段 A：编排层解析的 Agent Profile 决议（唯一决策）→ 逐请求选择执行体+模型；
         # 无决议时 get_executor(None, None) 完全沿用 env 默认（零配置行为不变）。
         profile = getattr(payload.context, "agentProfile", None)
@@ -199,10 +220,42 @@ def run_stage(payload: StageRunRequest) -> StageRunResponse | JSONResponse:
         )
         return StageRunResponse(**result.model_dump(), conversationId=conversation_id)
     finally:
+        if "conversation_id" in locals():
+            unregister_cancel(conversation_id)
         gauge.dec()
         limiter.release()
 
 
+@app.post(
+    "/v1/stages/{id}/cancel",
+    response_model=CancelResponse,
+    summary="取消阶段执行（ADR-015 P0 人止损）",
+)
+def cancel_stage(id: str, payload: CancelRequest | None = None) -> CancelResponse:
+    """要求该阶段在飞的执行体停止（幂等）。
+
+    这是**旁路止损**，不是状态判定：阶段是否算取消、算失败还是重做，由编排层 workflow 决定
+    （落 `failed` + `failure.code=USER_CANCELED` + `canceledBy`）。侧车只负责让远端 run 停下。
+
+    命中为空的正常情况：执行已经结束（registered 已清理），或 run 在别的副本上——两种情况
+    都返回 acknowledged=true，调用方无需重试。
+    """
+    hits = request_cancel(
+        conversation_id=payload.conversationId if payload is not None else None,
+        stage_id=id,
+    )
+    logger.info(
+        "cancel stage=%s conversation=%s hit=%s",
+        id,
+        payload.conversationId if payload is not None else None,
+        hits,
+    )
+    return CancelResponse(
+        acknowledged=True,
+        stageId=id,
+        canceled=hits,
+        timestamp=datetime.now(timezone.utc),
+    )
 
 
 @app.post(

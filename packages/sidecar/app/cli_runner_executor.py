@@ -24,6 +24,7 @@ from pathlib import Path
 
 import httpx
 
+from .cancellation import is_cancel_requested
 from .http_agent_executor import HttpAgentExecutor, OpenHandsError
 
 logger = logging.getLogger(__name__)
@@ -105,6 +106,13 @@ class CliRunnerExecutor(HttpAgentExecutor):
             )
         return self._wait(conversation_id, headers)
 
+    def _best_effort_cancel(self, run_id: str, headers: dict[str, str]) -> None:
+        """向 runner 请求停止该 run；失败不抛（取消是止损路径，不能因远端不支持而阻断收口）。"""
+        try:
+            self._request("POST", f"{self.runner_base}/v1/runs/{run_id}/cancel", headers=headers)
+        except Exception:  # noqa: BLE001 - 尽力而为，任何异常都不影响本地收口
+            pass
+
     def _headers(self, conversation_id: str) -> dict[str, str]:
         return {
             "Content-Type": "application/json",
@@ -117,6 +125,11 @@ class CliRunnerExecutor(HttpAgentExecutor):
         # sidecar 能看到终态而非自己先放弃。
         deadline = time.monotonic() + _read_run_timeout_s() + 60
         while time.monotonic() < deadline:
+            # ADR-015 P0：编排层取消后不要再等——先把远端 run 停掉（尽力而为），
+            # 立刻返回 cancelled，让侧车的 in-flight 槽位与配额尽早释放。
+            if is_cancel_requested(run_id):
+                self._best_effort_cancel(run_id, headers)
+                return "cancelled"
             resp = self._request(
                 "GET", f"{self.runner_base}/v1/runs/{run_id}", headers=headers
             )

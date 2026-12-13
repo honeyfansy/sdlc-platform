@@ -36,9 +36,11 @@
  * `ProjectTemplateSnapshot`（nodes + stageConfigs + templateRef，纯数据，随 args 传入）。
  */
 import {
+  CancellationScope,
   condition,
   defineQuery,
   defineSignal,
+  isCancellation,
   proxyActivities,
   setHandler,
   workflowInfo,
@@ -70,17 +72,20 @@ function hash32hex(input: string): string {
   return out;
 }
 import {
+  abortedState,
   applyDecision,
   buildPipelineJson,
   buildResumeCheckpoint,
   completeManualState,
   createInitialState,
+  canceledState,
   crRejectLimitState,
   failState,
   isAllTerminal,
   isCrStage,
   isManualStage,
   isReady,
+  isStageTerminal,
   nextCrRejectCount,
   nextStatus,
   prevCheckBlockedState,
@@ -181,6 +186,35 @@ export interface PauseStageSignalInput {
 }
 
 /**
+ * cancelStage Signal 载荷（ADR-015 P0 人止损）。
+ *
+ * 语义：**阶段级**取消。在飞 activity 被取消 → 阶段落 `failed` + `failure.code=USER_CANCELED`
+ * + `canceledBy`；下游依赖不满足保持 pending，等人工选「retryStage 重做」还是「abortPipeline 放弃」。
+ * 与 pauseStage 的区别：pause 是「跑完但不落态」，cancel 是「现在就停，结果作废」。
+ * 幂等：已终态阶段 no-op。
+ */
+export interface CancelStageSignalInput {
+  projectId: string;
+  stageId: string;
+  /** 缺省 user（人工止损）；budget 由预算熔断器发起；scale_in 由编排侧缩容发起 */
+  by?: 'user' | 'budget' | 'scale_in';
+  reason?: string;
+}
+
+/**
+ * abortPipeline Signal 载荷（ADR-015 P0 放弃整条）。
+ *
+ * 语义：在飞 activity 取消；in-progress / needs-review 阶段落 failed（USER_CANCELED），
+ * 未开始的 pending 阶段落 failed（PIPELINE_ABORTED）；`PipelineJson.aborted` 留痕；
+ * workflow 退出终态，retryStage / transitionStage 一律拒绝。
+ */
+export interface AbortPipelineSignalInput {
+  projectId: string;
+  by: 'user' | 'budget';
+  reason?: string;
+}
+
+/**
  * 活动代理配置（见 workflow-activity-proxy-options.ts —— 纯数据，单测可锁定）：
  * executeStageActivity 抛错（边车 HTTP 超时/网络抖动等 infra 瞬时故障）由 Temporal **自动重试**
  * （最大 3 次，30s → 60s 退避，封顶 5m），不再停在 failed 等人工点「重试」；
@@ -203,6 +237,10 @@ export const transitionStageSignal = defineSignal<[TransitionStageSignalInput]>(
 export const pauseStageSignal = defineSignal<[PauseStageSignalInput]>('pauseStage');
 /** 恢复。 */
 export const resumeStageSignal = defineSignal<[PauseStageSignalInput]>('resumeStage');
+/** 取消单个阶段（ADR-015 P0：在飞执行立即停止，落 USER_CANCELED，可 retryStage 重做）。 */
+export const cancelStageSignal = defineSignal<[CancelStageSignalInput]>('cancelStage');
+/** 放弃整条 pipeline（ADR-015 P0：收口全部未终态阶段，退出终态，不再接受调度）。 */
+export const abortPipelineSignal = defineSignal<[AbortPipelineSignalInput]>('abortPipeline');
 /** 当前 PipelineJson 快照。 */
 export const getPipelineQuery = defineQuery<PipelineJson>('getPipeline');
 /** workflow 是否仍在运行（存在非终态阶段）。 */
@@ -262,6 +300,19 @@ export async function sdlcPipelineWorkflow(input: PipelineWorkflowInput): Promis
 
   // 控制面（全部为 workflow 内存状态，durable 快照）。
   const paused = new Set<string>();
+  /**
+   * ADR-015 P0：stageId → 待执行的取消请求。
+   * signal handler 只登记，真正落态在 runStage 的 catch（或 handler 内对无在飞执行的阶段直接落态）。
+   */
+  const cancelRequests = new Map<
+    string,
+    { by: 'user' | 'budget' | 'scale_in'; reason?: string }
+  >();
+  /** ADR-015 P0：整条放弃留痕。一旦设置，workflow 不再调度任何阶段、拒绝 retry/transition。 */
+  let aborted: PipelineJson['aborted'] | undefined;
+  /** 当前在飞阶段的取消作用域（signal handler 只能 cancel 它，不能直接动 activity）。 */
+  let activeScope: CancellationScope | undefined;
+  let activeStageId: string | undefined;
   const decided = new Set<string>();
   const pendingDecisions = new Map<string, HumanGateDecision>();
   /** 已处理命令 requestId（AT-5 幂等；transitionStage 幂等去重）。 */
@@ -341,6 +392,26 @@ export async function sdlcPipelineWorkflow(input: PipelineWorkflowInput): Promis
   }
 
   /**
+   * ADR-015 P0：把一次被取消的执行落态为 failed + USER_CANCELED（并收口 attempt）。
+   * catch 分支（activity 抛取消）与正常返回分支（跑完才发现已被取消）共用，保证「取消意图
+   * 一定赢过刚跑完的结果」。
+   */
+  function landCanceled(stageId: string): void {
+    const req =
+      cancelRequests.get(stageId) ??
+      ({
+        by: aborted?.by ?? 'user',
+        ...(aborted?.reason !== undefined ? { reason: aborted.reason } : {}),
+      } as { by: 'user' | 'budget' | 'scale_in'; reason?: string });
+    cancelRequests.delete(stageId);
+    const current = stages[stageId];
+    if (current === undefined || isStageTerminal(current)) return;
+    const landed = canceledState(current, req, workflowNow());
+    stages[stageId] = landed;
+    endAttempt(stageId, 'failed', { failure: landed.failure });
+  }
+
+  /**
    * 人工裁决收口：仅作用于末条 needs-review/in-progress 尝试：
    *  - approve → 同一 seq 收口为 done（执行成功 + 人工放行，不新增轮次）；
    *  - reject/request-changes → 该条留 failure（评审未过）+ trigger，保持 needs-review 语义，
@@ -387,7 +458,7 @@ export async function sdlcPipelineWorkflow(input: PipelineWorkflowInput): Promis
       const attempts = attemptsByStage.get(stageId);
       merged[stageId] = attempts !== undefined && attempts.length > 0 ? { ...state, attempts } : state;
     }
-    return { ...base, stages: merged };
+    return { ...base, stages: merged, ...(aborted !== undefined ? { aborted } : {}) };
   }
 
   // ---- Signal / Query 处理器（同步、确定性；只改内存状态，不做 I/O）----
@@ -429,6 +500,7 @@ export async function sdlcPipelineWorkflow(input: PipelineWorkflowInput): Promis
   });
 
   setHandler(retryStageSignal, (sig: RetryStageSignalInput) => {
+    if (aborted !== undefined) return; // ADR-015：整条已放弃 → 拒绝重跑（abort 是终态）
     const cur = stages[sig.stageId];
     if (cur === undefined) return;
     if (cur.status === 'failed' || cur.status === 'blocked') {
@@ -452,6 +524,7 @@ export async function sdlcPipelineWorkflow(input: PipelineWorkflowInput): Promis
    * 缺省 undefined = 未做前置校验（未接线 hookRuntime 时跳过，向后兼容）。
    */
   setHandler(transitionStageSignal, (sig: TransitionStageSignalInput) => {
+    if (aborted !== undefined) return; // ADR-015：整条已放弃 → 拒绝流转
     const cur = stages[sig.stageId];
     if (cur === undefined) return;
     if (processedRequests.has(sig.requestId)) return; // AT-5 幂等（先于状态守卫）
@@ -490,6 +563,65 @@ export async function sdlcPipelineWorkflow(input: PipelineWorkflowInput): Promis
     paused.delete(sig.stageId);
   });
 
+  /**
+   * ADR-015 P0 取消单个阶段。
+   *
+   * 分两种情况：
+   *  - 有在飞 activity（in-progress 且就是当前执行阶段）→ 登记 cancelRequests + cancel 作用域，
+   *    落态与 attempt 收口由 runStage 的 catch 完成（此处不能直接改状态：activity 取消是异步的，
+   *    提前改状态会让 activity 正常返回时覆盖取消结果）；
+   *  - 无在飞 activity（pending / needs-review / back-to-spec-pending）→ 立即落态，无 attempt 可收口
+   *    （pending 尚未 openAttempt；needs-review 的 attempt 已在落 needs-review 时收口）。
+   * 已终态或整条已放弃 → no-op（幂等）。
+   */
+  setHandler(cancelStageSignal, (sig: CancelStageSignalInput) => {
+    if (aborted !== undefined) return;
+    const cur = stages[sig.stageId];
+    if (cur === undefined || isStageTerminal(cur)) return;
+    const req = { by: sig.by ?? 'user', ...(sig.reason !== undefined ? { reason: sig.reason } : {}) };
+    if (cur.status === 'in-progress' && activeStageId === sig.stageId) {
+      cancelRequests.set(sig.stageId, req);
+      activeScope?.cancel();
+      return;
+    }
+    stages[sig.stageId] = canceledState(cur, req, workflowNow());
+    endAttempt(sig.stageId, 'failed', { failure: stages[sig.stageId]?.failure });
+  });
+
+  /**
+   * ADR-015 P0 放弃整条 pipeline。
+   *
+   * 顺序很重要：先登记 aborted（让主循环与信号处理器立刻拒绝新调度），再 cancel 在飞作用域，
+   * 最后收口未终态阶段。in-progress / needs-review → USER_CANCELED（真实执行被撤销）；
+   * pending → PIPELINE_ABORTED（从未开始）。全部落终态后 isAllTerminal 为真，主循环退出。
+   */
+  setHandler(abortPipelineSignal, (sig: AbortPipelineSignalInput) => {
+    if (aborted !== undefined) return; // 幂等：只认第一次
+    aborted = {
+      by: sig.by,
+      ...(sig.reason !== undefined ? { reason: sig.reason } : {}),
+      at: workflowNow(),
+    };
+    activeScope?.cancel();
+    for (const [stageId, cur] of Object.entries(stages)) {
+      if (isStageTerminal(cur)) continue;
+      const started = cur.status === 'in-progress' || cur.status === 'needs-review';
+      stages[stageId] = started
+        ? canceledState(
+            cur,
+            {
+              by: sig.by,
+              ...(sig.reason !== undefined ? { reason: sig.reason } : {}),
+            },
+            workflowNow(),
+          )
+        : abortedState(cur, sig.by, workflowNow());
+      endAttempt(stageId, 'failed', {
+        ...(stages[stageId]?.failure !== undefined ? { failure: stages[stageId]?.failure } : {}),
+      });
+    }
+  });
+
   setHandler(getPipelineQuery, () => pipelineJson());
   setHandler(isRunningQuery, () => !isAllTerminal(stages));
   // 快照的合并后 StageConfig（含 humanGate.tier 三档；对齐 FlowEngineImpl.getStageConfigs）。
@@ -502,6 +634,7 @@ export async function sdlcPipelineWorkflow(input: PipelineWorkflowInput): Promis
   // ---- 调度循环 ----
   while (!isAllTerminal(stages)) {
     let progressed = false;
+    if (aborted !== undefined) break; // ADR-015：整条放弃后不再调度（等 isAllTerminal 收尾）
     for (const stageId of orderedStageIds) {
       const cur = stages[stageId];
       if (cur === undefined) continue;
@@ -551,9 +684,21 @@ export async function sdlcPipelineWorkflow(input: PipelineWorkflowInput): Promis
     const cfg = resolveStageConfig(stageId);
     const ctx = buildStageContext(stageId);
     let result: StageResult;
+    // ADR-015 P0：activity 包在独立 CancellationScope 里——cancelStage / abortPipeline 的
+    // signal handler 通过 activeScope.cancel() 让在飞 activity 立刻收到取消（而不是等它跑完）。
+    const scope = new CancellationScope();
+    activeScope = scope;
+    activeStageId = stageId;
     try {
-      result = await executeStageActivity(ctx, cfg);
+      result = await scope.run(() => executeStageActivity(ctx, cfg));
     } catch (err) {
+      // ADR-015 P0：取消优先判定。cancelRequests 命中 = 信号刚登记（此时 err 一定是取消）；
+      // isCancellation 兜底整条 abort / workflow 级取消（abort handler 也会 cancel 作用域）。
+      if (cancelRequests.has(stageId) || isCancellation(err)) {
+        landCanceled(stageId);
+        // 取消不进入自动回流（shouldAutoRework 是「失败可修复」语义，取消不是）。
+        return;
+      }
       // Activity 抛异常（infra 瞬时故障）：proxyActivities retry（最大 3 次，见上方配置）已先自动
       // 重试；仍失败（持续超时/断网）→ 阶段 failed（ACTIVITY_ERROR），显式 retry-stage 恢复。
       const current = stages[stageId];
@@ -563,6 +708,19 @@ export async function sdlcPipelineWorkflow(input: PipelineWorkflowInput): Promis
         // 尝试日志：本轮执行 infra 失败收口（ACTIVITY_ERROR）。
         endAttempt(stageId, 'failed', { failure: failed.failure, trigger: 'initial' });
       }
+      return;
+    } finally {
+      // 无论正常返回/取消/异常，都要解绑作用域，避免后续 cancel 打到已结束的阶段。
+      if (activeStageId === stageId) {
+        activeStageId = undefined;
+        activeScope = undefined;
+      }
+    }
+    // ADR-015 P0 兜底：activity 可能正常返回但期间已收到取消（TRY_CANCEL 语义 / 执行体先跑完）。
+    // 取消意图必须赢：丢弃这次结果，按取消落态。`aborted` 一并判——abortPipeline 不走
+    // cancelRequests（它是一次性收口），但同样不能让刚跑完的结果覆盖掉取消落态。
+    if (cancelRequests.has(stageId) || aborted !== undefined) {
+      landCanceled(stageId);
       return;
     }
     // 暂停挂起：activity 运行期间收到 pauseStage → 结果暂不落态，等 resume。

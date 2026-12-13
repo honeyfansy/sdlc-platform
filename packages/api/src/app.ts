@@ -30,8 +30,10 @@ import rateLimit from '@fastify/rate-limit';
 import { assertRequestId } from '@dlc/contracts';
 import type { ArtifactRef } from '@dlc/contracts';
 import type {
+  AbortPipelineCommand,
   ArtifactPutInput,
   ArtifactStore,
+  CancelStageCommand,
   ConfigService,
   Observability,
   RetryStageSignal,
@@ -45,6 +47,8 @@ import { registerValidationHistoryRoutes } from './validation-history-routes.js'
 import {
   artifactPutBodySchema,
   paramsSchema,
+  abortPipelineBodySchema,
+  cancelStageBodySchema,
   retryStageBodySchema,
   submitDecisionBodySchema,
   transitionStageBodySchema,
@@ -267,6 +271,41 @@ export async function buildApp(deps: AppDeps, options: BuildAppOptions = {}): Pr
     async (request) => {
       assertRequestId({ ...request.body }, `transitionStage(${request.params.stageId})`);
       await deps.flowEngine.transitionStage(request.body);
+      return { ok: true };
+    },
+  );
+
+  /**
+   * ADR-015 P0：取消单个阶段（人止损）。
+   *
+   * 语义是「阶段级」：在飞执行立刻停，阶段落 failed + USER_CANCELED，下游保持 pending。
+   * 之后有两条路——`retry` 重做，或 `abort` 放弃整条。与 pause 的区别：pause 是跑完不落态。
+   */
+  app.post<{ Params: { stageId: string }; Body: CancelStageCommand }>(
+    '/api/v1/stages/:stageId/cancel',
+    {
+      preHandler: app.requireAuth,
+      schema: { params: paramsSchema('stageId'), body: cancelStageBodySchema },
+      config: { rateLimit: { max: writeRateLimitMax } }, // 写命令严格限流
+    },
+    async (request) => {
+      assertRequestId({ ...request.body }, `cancelStage(${request.params.stageId})`);
+      await deps.flowEngine.cancelStage({ ...request.body, stageId: request.params.stageId });
+      return { ok: true };
+    },
+  );
+
+  /** ADR-015 P0：放弃整条 pipeline（不可恢复终态；未开始阶段一并收口）。 */
+  app.post<{ Body: AbortPipelineCommand }>(
+    '/api/v1/pipeline/abort',
+    {
+      preHandler: app.requireAuth,
+      schema: { body: abortPipelineBodySchema },
+      config: { rateLimit: { max: writeRateLimitMax } },
+    },
+    async (request) => {
+      assertRequestId({ ...request.body }, 'abortPipeline');
+      await deps.flowEngine.abortPipeline(request.body);
       return { ok: true };
     },
   );

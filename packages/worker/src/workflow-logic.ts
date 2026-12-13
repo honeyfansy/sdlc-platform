@@ -438,6 +438,73 @@ export function failState(state: StageState, error: unknown): StageState {
 }
 
 /**
+ * ADR-015 P0：阶段被取消（人止损 / 预算熔断 / 缩容中断）落态。
+ *
+ * 为什么复用 `failed` 而不是新增 `canceled` 状态：状态机、`isStageTerminal`、`edgeSatisfied`、
+ * attempt 枚举、前端分支全部不用改，`retryStage`（只认 failed/blocked）天然就能重做。
+ * 区分靠 `failure.code` + `canceledBy`：统计失败率时按 code 排除，不必改状态枚举。
+ *
+ * `retryable: true`：取消是「这一轮不要了」，不是「这个阶段不可做了」，重做是正常诉求。
+ */
+export type CancelActor = 'user' | 'budget' | 'scale_in';
+
+const CANCEL_CODE_BY_ACTOR: Record<CancelActor, string> = {
+  user: 'USER_CANCELED',
+  budget: 'BUDGET_EXCEEDED',
+  scale_in: 'SCALE_IN_INTERRUPTED',
+};
+
+const CANCEL_REASON_BY_ACTOR: Record<CancelActor, string> = {
+  user: '人工取消该阶段，本轮结果作废',
+  budget: '预算超限熔断，本轮结果作废',
+  scale_in: '编排侧缩容中断，本轮结果作废（等待 Temporal 重试重跑）',
+};
+
+export function canceledState(
+  state: StageState,
+  req: { by: CancelActor; reason?: string },
+  now: string,
+): StageState {
+  return {
+    ...state,
+    status: 'failed',
+    failure: {
+      code: CANCEL_CODE_BY_ACTOR[req.by],
+      reason: req.reason?.trim() || CANCEL_REASON_BY_ACTOR[req.by],
+      retryable: true,
+      occurredAt: now,
+      canceledBy: req.by,
+    },
+    updatedAt: now,
+  };
+}
+
+/**
+ * ADR-015 P0：整条 pipeline 被放弃时，未开始阶段的落态。
+ *
+ * `retryable: false` 是刻意的：`PIPELINE_ABORTED` 表示「这条需求不做了」，不该被自动回流
+ * （shouldAutoRework 会看 retryable）或误当成一次可修复的失败。
+ */
+export function abortedState(
+  state: StageState,
+  by: 'user' | 'budget',
+  now: string,
+): StageState {
+  return {
+    ...state,
+    status: 'failed',
+    failure: {
+      code: 'PIPELINE_ABORTED',
+      reason: by === 'user' ? '整条 pipeline 已被人工放弃，本阶段未执行' : '整条 pipeline 因预算耗尽放弃，本阶段未执行',
+      retryable: false,
+      occurredAt: now,
+      canceledBy: by,
+    },
+    updatedAt: now,
+  };
+}
+
+/**
  * 小循环自动回流判定（#2，纯函数）：失败可重试 + 节点配置 rejectToStepKey + autoRework 开启
  * + 未超回退上限 → true（workflow 据此 rollbackTo(rejectToStepKey) 自动回退重跑）。
  * 语义对齐 orc-flow maybeAutoRework 的触发条件：

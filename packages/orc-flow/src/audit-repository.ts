@@ -24,7 +24,9 @@ export type AuditAction =
   | 'rollback'
   | 'pause'
   | 'resume'
-  | 'stage-transition';
+  | 'stage-transition'
+  | 'cancel-stage'
+  | 'abort-pipeline';
 
 /** 一条不可变审计事实（与 audit_log 表列一一对应；timestamp 为引擎 now() ISO 字符串）。 */
 export interface AuditRecord {

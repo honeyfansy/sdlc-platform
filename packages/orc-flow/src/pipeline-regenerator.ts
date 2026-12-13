@@ -12,6 +12,7 @@ export function regeneratePipeline(
   projectId: string,
   templateRef: TemplateRef,
   stages: Readonly<Record<string, StageState>>,
+  aborted?: PipelineJson['aborted'],
 ): PipelineJson {
   const snapshot: Record<string, StageState> = {};
   for (const [stageId, state] of Object.entries(stages)) {
@@ -27,6 +28,7 @@ export function regeneratePipeline(
     projectId,
     templateRef: { id: templateRef.id, version: templateRef.version },
     stages: snapshot,
+    ...(aborted !== undefined ? { aborted } : {}),
   };
 }
 

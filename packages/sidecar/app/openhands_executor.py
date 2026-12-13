@@ -37,6 +37,7 @@ from pathlib import Path
 import httpx
 
 from .agent_trace import append_trace
+from .cancellation import is_cancel_requested
 from .http_agent_executor import (
     HttpAgentExecutor,
     OpenHandsError,
@@ -170,9 +171,22 @@ class OpenHandsExecutor(HttpAgentExecutor):
         if resp.status_code not in (200, 409):  # 409 = 已在运行，视为已触发
             raise OpenHandsError(f"run 失败 HTTP {resp.status_code}: {resp.text[:200]}")
 
+    def _best_effort_stop(self, cid: str) -> None:
+        """请求停止 conversation；失败不抛（取消是止损路径，远端不支持也要本地收口）。"""
+        try:
+            self._request(
+                "POST", f"{self.base_url}/api/conversations/{cid}/stop", headers=self._headers()
+            )
+        except Exception:  # noqa: BLE001 - 尽力而为
+            pass
+
     def _wait(self, cid: str) -> str:
         deadline = time.monotonic() + _MAX_WAIT_S
         while time.monotonic() < deadline:
+            # ADR-015 P0：已要求取消 → 尽力停远端 conversation 并立刻收口，不再等它跑完。
+            if is_cancel_requested(cid):
+                self._best_effort_stop(cid)
+                return "cancelled"
             resp = self._request(
                 "GET", f"{self.base_url}/api/conversations/{cid}", headers=self._headers()
             )
