@@ -21,5 +21,10 @@ CREATE TABLE IF NOT EXISTS prompt_template (
   updated_at timestamptz,
   PRIMARY KEY (id)
 );
+-- ADR-014 D2：归属层与 fork 来源（老库幂等补列；缺省 team 兼容历史数据）
+ALTER TABLE prompt_template
+  ADD COLUMN IF NOT EXISTS scope text NOT NULL DEFAULT 'team';
+ALTER TABLE prompt_template
+  ADD COLUMN IF NOT EXISTS forked_from jsonb;
 CREATE INDEX IF NOT EXISTS idx_prompt_template_stage
   ON prompt_template (stage_id);

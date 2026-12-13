@@ -10,7 +10,10 @@
  *   GET  /api/v1/prompts/by-stage/:stageId → promptLibrary.listByStage(stageId)
  *   GET  /api/v1/prompts/:id            → promptLibrary.get(id)（不存在 → 404）
  *   POST /api/v1/prompts                → promptLibrary.save(body)（UPSERT；
- *                                          id/name/stageId/version/content 必填字符串）
+ *                                          id/name/stageId/version/content 必填字符串；
+ *                                          scope 可选 platform|team，缺省 team）
+ *   POST /api/v1/prompts/:id/fork       → promptLibrary.fork(id, body)（ADR-014 D2：
+ *                                          平台基线复制成 team 版本，记录 forkedFrom；不覆盖已有模板）
  */
 import type { FastifyInstance } from 'fastify';
 import type { PromptLibrary, PromptTemplate } from '@dlc/prompt-library';
@@ -60,14 +63,18 @@ export function registerPromptRoutes(app: FastifyInstance, deps: PromptRoutesDep
       version?: unknown;
       content?: unknown;
       tags?: unknown;
+      scope?: unknown;
     };
     const id = requireString(body.id, 'id');
     const name = requireString(body.name, 'name');
     const stageId = requireString(body.stageId, 'stageId');
     const version = requireString(body.version, 'version');
     const content = requireString(body.content, 'content');
+    if (body.scope !== undefined && body.scope !== 'platform' && body.scope !== 'team') {
+      throw Object.assign(new Error("scope 只能是 'platform' 或 'team'"), { statusCode: 400 });
+    }
 
-    // UPSERT：存在则沿用 createdAt，刷新 updatedAt；tags 可选（字符串数组）。
+    // UPSERT：存在则沿用 createdAt 与归属，刷新 updatedAt；tags 可选（字符串数组）。
     const existing = await promptLibrary.get(id);
     const template: PromptTemplate = {
       id,
@@ -76,10 +83,33 @@ export function registerPromptRoutes(app: FastifyInstance, deps: PromptRoutesDep
       version,
       content,
       ...(Array.isArray(body.tags) ? { tags: body.tags.map(String) } : {}),
+      scope: (body.scope as 'platform' | 'team' | undefined) ?? existing?.scope ?? 'team',
+      ...(existing?.forkedFrom !== undefined ? { forkedFrom: existing.forkedFrom } : {}),
       createdAt: existing?.createdAt ?? now(),
       updatedAt: now(),
     };
     await promptLibrary.save(template);
     return template;
   });
+
+  // ADR-014 D2：从平台基线 fork 成 team 版本（团队选基线的唯一正确姿势）
+  app.post<{ Params: { id: string } }>(
+    '/api/v1/prompts/:id/fork',
+    { preHandler: app.requireAuth },
+    async (request) => {
+      const body = (request.body ?? {}) as { id?: unknown; name?: unknown };
+      const id = requireString(body.id, 'id');
+      try {
+        return await promptLibrary.fork(request.params.id, {
+          id,
+          ...(typeof body.name === 'string' && body.name.trim() !== '' ? { name: body.name.trim() } : {}),
+        });
+      } catch (err) {
+        const message = err instanceof Error ? err.message : String(err);
+        // 来源不存在 → 404；目标 id 冲突/自我复制 → 409（两者都不该被前端当成 500 重试）
+        const statusCode = message.includes('来源模板不存在') ? 404 : 409;
+        throw Object.assign(new Error(message), { statusCode });
+      }
+    },
+  );
 }

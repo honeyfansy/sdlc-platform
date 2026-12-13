@@ -14,7 +14,7 @@
  */
 import { readFileSync } from 'node:fs';
 import pg from 'pg';
-import type { PromptLibrary, PromptTemplate } from './index.js';
+import type { ForkPromptInput, PromptLibrary, PromptTemplate } from './index.js';
 
 const DEFAULT_DATABASE_URL = 'postgresql://dlc:dlc-dev-password@127.0.0.1:5432/dlc';
 
@@ -61,11 +61,14 @@ interface PromptTemplateRow {
   version: string;
   content: string;
   tags: string[] | null;
+  scope: string | null;
+  forked_from: { id: string; version: string } | null;
   created_at: Date | null;
   updated_at: Date | null;
 }
 
-const PROMPT_TEMPLATE_COLUMNS = 'id, name, stage_id, version, content, tags, created_at, updated_at';
+const PROMPT_TEMPLATE_COLUMNS =
+  'id, name, stage_id, version, content, tags, scope, forked_from, created_at, updated_at';
 
 function iso(d: Date | null | undefined): string | undefined {
   return d == null ? undefined : d.toISOString();
@@ -78,6 +81,8 @@ function rowToPromptTemplate(row: PromptTemplateRow): PromptTemplate {
     stageId: row.stage_id,
     version: row.version,
     content: row.content,
+    scope: row.scope === 'platform' ? 'platform' : 'team',
+    ...(row.forked_from !== null ? { forkedFrom: row.forked_from } : {}),
     ...(row.tags !== null ? { tags: row.tags } : {}),
     ...(iso(row.created_at) !== undefined ? { createdAt: iso(row.created_at) } : {}),
     ...(iso(row.updated_at) !== undefined ? { updatedAt: iso(row.updated_at) } : {}),
@@ -120,16 +125,18 @@ export class PostgresPromptLibrary implements PromptLibrary {
   async save(t: PromptTemplate): Promise<void> {
     await this.pool.query(
       `INSERT INTO prompt_template
-         (id, name, stage_id, version, content, tags, created_at, updated_at)
-       VALUES ($1,$2,$3,$4,$5,$6::jsonb,$7,$8)
+         (id, name, stage_id, version, content, tags, scope, forked_from, created_at, updated_at)
+       VALUES ($1,$2,$3,$4,$5,$6::jsonb,$7,$8::jsonb,$9,$10)
        ON CONFLICT (id) DO UPDATE SET
-         name       = EXCLUDED.name,
-         stage_id   = EXCLUDED.stage_id,
-         version    = EXCLUDED.version,
-         content    = EXCLUDED.content,
-         tags       = EXCLUDED.tags,
-         created_at = EXCLUDED.created_at,
-         updated_at = EXCLUDED.updated_at`,
+         name        = EXCLUDED.name,
+         stage_id    = EXCLUDED.stage_id,
+         version     = EXCLUDED.version,
+         content     = EXCLUDED.content,
+         tags        = EXCLUDED.tags,
+         scope       = EXCLUDED.scope,
+         forked_from = EXCLUDED.forked_from,
+         created_at  = EXCLUDED.created_at,
+         updated_at  = EXCLUDED.updated_at`,
       [
         t.id,
         t.name,
@@ -137,6 +144,8 @@ export class PostgresPromptLibrary implements PromptLibrary {
         t.version,
         t.content,
         t.tags !== undefined ? JSON.stringify(t.tags) : null,
+        t.scope ?? 'team',
+        t.forkedFrom !== undefined ? JSON.stringify(t.forkedFrom) : null,
         t.createdAt ?? null,
         t.updatedAt ?? null,
       ],
@@ -169,5 +178,30 @@ export class PostgresPromptLibrary implements PromptLibrary {
       `SELECT ${PROMPT_TEMPLATE_COLUMNS} FROM prompt_template ORDER BY created_at, id`,
     );
     return rows.map(rowToPromptTemplate);
+  }
+
+  /** 从已有模板 fork 成 team 版本（语义与 InMemoryPromptLibrary.fork 一致） */
+  async fork(sourceId: string, input: ForkPromptInput): Promise<PromptTemplate> {
+    const source = await this.get(sourceId);
+    if (source === undefined) throw new Error(`fork 来源模板不存在: '${sourceId}'`);
+    if (input.id === sourceId) throw new Error(`fork 目标 id 不能与来源相同: '${sourceId}'`);
+    if ((await this.get(input.id)) !== undefined) {
+      throw new Error(`fork 目标 id 已存在: '${input.id}'（fork 不覆盖已有模板）`);
+    }
+    const now = new Date().toISOString();
+    const forked: PromptTemplate = {
+      id: input.id,
+      name: input.name ?? `${source.name}（团队）`,
+      stageId: source.stageId,
+      version: 'v1.0.0', // 新血缘从 v1 起，与平台基线的版本序列脱钩
+      content: source.content,
+      scope: 'team',
+      forkedFrom: { id: source.id, version: source.version },
+      tags: source.tags ? [...source.tags] : undefined,
+      createdAt: now,
+      updatedAt: now,
+    };
+    await this.save(forked);
+    return forked;
   }
 }
