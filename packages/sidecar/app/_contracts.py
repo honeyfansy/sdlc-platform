@@ -31,6 +31,7 @@ from generated import (  # noqa: E402,F401
     L21,
     MetaHeader,
     Metrics,
+    PromptPack,
     StageConfig,
     StageContext,
     StageResult,

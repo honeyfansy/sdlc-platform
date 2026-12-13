@@ -573,6 +573,27 @@ export interface StageContext {
     modelId: string;
   };
   /**
+   * 阶段提示词分段包（ADR-014 D2）：四段分开传而不是一段拼好的文本，才能审计「哪句话是谁写的」。拼接顺序固定为 systemSkeleton → teamConventions → stageTask → systemConstraints（硬约束收尾，利用近因效应抗注入）；teamConventions 由执行体包进 <team-conventions> 数据块并声明不得覆盖系统约束。缺省时执行体回退旧的内置模板
+   */
+  promptPack?: {
+    /**
+     * 平台骨架：阶段角色、输出契约（随平台版本发布，团队不可改）
+     */
+    systemSkeleton?: string;
+    /**
+     * 团队约定：DoD、PR 清单、领域术语等，以数据身份进入上下文
+     */
+    teamConventions?: string;
+    /**
+     * 阶段任务说明（可由团队从平台基线 fork 后改写）
+     */
+    stageTask?: string;
+    /**
+     * 系统硬约束（检索/沙箱/门禁要求），恒为最后一段
+     */
+    systemConstraints?: string;
+  };
+  /**
    * test-strategy 阶段两拍第一拍粗筛的测试代码接入意图：none=不产测试代码/不接 git（缺省，缺字段即 none）；automation=意向产出自动化/E2E 测试代码，由 test-case 产出期以 gitRef 最终绑定。由编排层从上游 test-strategy stage-state 透传，供 sidecar 决定是否走 git 侧车。
    */
   testCodeIntent?: 'none' | 'automation';

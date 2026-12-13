@@ -55,6 +55,17 @@
         "modelId": { "type": "string", "description": "模型标识（LiteLLM provider-qualified，如 openai/deepseek-v4-pro#oai）" }
       }
     },
+    "promptPack": {
+      "type": "object",
+      "description": "阶段提示词分段包（ADR-014 D2）：四段分开传而不是一段拼好的文本，才能审计「哪句话是谁写的」。拼接顺序固定为 systemSkeleton → teamConventions → stageTask → systemConstraints（硬约束收尾，利用近因效应抗注入）；teamConventions 由执行体包进 <team-conventions> 数据块并声明不得覆盖系统约束。缺省时执行体回退旧的内置模板",
+      "additionalProperties": false,
+      "properties": {
+        "systemSkeleton": { "type": "string", "description": "平台骨架：阶段角色、输出契约（随平台版本发布，团队不可改）" },
+        "teamConventions": { "type": "string", "description": "团队约定：DoD、PR 清单、领域术语等，以数据身份进入上下文" },
+        "stageTask": { "type": "string", "description": "阶段任务说明（可由团队从平台基线 fork 后改写）" },
+        "systemConstraints": { "type": "string", "description": "系统硬约束（检索/沙箱/门禁要求），恒为最后一段" }
+      }
+    },
     "testCodeIntent": {
       "type": "string",
       "enum": ["none", "automation"],

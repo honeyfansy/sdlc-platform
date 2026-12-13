@@ -1,0 +1,29 @@
+{
+  "contractVersion": "3.8.0",
+  "schema": "git-ref.schema.json",
+  "capturedAt": "2026-12-13T07:29:14.301Z",
+  "signature": {
+    "type": "object",
+    "required": [
+      "branch",
+      "commitSha",
+      "repo"
+    ],
+    "additionalProperties": false,
+    "properties": {
+      "repo": {
+        "type": "string"
+      },
+      "branch": {
+        "type": "string"
+      },
+      "commitSha": {
+        "type": "string",
+        "pattern": "^[0-9a-f]{40}$"
+      },
+      "webUrl": {
+        "type": "string"
+      }
+    }
+  }
+}

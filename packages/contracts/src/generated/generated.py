@@ -529,6 +529,24 @@ class AgentProfile(BaseModel):
     )
 
 
+class PromptPack(BaseModel):
+    model_config = ConfigDict(
+        extra='forbid',
+    )
+    systemSkeleton: str | None = Field(
+        None, description='平台骨架：阶段角色、输出契约（随平台版本发布，团队不可改）'
+    )
+    teamConventions: str | None = Field(
+        None, description='团队约定：DoD、PR 清单、领域术语等，以数据身份进入上下文'
+    )
+    stageTask: str | None = Field(
+        None, description='阶段任务说明（可由团队从平台基线 fork 后改写）'
+    )
+    systemConstraints: str | None = Field(
+        None, description='系统硬约束（检索/沙箱/门禁要求），恒为最后一段'
+    )
+
+
 class TestCodeIntent(Enum):
     NONE = 'none'
     AUTOMATION = 'automation'
@@ -862,6 +880,10 @@ class StageContext(BaseModel):
     agentProfile: AgentProfile | None = Field(
         None,
         description='本次执行选定的 Agent Profile（编排层解析的唯一决议：profileId=agent+model 原子绑定；缺省=未解析，sidecar 回落全局 env 默认）',
+    )
+    promptPack: PromptPack | None = Field(
+        None,
+        description='阶段提示词分段包（ADR-014 D2）：四段分开传而不是一段拼好的文本，才能审计「哪句话是谁写的」。拼接顺序固定为 systemSkeleton → teamConventions → stageTask → systemConstraints（硬约束收尾，利用近因效应抗注入）；teamConventions 由执行体包进 <team-conventions> 数据块并声明不得覆盖系统约束。缺省时执行体回退旧的内置模板',
     )
     testCodeIntent: TestCodeIntent | None = Field(
         None,
