@@ -30,6 +30,11 @@
  */
 export const executeStageActivityProxyOptions = {
   startToCloseTimeout: '30 minutes',
+  // ADR-016 P1a：真心跳判死。activity 每 30s 上报一次（activities.ts HEARTBEAT_INTERVAL_MS），
+  // 90s 未上报 = 执行体已死（worker 被 OOM kill / 容器消失 / event loop 卡死）→ 服务端重投，
+  // workflow 侧走接管（epoch+1）而不是等 30min startToCloseTimeout 后落 failed。
+  // 必须与 activities.ts 的上报间隔配套改：超时 < 2×间隔会误判活着的 activity。
+  heartbeatTimeout: '90 seconds',
   // ADR-015 P0：取消要「停干净」——等 activity 确认（HTTP abort）再让 workflow 落态。
   cancellationType: 'WAIT_CANCELLATION_COMPLETED',
   retry: {

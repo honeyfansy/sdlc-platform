@@ -744,6 +744,40 @@ function toFailure(
 }
 
 // ---------------------------------------------------------------------------
+// ADR-016 D2：接管判定（纯函数，供 workflow 在 catch 分支调用）
+// ---------------------------------------------------------------------------
+
+/**
+ * 不可接管的错误类型：编排层能确定「换个执行体也没用」的失败。
+ *
+ * - `SidecarConfigError`（边车 4xx）：模型名错、参数非法、projectId 不存在——重投只会再错一次。
+ * - `SidecarProtocolError`：返回结构对不上契约，属版本错配，冷启动同样对不上。
+ *
+ * 其余抛错（heartbeat 超时、容器被杀、5xx、网络中断、执行体 OOM）一律视为基础设施故障，
+ * 换一代执行体有实际意义。取消不算失败，调用方已在更早的分支处理。
+ */
+const NON_TAKEOVER_ERROR_TYPES: ReadonlySet<string> = new Set([
+  'SidecarConfigError',
+  'SidecarProtocolError',
+]);
+
+/**
+ * 该错误是否值得换一代执行体重投。
+ *
+ * Temporal 在 workflow 侧抛的是 `ActivityFailure`，原始错误在 `cause` 上；ActivityFailure
+ * 自身没有 `type`（类型信息在 cause），所以只读一层 cause 就够了，再深一层会误判
+ * 「乐观重试后包装成 RetryableFailure」的情形。
+ */
+export function isTakeoverEligible(err: unknown): boolean {
+  if (typeof err !== 'object' || err === null) return true;
+  const cause = (err as { cause?: unknown }).cause;
+  if (typeof cause !== 'object' || cause === null) return true;
+  const type = (cause as { type?: unknown }).type;
+  if (typeof type !== 'string') return true;
+  return !NON_TAKEOVER_ERROR_TYPES.has(type);
+}
+
+// ---------------------------------------------------------------------------
 // 类型再导出（供 workflows.ts / index.ts 使用；纯类型，构建期擦除）
 // ---------------------------------------------------------------------------
 

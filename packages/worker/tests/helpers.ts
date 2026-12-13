@@ -77,10 +77,18 @@ export class MockToolExecutor implements ToolExecutor {
   calls: Array<{ stageId: string; ctx: StageContext; cfg: StageConfig }> = [];
   /** 可选执行延迟（ms）——测试 pause 竞态用。 */
   delayMs = 0;
+  /**
+   * ADR-016 接管测试：按执行体代数决定是否抛错。
+   * 返回 Error 即本代执行体「死亡」（模拟容器被 kill / worker OOM）；返回 undefined 正常产出。
+   * 用 epoch 而不是调用次数，才能表达「第 0 代必死、第 1 代正常」这种接管语义。
+   */
+  failWhen?: (ctx: StageContext) => Error | undefined;
 
   async executeStage(ctx: StageContext, cfg: StageConfig): Promise<StageResult> {
     if (this.delayMs > 0) await new Promise((r) => setTimeout(r, this.delayMs));
     this.calls.push({ stageId: ctx.stageId, ctx, cfg });
+    const injected = this.failWhen?.(ctx);
+    if (injected !== undefined) throw injected;
     const queue = this.resultsQueue[ctx.stageId];
     if (queue !== undefined && queue.length > 0) {
       const queued = queue.shift();

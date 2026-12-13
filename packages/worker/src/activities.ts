@@ -30,6 +30,16 @@ import { ApplicationFailure, Context } from '@temporalio/activity';
 import { SidecarHttpError, SidecarProtocolError } from '@dlc/tool-client';
 
 /**
+ * 心跳上报间隔（ADR-016 P1a）。与 heartbeatTimeout（90s）的比值是判死灵敏度：
+ * 30s 上报 / 90s 超时 = 连丢两次才判死，容忍短时 GC 停顿，同时保证 worker 被 OOM kill 后
+ * 90s 内能被服务端发现（旧实现等 activity 30min 超时）。
+ */
+const HEARTBEAT_INTERVAL_MS = 30_000;
+
+/** 供单测锁定「上报间隔必须显著小于 heartbeatTimeout（90s）」这条约束。 */
+export { HEARTBEAT_INTERVAL_MS };
+
+/**
  * 错误类型感知：瞬时故障（fetch 超时/网络抖动/上游 5xx）保留默认 retry（自动重试），
  * 配置/协议错误（边车 4xx、响应体非法）标 nonRetryable（重试无意义）。
  * 用 ApplicationFailure.create 保留原错误为 cause，workflow 侧 errDetail 可解包出具体原因。
@@ -100,12 +110,23 @@ export async function executeStageActivity(
   const { toolExecutor, gateChain, hitlOrchestrator, observability } = getActivityDeps();
 
   // 1) 边车执行（ToolExecutor，M-TOOL-01）。
-  //    G-09 长任务心跳探活（MVP，WBS 4.2）：真实长任务心跳由 Temporal 承载 —— activity 内
-  //    调 `activityContext.heartbeat(payload)` 周期上报，服务端据此判定 activity 存活/超时；
-  //    此处 MVP **不引入真定时器阻塞**，改用「执行前后各发一条 tool-call / status=heartbeat
-  //    观测事件 + 记录 durationMs」，用观测事件流表达「任务还活着」，供 dashboard 探活。
+  //    G-09 长任务心跳探活：**真心跳**（ADR-016 P1a）——activity 自称存活不算数，判死要靠
+  //    Temporal 服务端：activity 内周期调 `activityContext.heartbeat(payload)`，超过
+  //    heartbeatTimeout（见 workflow-activity-proxy-options.ts）没上报即判定执行体已死，
+  //    服务端重投 activity（-> workflow catch -> 接管，epoch+1）。观测事件仍保留一份，
+  //    用于 trace 里看到阶段起止。
   const heartbeatStartedAt = Date.now();
   await emit(observability, ctx, 'tool-call', 'heartbeat', { phase: 'start' });
+  const activityContext = Context.current();
+  // 30s 上报一次，heartbeatTimeout 90s 意味着连丢两次才判死——够容忍 GC/event loop 抖动，
+  // 又能在 90s 内把「worker 被 OOM kill」暴露出来（旧实现要等 activity 30min 超时）。
+  const heartbeatTimer: ReturnType<typeof setInterval> = setInterval(() => {
+    try {
+      activityContext.heartbeat({ stageId: ctx.stageId, epoch: ctx.epoch ?? 0 });
+    } catch {
+      // activity 已结束 / 已取消时 heartbeat 会抛，属正常收尾，忽略。
+    }
+  }, HEARTBEAT_INTERVAL_MS);
   // ADR-015 P0：workflow 取消这个 activity 时，同步通知边车停掉远端执行体。
   // 只做一次（用 fired 去重），且不 await —— 取消路径不能因为边车无响应而卡住。
   const cancellation = Context.current().cancellationSignal;
@@ -124,6 +145,7 @@ export async function executeStageActivity(
     // 瞬时故障保持可重试（proxyActivities 自动重试）；配置/协议错误标 nonRetryable。
     throw toActivityError(err);
   } finally {
+    clearInterval(heartbeatTimer);
     cancellation.removeEventListener('abort', notifyCancel);
     await emit(observability, ctx, 'tool-call', 'heartbeat', {
       phase: 'end',

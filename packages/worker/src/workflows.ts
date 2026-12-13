@@ -80,12 +80,14 @@ import {
   createInitialState,
   canceledState,
   crRejectLimitState,
+  errDetail,
   failState,
   isAllTerminal,
   isCrStage,
   isManualStage,
   isReady,
   isStageTerminal,
+  isTakeoverEligible,
   nextCrRejectCount,
   nextStatus,
   prevCheckBlockedState,
@@ -152,6 +154,14 @@ export interface PipelineWorkflowInput {
    * 也是 P1 刻意不承诺的边界：能兜住「越跑越贵」，不承诺「立刻停」。
    */
   tokenBudget?: number;
+  /**
+   * 接管上限（ADR-016 D6）：同一次 attempt 内最多换几次执行体，缺省 1。
+   *
+   * 上限为 1 的理由：一次接管能救「机器抖动 / 容器被 kill」；同一次 attempt 连续死两次说明
+   * 是任务本身的问题（OOM 型的任务多大都会 OOM），继续接力只会把集群变成放大器。超限即
+   * 落 failed，交人工判断是否值得开新 attempt。
+   */
+  maxTakeovers?: number;
 }
 
 /** submitDecision Signal 载荷（AT-5 命令信封：requestId 幂等）。 */
@@ -321,6 +331,13 @@ export async function sdlcPipelineWorkflow(input: PipelineWorkflowInput): Promis
   /** 预算熔断（ADR-015 P1）：已结算 token 累计；仅 workflow 内确定性算术，可安全 replay。 */
   let tokensSpent = 0;
   const tokenBudget = input.tokenBudget;
+  /** 接管上限（ADR-016 D6）：缺省 1，非法值（负/非整数）回落 1。 */
+  const maxTakeovers =
+    typeof input.maxTakeovers === 'number' &&
+    Number.isInteger(input.maxTakeovers) &&
+    input.maxTakeovers >= 0
+      ? input.maxTakeovers
+      : 1;
   /** 当前在飞阶段的取消作用域（signal handler 只能 cancel 它，不能直接动 activity）。 */
   let activeScope: CancellationScope | undefined;
   let activeStageId: string | undefined;
@@ -368,6 +385,7 @@ export async function sdlcPipelineWorkflow(input: PipelineWorkflowInput): Promis
     const startedAt = workflowNow();
     const attempt: StageAttempt = {
       seq,
+      epoch: 0, // ADR-016 D1：首次执行 = 第 0 代执行体；接管时 +1
       status: 'in-progress',
       startedAt,
       endedAt: startedAt,
@@ -375,6 +393,15 @@ export async function sdlcPipelineWorkflow(input: PipelineWorkflowInput): Promis
     };
     list.push(attempt);
     attemptsByStage.set(stageId, list);
+  }
+
+  /** 接管留痕（ADR-016 D1/D8）：把进行中尝试的 epoch 推到最新一代。 */
+  function bumpAttemptEpoch(stageId: string, epoch: number): void {
+    const list = attemptsByStage.get(stageId);
+    if (list === undefined || list.length === 0) return;
+    const last = list[list.length - 1]!;
+    if (last.status !== 'in-progress') return;
+    list[list.length - 1] = { ...last, epoch };
   }
 
   /** 收口进行中的尝试为某终态（done/failed/blocked/needs-review），带本轮 failure/gateReport/trigger。 */
@@ -700,36 +727,65 @@ export async function sdlcPipelineWorkflow(input: PipelineWorkflowInput): Promis
     const cfg = resolveStageConfig(stageId);
     const ctx = buildStageContext(stageId);
     let result: StageResult;
-    // ADR-015 P0：activity 包在独立 CancellationScope 里——cancelStage / abortPipeline 的
-    // signal handler 通过 activeScope.cancel() 让在飞 activity 立刻收到取消（而不是等它跑完）。
-    const scope = new CancellationScope();
-    activeScope = scope;
-    activeStageId = stageId;
-    try {
-      result = await scope.run(() => executeStageActivity(ctx, cfg));
-    } catch (err) {
-      // ADR-015 P0：取消优先判定。cancelRequests 命中 = 信号刚登记（此时 err 一定是取消）；
-      // isCancellation 兜底整条 abort / workflow 级取消（abort handler 也会 cancel 作用域）。
-      if (cancelRequests.has(stageId) || isCancellation(err)) {
-        landCanceled(stageId);
-        // 取消不进入自动回流（shouldAutoRework 是「失败可修复」语义，取消不是）。
-        return;
-      }
-      // Activity 抛异常（infra 瞬时故障）：proxyActivities retry（最大 3 次，见上方配置）已先自动
-      // 重试；仍失败（持续超时/断网）→ 阶段 failed（ACTIVITY_ERROR），显式 retry-stage 恢复。
-      const current = stages[stageId];
-      if (current !== undefined) {
-        const failed = failState(current, err);
-        stages[stageId] = failed;
-        // 尝试日志：本轮执行 infra 失败收口（ACTIVITY_ERROR）。
-        endAttempt(stageId, 'failed', { failure: failed.failure, trigger: 'initial' });
-      }
-      return;
-    } finally {
-      // 无论正常返回/取消/异常，都要解绑作用域，避免后续 cancel 打到已结束的阶段。
-      if (activeStageId === stageId) {
-        activeStageId = undefined;
-        activeScope = undefined;
+    // ADR-016 P1a：接管循环。key = 同一 attempt 内换执行体重投，epoch 递增、seq 不变。
+    // 传下去的是「第几代执行体」，侧车据此在同 workspace 里续做（P1b 消费）；P1a 只保证
+    // 编排层不会因为机器抖动把阶段钉成 failed 等人工点重试。
+    let epoch = 0;
+    let takeovers = 0;
+    for (;;) {
+      // ADR-015 P0：activity 包在独立 CancellationScope 里——cancelStage / abortPipeline 的
+      // signal handler 通过 activeScope.cancel() 让在飞 activity 立刻收到取消（而不是等它跑完）。
+      const scope = new CancellationScope();
+      activeScope = scope;
+      activeStageId = stageId;
+      try {
+        const execCtx = epoch === 0 ? ctx : { ...ctx, epoch };
+        result = await scope.run(() => executeStageActivity(execCtx, cfg));
+        break;
+      } catch (err) {
+        // ADR-015 P0：取消优先判定。cancelRequests 命中 = 信号刚登记（此时 err 一定是取消）；
+        // isCancellation 兜底整条 abort / workflow 级取消（abort handler 也会 cancel 作用域）。
+        if (cancelRequests.has(stageId) || isCancellation(err)) {
+          landCanceled(stageId);
+          // 取消不进入自动回流（shouldAutoRework 是「失败可修复」语义，取消不是）。
+          return;
+        }
+        // ADR-016 D2：能否接管 = 错误可接管（非配置/协议类）× 未超 maxTakeovers × 预算没烧穿。
+        // 判死依据是 Temporal heartbeat（activity 每 30s 发一次，heartbeatTimeout 90s），
+        // 不是墙钟——执行体真死之后最多 90s 就会抛到这里。
+        // 预算这一项是**防御性检查**：阶段级结算下，超预算的那一步会在主循环里先 abort，
+        // 走不到这里；等 P2 有了运行中进度流（单阶段就能烧穿），它才会真正生效。
+        const eligible =
+          isTakeoverEligible(err) && takeovers < maxTakeovers && !budgetExceeded();
+        if (!eligible) {
+          // Activity 抛异常（infra 持续故障 / 已接管过）：阶段 failed（ACTIVITY_ERROR），
+          // 显式 retry-stage 恢复（新 attempt，seq+1）。
+          const current = stages[stageId];
+          if (current !== undefined) {
+            // 接管过仍失败：reason 里写清「已接管 N 次」，否则运维只看到同一个 infra 报错，
+            // 会以为是没接管（ADR-016 D7/验收 #3）。
+            const failErr =
+              takeovers > 0
+                ? new Error(`${errDetail(err)}（已接管 ${takeovers} 次仍失败）`)
+                : err;
+            const failed = failState(current, failErr);
+            stages[stageId] = failed;
+            endAttempt(stageId, 'failed', { failure: failed.failure, trigger: 'initial' });
+          }
+          return;
+        }
+        takeovers += 1;
+        epoch += 1;
+        bumpAttemptEpoch(stageId, epoch);
+        // 接管留痕：attempt.epoch 是数据面（replay 后仍在），实时可见性（lifecycle 事件进
+        // trace 流 / 看板按 epoch>0 切栏）归 P1c。
+        continue;
+      } finally {
+        // 无论正常返回/取消/异常，都要解绑作用域，避免后续 cancel 打到已结束的阶段。
+        if (activeStageId === stageId) {
+          activeStageId = undefined;
+          activeScope = undefined;
+        }
       }
     }
     // ADR-015 P0 兜底：activity 可能正常返回但期间已收到取消（TRY_CANCEL 语义 / 执行体先跑完）。

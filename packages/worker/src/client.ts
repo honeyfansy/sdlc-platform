@@ -50,6 +50,8 @@ export interface StartPipelineOptions {
   reworkLimits?: ReworkLimitsByStage;
   /** 预算熔断（ADR-015 P1）：整条 pipeline 的 token 上限；缺省由引擎按 env 兜底，仍无则不限。 */
   tokenBudget?: number;
+  /** 接管上限（ADR-016 D6）：同 attempt 内最多换几代执行体，缺省 1；0 = 关闭接管。 */
+  maxTakeovers?: number;
 }
 
 export interface StartPipelineResult {
@@ -101,6 +103,7 @@ export async function startPipeline(
       ...(options.maxCrRejects !== undefined ? { maxCrRejects: options.maxCrRejects } : {}),
       ...(options.reworkLimits !== undefined ? { reworkLimits: options.reworkLimits } : {}),
       ...(options.tokenBudget !== undefined ? { tokenBudget: options.tokenBudget } : {}),
+      ...(options.maxTakeovers !== undefined ? { maxTakeovers: options.maxTakeovers } : {}),
       ...(template.agentProfiles !== undefined ? { agentProfiles: template.agentProfiles } : {}),
     },
   ];
