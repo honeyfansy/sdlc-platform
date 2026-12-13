@@ -1,6 +1,6 @@
 # ADR-016 崩溃恢复接管：同一 attempt 内的执行体接力（v1）
 
-状态：设计稿（P1a 未开工）
+状态：P1a 已落地（契约 3.9.0）；P1b/P1c 未开工
 关联：ADR-011（run 级沙箱）、ADR-012 D2/D5（runId、epoch、seq 判活）、ADR-015 P1（预算熔断）
 
 ## 一、问题
@@ -115,11 +115,19 @@ C 不需要我们做什么——workflow 是确定性的，replay 天然恢复�
 
 ## 五、落地分片
 
-### P1a 编排层接管循环（约半天，收益最大）
+### P1a 编排层接管循环（已落地，契约 3.9.0）
 
-1. `activities.ts`：执行期间每 30s `activityContext.heartbeat({stageId, epoch})`（真心跳，替换现在的「只发事件」）。
-2. `workflows.ts`：activity 抛错后，若 `retryable && epoch < maxTakeovers && 预算未耗尽` → `epoch+1` 重投同一 activity（同一 attempt），失败计数不增；否则落 `failed`。
-3. 测试：mock 执行器第一次抛 `TimeoutError`、第二次成功 → 断言 attempt 只有 1 条、`epoch=1`、最终 `done`；接管超限 → `failed` 且 reason 含接管次数；预算耗尽 → 不接管。
+1. `activities.ts`：执行期间每 30s `activityContext.heartbeat({stageId, epoch})`（真心跳，替换原来的「只发事件」）。
+2. `workflow-activity-proxy-options.ts`：`heartbeatTimeout: '90 seconds'`。与 30s 上报配套，连丢两次才判死。
+3. `workflows.ts`：activity 抛错后，若「错误可接管 × 未超 `maxTakeovers` × 预算未耗尽」→ `epoch+1` 重投同一 activity（同一 attempt），失败计数不增；否则落 `failed`。
+4. 测试：`workflow-takeover.test.ts` 4 条（接管成功 / 关闭接管 / 配置错误不接管 / 接管后仍死）、`takeover-rules.test.ts` 5 条（判型 + 心跳参数约束）。
+
+落地时与设计稿的三处偏差，均已在代码注释里说明：
+
+- **判型口径**：`isTakeoverEligible` 只把 `SidecarConfigError` / `SidecarProtocolError` 判为不可接管，其余（heartbeat 超时、容器消失、5xx、网络）一律可接管。无法判型时偏向接管——多救一次比误记一次人工返工便宜。
+- **预算检查是防御性的**：阶段级结算下，超预算会在主循环先 abort，接管分支走不到；等 P2 有运行中进度流后才真正生效。
+- **接管留痕落在数据面**：`attempt.epoch` 已写（replay 后仍在），`lifecycle` 事件要等 P1c 有事件出口——当前 workflow 侧没有事件发射通道。
+- **epoch 语义**：`Attempt.epoch` = 最后一代的代号 = 接管次数（0=首跑，1=接管过 1 次），与 `StageContext.epoch` 同源。
 
 这一步不需要侧车改动，靠「同 runId 同目录」就能复用现场。
 
