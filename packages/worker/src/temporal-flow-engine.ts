@@ -85,6 +85,11 @@ export interface TemporalFlowEngineOptions {
   maxCrRejects?: number;
   /** 打回次数按阶段（模板）可配置（E2）：stageId → {maxRollbacks?, maxCrRejects?}（组合根按模板解析展开）。 */
   reworkLimits?: ReworkLimitsByStage;
+  /**
+   * 预算熔断（ADR-015 P1）：整条 pipeline 的 token 上限。
+   * 显式值优先；缺省读 env `DLC_TOKEN_BUDGET_PER_PIPELINE`（正整数才生效），都没有 = 不限。
+   */
+  tokenBudget?: number;
   /** 段 A：Agent Profile 决议解析（projectId, stageId → profile 决议；start 时逐阶段展开成纯数据映射）。 */
   agentProfileResolver?: (
     projectId: string,
@@ -128,6 +133,7 @@ export class TemporalFlowEngine implements FlowEngine {
   private readonly maxRollbacks: number;
   private readonly maxCrRejects: number;
   private readonly reworkLimits: ReworkLimitsByStage | undefined;
+  private readonly tokenBudget: number | undefined;
   private readonly agentProfileResolver:
     | ((projectId: string, stageId: string) => Promise<{ profileId: string; agentId: string; modelId: string } | null>)
     | undefined;
@@ -147,6 +153,7 @@ export class TemporalFlowEngine implements FlowEngine {
     this.maxRollbacks = options.maxRollbacks ?? 3;
     this.maxCrRejects = options.maxCrRejects ?? 3;
     this.reworkLimits = options.reworkLimits;
+    this.tokenBudget = options.tokenBudget ?? readTokenBudgetFromEnv();
     this.agentProfileResolver = options.agentProfileResolver;
   }
 
@@ -178,6 +185,7 @@ export class TemporalFlowEngine implements FlowEngine {
         maxRollbacks: this.maxRollbacks,
         maxCrRejects: this.maxCrRejects,
         reworkLimits: this.reworkLimits,
+        ...(this.tokenBudget !== undefined ? { tokenBudget: this.tokenBudget } : {}),
       },
     );
     return { workflowId, alreadyRunning };
@@ -290,4 +298,15 @@ export function createTemporalFlowEngine(
   options: TemporalFlowEngineOptions,
 ): TemporalFlowEngine {
   return new TemporalFlowEngine(options);
+}
+
+/**
+ * env 兜底读取（ADR-015 P1）：`DLC_TOKEN_BUDGET_PER_PIPELINE` 只接受正整数。
+ * 非法值/未设 → undefined（不限），不抛错——启动期拼错一个 env 不该让整条平台起不来。
+ */
+function readTokenBudgetFromEnv(): number | undefined {
+  const raw = process.env.DLC_TOKEN_BUDGET_PER_PIPELINE;
+  if (raw === undefined || raw.trim() === '') return undefined;
+  const n = Number(raw);
+  return Number.isInteger(n) && n > 0 ? n : undefined;
 }

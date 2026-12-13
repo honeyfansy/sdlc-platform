@@ -144,6 +144,14 @@ export interface PipelineWorkflowInput {
    * buildStageContext 据此填 StageContext.agentProfile（缺省/未命中 → sidecar 回落 env 默认）。
    */
   agentProfiles?: Record<string, NonNullable<StageContext['agentProfile']>>;
+  /**
+   * 预算熔断（ADR-015 P1）：整条 pipeline 的 token 上限，缺省不限。
+   *
+   * 结算是**阶段级**的：每跑完一个阶段累加 `StageResult.metrics.tokens`，超过上限就不再调度
+   * 后续阶段，整条按 `aborted.by='budget'` 收口。不做运行中打断——那需要侧车进度流（P2），
+   * 也是 P1 刻意不承诺的边界：能兜住「越跑越贵」，不承诺「立刻停」。
+   */
+  tokenBudget?: number;
 }
 
 /** submitDecision Signal 载荷（AT-5 命令信封：requestId 幂等）。 */
@@ -310,6 +318,9 @@ export async function sdlcPipelineWorkflow(input: PipelineWorkflowInput): Promis
   >();
   /** ADR-015 P0：整条放弃留痕。一旦设置，workflow 不再调度任何阶段、拒绝 retry/transition。 */
   let aborted: PipelineJson['aborted'] | undefined;
+  /** 预算熔断（ADR-015 P1）：已结算 token 累计；仅 workflow 内确定性算术，可安全 replay。 */
+  let tokensSpent = 0;
+  const tokenBudget = input.tokenBudget;
   /** 当前在飞阶段的取消作用域（signal handler 只能 cancel 它，不能直接动 activity）。 */
   let activeScope: CancellationScope | undefined;
   let activeStageId: string | undefined;
@@ -589,37 +600,30 @@ export async function sdlcPipelineWorkflow(input: PipelineWorkflowInput): Promis
   });
 
   /**
-   * ADR-015 P0 放弃整条 pipeline。
+   * ADR-015 P0/P1 放弃整条 pipeline（人工放弃与人预算熔断共用）。
    *
    * 顺序很重要：先登记 aborted（让主循环与信号处理器立刻拒绝新调度），再 cancel 在飞作用域，
-   * 最后收口未终态阶段。in-progress / needs-review → USER_CANCELED（真实执行被撤销）；
-   * pending → PIPELINE_ABORTED（从未开始）。全部落终态后 isAllTerminal 为真，主循环退出。
+   * 最后收口未终态阶段。in-progress / needs-review → 按发起方落 USER_CANCELED / BUDGET_EXCEEDED
+   * （真实执行被撤销）；pending → PIPELINE_ABORTED（从未开始）。全部落终态后主循环退出。
    */
-  setHandler(abortPipelineSignal, (sig: AbortPipelineSignalInput) => {
+  function abortPipelineNow(by: 'user' | 'budget', reason?: string): void {
     if (aborted !== undefined) return; // 幂等：只认第一次
-    aborted = {
-      by: sig.by,
-      ...(sig.reason !== undefined ? { reason: sig.reason } : {}),
-      at: workflowNow(),
-    };
+    aborted = { by, ...(reason !== undefined ? { reason } : {}), at: workflowNow() };
     activeScope?.cancel();
     for (const [stageId, cur] of Object.entries(stages)) {
       if (isStageTerminal(cur)) continue;
       const started = cur.status === 'in-progress' || cur.status === 'needs-review';
       stages[stageId] = started
-        ? canceledState(
-            cur,
-            {
-              by: sig.by,
-              ...(sig.reason !== undefined ? { reason: sig.reason } : {}),
-            },
-            workflowNow(),
-          )
-        : abortedState(cur, sig.by, workflowNow());
+        ? canceledState(cur, { by, ...(reason !== undefined ? { reason } : {}) }, workflowNow())
+        : abortedState(cur, by, workflowNow());
       endAttempt(stageId, 'failed', {
         ...(stages[stageId]?.failure !== undefined ? { failure: stages[stageId]?.failure } : {}),
       });
     }
+  }
+
+  setHandler(abortPipelineSignal, (sig: AbortPipelineSignalInput) => {
+    abortPipelineNow(sig.by, sig.reason);
   });
 
   setHandler(getPipelineQuery, () => pipelineJson());
@@ -649,6 +653,13 @@ export async function sdlcPipelineWorkflow(input: PipelineWorkflowInput): Promis
       await runStage(stageId);
       progressed = true;
 
+      // ADR-015 P1 预算熔断：阶段级结算，超限就整条收口（不再调度后续阶段）。
+      // 先于 needs-review 等待判定——预算耗尽时不该再挂起等人来做决定。
+      if (budgetExceeded()) {
+        abortPipelineNow('budget', `token 预算耗尽：已结算 ${tokensSpent} > 上限 ${tokenBudget}`);
+        break;
+      }
+
       // 人工把关：阶段进入 needs-review → 挂起等 submitDecision Signal（零资源，可数天）。
       if (stages[stageId]?.status === 'needs-review') {
         await waitForDecision(stageId);
@@ -671,6 +682,11 @@ export async function sdlcPipelineWorkflow(input: PipelineWorkflowInput): Promis
   // -------------------------------------------------------------------------
   // 内部实现（闭包内，workflow 确定性）
   // -------------------------------------------------------------------------
+
+  /** 预算是否耗尽（ADR-015 P1）：未设上限 = 永不熔断。 */
+  function budgetExceeded(): boolean {
+    return tokenBudget !== undefined && tokensSpent > tokenBudget;
+  }
 
   /** 执行单个阶段：pending→in-progress → activity（边车+门禁+人工登记）→ nextStatus 落态。 */
   async function runStage(stageId: string): Promise<void> {
@@ -723,6 +739,9 @@ export async function sdlcPipelineWorkflow(input: PipelineWorkflowInput): Promis
       landCanceled(stageId);
       return;
     }
+    // ADR-015 P1 预算结算：只结真实产出（取消/放弃不算）。阶段级结算意味着
+    // 「单阶段比整条预算还贵」这种情况只能事后发现——P2 进度流才做运行中拦截。
+    tokensSpent += result.metrics?.tokens ?? 0;
     // 暂停挂起：activity 运行期间收到 pauseStage → 结果暂不落态，等 resume。
     if (paused.has(stageId)) {
       await condition(() => !paused.has(stageId));

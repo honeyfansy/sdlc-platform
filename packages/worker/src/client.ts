@@ -48,6 +48,8 @@ export interface StartPipelineOptions {
   maxCrRejects?: number;
   /** 打回次数按阶段（模板）可配置（E2）：stageId → {maxRollbacks?, maxCrRejects?} 纯数据映射。 */
   reworkLimits?: ReworkLimitsByStage;
+  /** 预算熔断（ADR-015 P1）：整条 pipeline 的 token 上限；缺省由引擎按 env 兜底，仍无则不限。 */
+  tokenBudget?: number;
 }
 
 export interface StartPipelineResult {
@@ -98,6 +100,7 @@ export async function startPipeline(
       ...(options.maxRollbacks !== undefined ? { maxRollbacks: options.maxRollbacks } : {}),
       ...(options.maxCrRejects !== undefined ? { maxCrRejects: options.maxCrRejects } : {}),
       ...(options.reworkLimits !== undefined ? { reworkLimits: options.reworkLimits } : {}),
+      ...(options.tokenBudget !== undefined ? { tokenBudget: options.tokenBudget } : {}),
       ...(template.agentProfiles !== undefined ? { agentProfiles: template.agentProfiles } : {}),
     },
   ];
