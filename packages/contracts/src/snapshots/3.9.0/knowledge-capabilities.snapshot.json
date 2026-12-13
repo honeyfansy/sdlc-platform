@@ -1,0 +1,55 @@
+{
+  "contractVersion": "3.9.0",
+  "schema": "knowledge-capabilities.schema.json",
+  "capturedAt": "2026-12-13T08:42:38.599Z",
+  "signature": {
+    "type": "object",
+    "required": [
+      "approval",
+      "keyword",
+      "semantic",
+      "writeback"
+    ],
+    "additionalProperties": false,
+    "properties": {
+      "keyword": {
+        "type": "boolean"
+      },
+      "semantic": {
+        "type": "boolean"
+      },
+      "rerank": {
+        "type": "boolean"
+      },
+      "writeback": {
+        "type": "boolean"
+      },
+      "approval": {
+        "type": "boolean"
+      },
+      "namespace": {
+        "type": "boolean"
+      },
+      "versioning": {
+        "type": "boolean"
+      },
+      "quota": {
+        "type": "object",
+        "additionalProperties": true
+      },
+      "embeddingModel": {
+        "type": "string"
+      },
+      "dim": {
+        "type": "integer",
+        "minimum": 1
+      },
+      "providerName": {
+        "type": "string"
+      },
+      "contractVersion": {
+        "type": "string"
+      }
+    }
+  }
+}

@@ -80,6 +80,11 @@
       "type": "integer",
       "minimum": 1,
       "description": "该 stage 的第几次尝试，与 StageAttempt.seq 同源；与 runId 配套用于日志/事件归并与 workspace 隔离（ADR-012 D2）"
+    },
+    "epoch": {
+      "type": "integer",
+      "minimum": 0,
+      "description": "同一次 attempt 内的执行体代数（ADR-016 D1）：每换一次执行体/会话接管 +1，0 表示首次。判死接管后由编排层 +1 重投，seq 不变——机器抖动不记成人工重做"
     }
   }
 }

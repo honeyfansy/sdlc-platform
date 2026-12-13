@@ -1,0 +1,67 @@
+{
+  "contractVersion": "3.9.0",
+  "schema": "human-gate-config.schema.json",
+  "capturedAt": "2026-12-13T08:42:38.598Z",
+  "signature": {
+    "type": "object",
+    "required": [
+      "enabled"
+    ],
+    "additionalProperties": false,
+    "properties": {
+      "enabled": {
+        "type": "boolean"
+      },
+      "tier": {
+        "type": "string",
+        "enum": [
+          "auto",
+          "boundary",
+          "conditional"
+        ]
+      },
+      "reviewerRoles": {
+        "type": "array",
+        "items": {
+          "type": "string"
+        }
+      },
+      "nodes": {
+        "type": "array",
+        "items": {
+          "type": "string",
+          "enum": [
+            "dev-verify",
+            "doc-archive",
+            "test-case-review"
+          ]
+        }
+      },
+      "timeoutPolicy": {
+        "type": "object",
+        "additionalProperties": false,
+        "properties": {
+          "after": {
+            "type": "integer",
+            "minimum": 0
+          },
+          "action": {
+            "type": "string",
+            "enum": [
+              "auto-block",
+              "auto-pass",
+              "escalate"
+            ]
+          }
+        },
+        "required": [
+          "action",
+          "after"
+        ]
+      },
+      "blocking": {
+        "type": "boolean"
+      }
+    }
+  }
+}

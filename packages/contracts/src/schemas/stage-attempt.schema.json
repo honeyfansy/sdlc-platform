@@ -8,6 +8,11 @@
   "additionalProperties": false,
   "properties": {
     "seq": { "type": "integer", "minimum": 1 },
+    "epoch": {
+      "type": "integer",
+      "minimum": 0,
+      "description": "本轮最后一次执行的执行体代数（ADR-016 D1）：0=首次执行，>0=被接管过 N 次。与 StageContext.epoch 同源，供看板直接读"
+    },
     "startedAt": { "type": "string", "format": "date-time" },
     "endedAt": { "type": "string", "format": "date-time" },
     "status": {

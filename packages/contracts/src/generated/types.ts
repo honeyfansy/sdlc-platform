@@ -474,6 +474,10 @@ export interface GitRef1 {
  */
 export interface StageAttempt {
   seq: number;
+  /**
+   * 本轮最后一次执行的执行体代数（ADR-016 D1）：0=首次执行，>0=被接管过 N 次。与 StageContext.epoch 同源，供看板直接读
+   */
+  epoch?: number;
   startedAt: string;
   endedAt: string;
   status:
@@ -606,6 +610,10 @@ export interface StageContext {
    * 该 stage 的第几次尝试，与 StageAttempt.seq 同源；与 runId 配套用于日志/事件归并与 workspace 隔离（ADR-012 D2）
    */
   attempt?: number;
+  /**
+   * 同一次 attempt 内的执行体代数（ADR-016 D1）：每换一次执行体/会话接管 +1，0 表示首次。判死接管后由编排层 +1 重投，seq 不变——机器抖动不记成人工重做
+   */
+  epoch?: number;
 }
 /**
  * 给 AI 的 schema 文档（架构/设计阶段的机器可读产物：工程、git 仓库、分支、测试服务依赖）

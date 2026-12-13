@@ -465,6 +465,10 @@ class StageAttempt(BaseModel):
         extra='forbid',
     )
     seq: conint(ge=1)
+    epoch: conint(ge=0) | None = Field(
+        None,
+        description='本轮最后一次执行的执行体代数（ADR-016 D1）：0=首次执行，>0=被接管过 N 次。与 StageContext.epoch 同源，供看板直接读',
+    )
     startedAt: AwareDatetime
     endedAt: AwareDatetime
     status: Status1
@@ -897,6 +901,10 @@ class StageContext(BaseModel):
     attempt: conint(ge=1) | None = Field(
         None,
         description='该 stage 的第几次尝试，与 StageAttempt.seq 同源；与 runId 配套用于日志/事件归并与 workspace 隔离（ADR-012 D2）',
+    )
+    epoch: conint(ge=0) | None = Field(
+        None,
+        description='同一次 attempt 内的执行体代数（ADR-016 D1）：每换一次执行体/会话接管 +1，0 表示首次。判死接管后由编排层 +1 重投，seq 不变——机器抖动不记成人工重做',
     )
 
 
