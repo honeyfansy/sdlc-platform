@@ -1,0 +1,33 @@
+{
+  "contractVersion": "3.7.0",
+  "schema": "failure.schema.json",
+  "capturedAt": "2026-12-13T07:26:12.467Z",
+  "signature": {
+    "type": "object",
+    "required": [
+      "code",
+      "reason",
+      "retryable"
+    ],
+    "additionalProperties": false,
+    "properties": {
+      "code": {
+        "type": "string"
+      },
+      "reason": {
+        "type": "string"
+      },
+      "retryable": {
+        "type": "boolean"
+      },
+      "canceledBy": {
+        "type": "string",
+        "enum": [
+          "budget",
+          "scale_in",
+          "user"
+        ]
+      }
+    }
+  }
+}

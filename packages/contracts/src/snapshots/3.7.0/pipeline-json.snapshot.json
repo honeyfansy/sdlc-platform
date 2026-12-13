@@ -1,0 +1,52 @@
+{
+  "contractVersion": "3.7.0",
+  "schema": "pipeline-json.schema.json",
+  "capturedAt": "2026-12-13T07:26:12.472Z",
+  "signature": {
+    "type": "object",
+    "required": [
+      "projectId",
+      "stages",
+      "templateRef"
+    ],
+    "additionalProperties": false,
+    "properties": {
+      "projectId": {
+        "type": "string"
+      },
+      "templateRef": {
+        "ref": "template-ref.schema.json"
+      },
+      "stages": {
+        "type": "object",
+        "additionalProperties": {
+          "ref": "stage-state.schema.json"
+        }
+      },
+      "aborted": {
+        "type": "object",
+        "additionalProperties": false,
+        "properties": {
+          "by": {
+            "type": "string",
+            "enum": [
+              "budget",
+              "user"
+            ]
+          },
+          "reason": {
+            "type": "string"
+          },
+          "at": {
+            "type": "string",
+            "format": "date-time"
+          }
+        },
+        "required": [
+          "at",
+          "by"
+        ]
+      }
+    }
+  }
+}

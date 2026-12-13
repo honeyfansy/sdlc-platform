@@ -5,13 +5,18 @@
  * 本文件是 orc-gate 内部实现细节，不进 contracts-internal（接缝冻结，不增删改）。
  */
 
-import type { ArtifactRef } from '@dlc/contracts';
+import type { ArtifactRef, GateConfig } from '@dlc/contracts';
 import type { AcBaseline, AcMapping } from './coverage.js';
 import type { CoverageSummary } from './coverage-gate.js';
 import type { GitEngineeringCompletenessInput } from './git-schema.js';
 
+/** 门禁档位（ADR-014 D1）：只调判定强度，不动判定逻辑 */
+export type GateMode = NonNullable<GateConfig['mode']>;
+
 /** GateConfig[]（F-1002 三层合并产物）归并后的“有效门禁配置” */
 export interface EffectiveGateConfig {
+  /** 门禁档位（ADR-014 D1）：多源合并取最严，缺省 standard */
+  mode?: GateMode;
   /** L1 规范检查：schema 名（可选，缺省只跑基础契约检查：meta-header + 基本字段非空） */
   l1?: { schema?: string };
   /** L2 规则检查：确定性规则字符串并集（去重） */

@@ -40,7 +40,24 @@ import { MockEvaluator, writeL3Evidence, type L3EvaluatorResolver } from './l3.j
 import { RuleBasedL3Evaluator } from './l3-rules.js';
 import type { L3RuleSet } from './l3-rules.js';
 import { mergeBasedOn, mergeGateConfigs } from './merge-config.js';
-import type { L2CoverageRuleInput, L3Evaluation, L3EvaluationInput, L3Evaluator } from './types.js';
+import type { L2CoverageRuleInput, L3Evaluation, L3EvaluationInput, L3Evaluator, GateMode } from './types.js';
+
+/**
+ * 档位 → 最终判定（纯函数，ADR-014 D1）：只改判定强度，不动判定逻辑。
+ * - strict：flag 升 block（含 L3 shadow 与 L2 覆盖率 report-only）
+ * - relaxed：只放宽 L3 的概率判定（block→flag）；L1/L2 是确定性判定，不放宽
+ * - audit-only：全跑全记、不阻断（block/flag 一律记 flag）
+ * - standard：原判定（调用方短路，不进本函数）
+ */
+export function resolveGateDecision(
+  mode: GateMode,
+  report: Pick<GateReport, 'decision' | 'decidedBy'>,
+): GateReport['decision'] {
+  const decision = report.decision;
+  if (mode === 'strict') return decision === 'flag' ? 'block' : decision;
+  if (mode === 'relaxed') return report.decidedBy === 'l3' && decision === 'block' ? 'flag' : decision;
+  return decision === 'pass' ? decision : 'flag';
+}
 
 export interface GateChainDeps {
   /** 产物契约库（存 L3 证据记录，Claim Check；失败不阻断门禁判定） */
@@ -90,6 +107,20 @@ export class GateChainImpl implements GateChain {
 
   /** 门禁责任链 L1→L2→L3：短路，返回 GateReport（decision/decidedBy/l1/l2/l3/evidenceRef） */
   async run(input: GateChainInput): Promise<GateReport> {
+    const report = await this.#evaluate(input);
+    const mode = mergeGateConfigs(input.stageConfig.gates).mode ?? 'standard';
+    if (mode === 'standard') return report; // 缺省档：行为与 3.6.0 完全一致
+    const decision = resolveGateDecision(mode, report);
+    const next: GateReport = { ...report, decision, gateMode: mode };
+    if (decision !== report.decision) {
+      // 档位改写了层判定：单独留痕，层事件保留原判（谁判的、被谁改写，两条都能查）
+      this.#emitGate(input.traceId, input.stageId, decision, mode);
+    }
+    return next;
+  }
+
+  /** 档位生效前的责任链本体（原 run 语义，未做任何强度调整） */
+  async #evaluate(input: GateChainInput): Promise<GateReport> {
     const { projectId, stageId, stageConfig, stageContext, artifacts, traceId } = input;
     const eff = mergeGateConfigs(stageConfig.gates);
     const report: GateReport = { decision: 'pass', decidedBy: 'l1' };
@@ -221,7 +252,7 @@ export class GateChainImpl implements GateChain {
   }
 
   /** 观测旁路：gate 事件（type='gate'，span 树节点），异步不阻塞主流程 */
-  #emitGate(traceId: string, stageId: string, status: string): void {
+  #emitGate(traceId: string, stageId: string, status: string, gateMode?: GateMode): void {
     const event: TraceEvent = {
       traceId,
       spanId: randomUUID(),
@@ -230,6 +261,7 @@ export class GateChainImpl implements GateChain {
       status,
       channel: 'orchestration',
       timestamp: new Date().toISOString(),
+      ...(gateMode !== undefined ? { gateMode } : {}),
     };
     void this.#obs.emit(event).catch(() => {
       /* 观测失败不影响门禁判定 */

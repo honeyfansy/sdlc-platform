@@ -13,8 +13,10 @@
 export { PACKAGE_NAME, PACKAGE_VERSION } from './package-info.js';
 
 // 接缝实现
-export { GateChainImpl } from './gate-chain.js';
+export { GateChainImpl, resolveGateDecision } from './gate-chain.js';
 export type { GateChainDeps } from './gate-chain.js';
+// 门禁档位（ADR-014 D1）：GateConfig[] → 最严档位
+export { mergeGateMode } from './merge-config.js';
 
 // L1 / L2
 export { runL1, L1_META_HEADER_SCHEMA, isContractVersionCompatible, requireReviewedGate } from './l1.js';

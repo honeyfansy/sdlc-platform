@@ -1,0 +1,34 @@
+{
+  "contractVersion": "3.7.0",
+  "schema": "human-gate-decision.schema.json",
+  "capturedAt": "2026-12-13T07:26:12.470Z",
+  "signature": {
+    "type": "object",
+    "required": [
+      "decision",
+      "reviewer",
+      "timestamp"
+    ],
+    "additionalProperties": false,
+    "properties": {
+      "decision": {
+        "type": "string",
+        "enum": [
+          "approve",
+          "reject",
+          "request-changes"
+        ]
+      },
+      "reviewer": {
+        "type": "string"
+      },
+      "comment": {
+        "type": "string"
+      },
+      "timestamp": {
+        "type": "string",
+        "format": "date-time"
+      }
+    }
+  }
+}

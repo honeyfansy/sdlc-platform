@@ -174,6 +174,10 @@ export interface StageConfigOverride {
  * 契约#3 门禁配置（L1/L2/L3）
  */
 export interface GateConfig {
+  /**
+   * 门禁档位（ADR-014 D1）：判定逻辑不变，只调判定强度。strict=flag 升 block（不看 L3 shadow）；standard=按各层自身配置（缺省）；relaxed=只放宽 L3 的 block（L1/L2 确定性判定不放宽）；audit-only=全跑全记但不阻断（block/flag 一律记 flag）。非 standard 时 GateReport.gateMode 与 gate 事件留痕
+   */
+  mode?: 'strict' | 'standard' | 'relaxed' | 'audit-only';
   l1?: {
     schema?: string;
   };
@@ -242,6 +246,10 @@ export interface GateReport {
   };
   decision: 'pass' | 'block' | 'flag';
   decidedBy: 'l1' | 'l2' | 'l3' | 'human';
+  /**
+   * 生效门禁档位（ADR-014 D1 留痕）：仅当档位非 standard 时出现——半年后要能回答「这个需求当时为什么能过」
+   */
+  gateMode?: 'strict' | 'standard' | 'relaxed' | 'audit-only';
   evidenceRef?: string;
 }
 /**
@@ -778,6 +786,10 @@ export interface TraceEvent {
    */
   seq?: number;
   status?: string;
+  /**
+   * gate 事件生效档位（ADR-014 D1）：仅当档位非 standard 时出现，与 GateReport.gateMode 同源
+   */
+  gateMode?: 'strict' | 'standard' | 'relaxed' | 'audit-only';
   channel?: 'orchestration' | 'sidecar';
   /**
    * 本次执行选定的 Agent Profile 决议快照（profileId=agent+model 原子绑定；审计/成本归因按此定格，不二次解析）

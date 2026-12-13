@@ -143,6 +143,13 @@ class Status(Enum):
     SUPERSEDED = 'superseded'
 
 
+class Mode(Enum):
+    STRICT = 'strict'
+    STANDARD = 'standard'
+    RELAXED = 'relaxed'
+    AUDIT_ONLY = 'audit-only'
+
+
 class L1(BaseModel):
     model_config = ConfigDict(
         extra='forbid',
@@ -157,7 +164,7 @@ class L2(BaseModel):
     rules: list[str] | None = None
 
 
-class Mode(Enum):
+class Mode1(Enum):
     SHADOW = 'shadow'
     BLOCK = 'block'
 
@@ -167,12 +174,16 @@ class L3(BaseModel):
         extra='forbid',
     )
     evaluatorRef: str
-    mode: Mode
+    mode: Mode1
 
 
 class GateConfig(BaseModel):
     model_config = ConfigDict(
         extra='forbid',
+    )
+    mode: Mode | None = Field(
+        None,
+        description='门禁档位（ADR-014 D1）：判定逻辑不变，只调判定强度。strict=flag 升 block（不看 L3 shadow）；standard=按各层自身配置（缺省）；relaxed=只放宽 L3 的 block（L1/L2 确定性判定不放宽）；audit-only=全跑全记但不阻断（block/flag 一律记 flag）。非 standard 时 GateReport.gateMode 与 gate 事件留痕',
     )
     l1: L1 | None = None
     l2: L2 | None = None
@@ -232,6 +243,10 @@ class GateReport(BaseModel):
     l3: L31 | None = None
     decision: Decision
     decidedBy: DecidedBy
+    gateMode: Mode | None = Field(
+        None,
+        description='生效门禁档位（ADR-014 D1 留痕）：仅当档位非 standard 时出现——半年后要能回答「这个需求当时为什么能过」',
+    )
     evidenceRef: str | None = None
 
 
@@ -577,7 +592,7 @@ class StageDocument(BaseModel):
     version: constr(pattern=r'^v[0-9]+$') | None = None
 
 
-class Mode1(Enum):
+class Mode2(Enum):
     AI = 'ai'
     MANUAL = 'manual'
     SKIP = 'skip'
@@ -591,7 +606,7 @@ class StageNode(BaseModel):
     libraryRef: StageId
     dependsOn: list[DependsOn]
     optional: bool | None = False
-    mode: Mode1 | None = None
+    mode: Mode2 | None = None
     rejectToStepKey: str | None = Field(
         None,
         description='打回/回退目标阶段：request-changes/reject 时回退到该阶段（如 test 失败回退到 dev 而非 code-review）；缺省=重做当前阶段',
@@ -752,6 +767,10 @@ class TraceEvent(BaseModel):
         description='事件在本次 run 内的单调序号，progress 心跳与 no-progress 判死共用（ADR-012 D5）',
     )
     status: str | None = None
+    gateMode: Mode | None = Field(
+        None,
+        description='gate 事件生效档位（ADR-014 D1）：仅当档位非 standard 时出现，与 GateReport.gateMode 同源',
+    )
     channel: Channel | None = None
     agentProfile: AgentProfile1 | None = Field(
         None,
@@ -884,7 +903,7 @@ class StageState(BaseModel):
     )
     status: Status1
     prevStatus: PrevStatus | None = None
-    mode: Mode1
+    mode: Mode2
     artifacts: list[ArtifactRef]
     gitRef: GitRef | None = Field(
         None,

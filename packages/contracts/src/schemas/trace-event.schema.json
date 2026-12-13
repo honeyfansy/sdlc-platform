@@ -34,6 +34,11 @@
     "epoch": { "type": "integer", "minimum": 0, "description": "接管纪元：同一次 attempt 内每换一次执行体/会话接管 +1，0 表示首次（ADR-012 D2）" },
     "seq": { "type": "integer", "minimum": 1, "description": "事件在本次 run 内的单调序号，progress 心跳与 no-progress 判死共用（ADR-012 D5）" },
     "status": { "type": "string" },
+    "gateMode": {
+      "type": "string",
+      "description": "gate 事件生效档位（ADR-014 D1）：仅当档位非 standard 时出现，与 GateReport.gateMode 同源",
+      "enum": ["strict", "standard", "relaxed", "audit-only"]
+    },
     "channel": { "type": "string", "enum": ["orchestration", "sidecar"] },
     "agentProfile": {
       "type": "object",

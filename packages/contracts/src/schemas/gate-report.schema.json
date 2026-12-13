@@ -34,6 +34,11 @@
     },
     "decision": { "type": "string", "enum": ["pass", "block", "flag"] },
     "decidedBy": { "type": "string", "enum": ["l1", "l2", "l3", "human"] },
+    "gateMode": {
+      "type": "string",
+      "description": "生效门禁档位（ADR-014 D1 留痕）：仅当档位非 standard 时出现——半年后要能回答「这个需求当时为什么能过」",
+      "enum": ["strict", "standard", "relaxed", "audit-only"]
+    },
     "evidenceRef": { "type": "string" }
   }
 }

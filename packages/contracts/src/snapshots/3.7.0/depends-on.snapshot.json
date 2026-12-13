@@ -1,0 +1,34 @@
+{
+  "contractVersion": "3.7.0",
+  "schema": "depends-on.schema.json",
+  "capturedAt": "2026-12-13T07:26:12.467Z",
+  "signature": {
+    "type": "object",
+    "required": [
+      "nodeId",
+      "waitFor"
+    ],
+    "additionalProperties": false,
+    "properties": {
+      "nodeId": {
+        "type": "string"
+      },
+      "artifactTypes": {
+        "type": "array",
+        "items": {
+          "type": "string"
+        }
+      },
+      "waitFor": {
+        "type": "string",
+        "enum": [
+          "all",
+          "any"
+        ]
+      },
+      "optional": {
+        "type": "boolean"
+      }
+    }
+  }
+}

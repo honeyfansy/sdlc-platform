@@ -7,7 +7,25 @@
  */
 
 import type { ArtifactRef, GateConfig } from '@dlc/contracts';
-import type { EffectiveGateConfig } from './types.js';
+import type { EffectiveGateConfig, GateMode } from './types.js';
+
+/** 档位严格度排序（越大越严）：多源合并取最严，降严被拒绝（与 L3 shadow→block 同一口径） */
+const MODE_RANK: Record<GateMode, number> = {
+  'audit-only': 0,
+  relaxed: 1,
+  standard: 2,
+  strict: 3,
+};
+
+/** 归并档位：数组内任一源声明更严档位则以更严者为准；全缺省 → undefined（按 standard 执行） */
+export function mergeGateMode(gates: GateConfig[] | undefined): GateMode | undefined {
+  let picked: GateMode | undefined;
+  for (const g of gates ?? []) {
+    if (g.mode === undefined) continue;
+    if (picked === undefined || MODE_RANK[g.mode] > MODE_RANK[picked]) picked = g.mode;
+  }
+  return picked;
+}
 
 /**
  * 归并 GateConfig[]（project>team>global 三层合并后下发，门禁只严不松 F-1002）：
@@ -37,6 +55,8 @@ export function mergeGateConfigs(gates: GateConfig[] | undefined): EffectiveGate
   }
 
   const eff: EffectiveGateConfig = { l2: { rules: [...rules] } };
+  const gateMode = mergeGateMode(gates ?? []);
+  if (gateMode !== undefined) eff.mode = gateMode;
   if (schema !== undefined) eff.l1 = { schema };
   if (evaluatorRef !== undefined) {
     eff.l3 = { evaluatorRef, mode: mode ?? 'shadow' };
