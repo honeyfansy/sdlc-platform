@@ -12,6 +12,17 @@
     "stages": {
       "type": "object",
       "additionalProperties": { "$ref": "stage-state.schema.json" }
+    },
+    "aborted": {
+      "type": "object",
+      "additionalProperties": false,
+      "description": "ADR-015：整条 pipeline 被放弃时留痕（用户主动放弃 / 预算耗尽）。一旦存在，workflow 不再调度任何阶段。",
+      "required": ["by", "at"],
+      "properties": {
+        "by": { "type": "string", "enum": ["user", "budget"] },
+        "reason": { "type": "string" },
+        "at": { "type": "string", "format": "date-time" }
+      }
     }
   }
 }

@@ -1,0 +1,47 @@
+{
+  "contractVersion": "3.6.0",
+  "schema": "knowledge-chunk.schema.json",
+  "capturedAt": "2026-12-13T04:47:28.286Z",
+  "signature": {
+    "type": "object",
+    "required": [
+      "chunkId",
+      "dim",
+      "embeddingModel",
+      "score",
+      "sourceRef",
+      "text"
+    ],
+    "additionalProperties": false,
+    "properties": {
+      "chunkId": {
+        "type": "string"
+      },
+      "text": {
+        "type": "string"
+      },
+      "score": {
+        "type": "number"
+      },
+      "sourceRef": {
+        "type": "string"
+      },
+      "docVersion": {
+        "type": "string"
+      },
+      "embeddingModel": {
+        "type": "string"
+      },
+      "dim": {
+        "type": "integer",
+        "minimum": 1
+      },
+      "namespace": {
+        "type": "string"
+      },
+      "meta": {
+        "type": "object"
+      }
+    }
+  }
+}

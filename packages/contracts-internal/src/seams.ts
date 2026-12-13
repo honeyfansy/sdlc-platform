@@ -98,6 +98,37 @@ export interface FlowEngine {
   transitionStage(input: TransitionStageInput): Promise<void>;
   /** 应用暂停/恢复命令（唯一反向控制） */
   applyPause(cmd: PauseCommand): Promise<void>;
+  /**
+   * 取消单个阶段（ADR-015 人止损）：在飞 activity 被取消，阶段落 failed + USER_CANCELED，
+   * 下游保持 pending 等人决定「重试」还是「放弃整条」。幂等：终态阶段为 no-op。
+   */
+  cancelStage(cmd: CancelStageCommand): Promise<void>;
+  /**
+   * 放弃整条 pipeline（ADR-015）：在飞 activity 取消，未终态阶段收口，PipelineJson.aborted 留痕，
+   * workflow 退出终态、不再接受调度。
+   */
+  abortPipeline(cmd: AbortPipelineCommand): Promise<void>;
+}
+
+/** 取消发起方：user 人工止损 / budget 预算熔断 / scale_in 编排侧缩容（不得与用户取消混计） */
+export type CancelActor = 'user' | 'budget' | 'scale_in';
+
+/** 阶段级取消命令（ADR-015 P0） */
+export interface CancelStageCommand {
+  requestId: string;
+  projectId: string;
+  stageId: string;
+  /** 缺省 user（人工止损）；budget 由预算熔断器发起 */
+  by?: CancelActor;
+  reason?: string;
+}
+
+/** 整条放弃命令（ADR-015 P0） */
+export interface AbortPipelineCommand {
+  requestId: string;
+  projectId: string;
+  by: 'user' | 'budget';
+  reason?: string;
 }
 
 // ===========================================================================
@@ -292,10 +323,27 @@ export interface ToolHealth {
 }
 
 export interface ToolExecutor {
-  /** 执行一个阶段 = 一次边车 Conversation run（POST /v1/stages/run） */
-  executeStage(ctx: StageContext, cfg: StageConfig): Promise<StageResult>;
+  /**
+   * 执行一个阶段 = 一次边车 Conversation run（POST /v1/stages/run）。
+   *
+   * `opts.signal`（ADR-015 P0）：activity 的取消信号，实现方应把它透传给底层 HTTP 请求，
+   * 这样取消能真正中断在飞的调用（而不是等 30 分钟超时）。不实现也不影响正确性，只是取消变慢。
+   */
+  executeStage(
+    ctx: StageContext,
+    cfg: StageConfig,
+    opts?: { signal?: AbortSignal },
+  ): Promise<StageResult>;
   /** 边车健康检查（GET /v1/health，含 modelTemplate 断言） */
   health(): Promise<ToolHealth>;
+  /**
+   * ADR-015 P0 旁路止损：让边车停掉该阶段在飞的执行体（POST /v1/stages/{id}/cancel）。
+   *
+   * 为什么是可选方法：这是「取消已经发生之后」的补偿动作，不是执行主路径。缺省实现（不提供）
+   * 只意味着远端会继续跑到自然结束，不影响阶段落态——落态由 workflow 决定。
+   * 实现方必须是 best-effort：抛错不能影响取消流程本身。
+   */
+  cancelStage?(ctx: StageContext): Promise<void>;
 }
 
 // ===========================================================================

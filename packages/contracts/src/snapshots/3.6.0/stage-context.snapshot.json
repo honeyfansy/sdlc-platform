@@ -1,0 +1,117 @@
+{
+  "contractVersion": "3.6.0",
+  "schema": "stage-context.schema.json",
+  "capturedAt": "2026-12-13T04:47:28.292Z",
+  "signature": {
+    "type": "object",
+    "required": [
+      "projectId",
+      "stageId",
+      "stageInputs",
+      "traceId"
+    ],
+    "additionalProperties": false,
+    "properties": {
+      "projectId": {
+        "type": "string",
+        "pattern": "^[a-zA-Z0-9-_]+$"
+      },
+      "stageId": {
+        "type": "string",
+        "enum": [
+          "architecture",
+          "code-review",
+          "develop",
+          "document",
+          "prepare",
+          "requirement",
+          "test",
+          "test-case",
+          "test-strategy"
+        ]
+      },
+      "stageInputs": {
+        "type": "array",
+        "items": {
+          "ref": "artifact-ref.schema.json"
+        }
+      },
+      "goalRef": {
+        "type": "string"
+      },
+      "documents": {
+        "type": "array",
+        "items": {
+          "type": "object",
+          "additionalProperties": false,
+          "properties": {
+            "stageId": {
+              "type": "string"
+            },
+            "title": {
+              "type": "string"
+            },
+            "content": {
+              "type": "string"
+            }
+          },
+          "required": [
+            "content",
+            "stageId",
+            "title"
+          ]
+        }
+      },
+      "archSchema": {
+        "ref": "architecture-schema.schema.json"
+      },
+      "stageSchema": {
+        "ref": "stage-schema-definition.schema.json"
+      },
+      "author": {
+        "type": "string"
+      },
+      "authorName": {
+        "type": "string"
+      },
+      "agentProfile": {
+        "type": "object",
+        "additionalProperties": false,
+        "properties": {
+          "profileId": {
+            "type": "string"
+          },
+          "agentId": {
+            "type": "string"
+          },
+          "modelId": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "agentId",
+          "modelId",
+          "profileId"
+        ]
+      },
+      "testCodeIntent": {
+        "type": "string",
+        "enum": [
+          "automation",
+          "none"
+        ]
+      },
+      "traceId": {
+        "type": "string",
+        "pattern": "^[0-9a-fA-F]{32}$"
+      },
+      "runId": {
+        "type": "string"
+      },
+      "attempt": {
+        "type": "integer",
+        "minimum": 1
+      }
+    }
+  }
+}

@@ -111,6 +111,12 @@ class DependsOn(BaseModel):
     optional: bool | None = None
 
 
+class CanceledBy(Enum):
+    USER = 'user'
+    BUDGET = 'budget'
+    SCALE_IN = 'scale_in'
+
+
 class Failure(BaseModel):
     model_config = ConfigDict(
         extra='forbid',
@@ -118,6 +124,10 @@ class Failure(BaseModel):
     code: str
     reason: str
     retryable: bool
+    canceledBy: CanceledBy | None = Field(
+        None,
+        description='取消发起方（ADR-015）。code=USER_CANCELED/BUDGET_EXCEEDED 时必填；scale_in 为编排侧缩容中断，不得与用户取消混计。',
+    )
 
 
 class Scope(Enum):
@@ -386,6 +396,20 @@ class Metrics(BaseModel):
     retries: conint(ge=0)
 
 
+class By(Enum):
+    USER = 'user'
+    BUDGET = 'budget'
+
+
+class Aborted(BaseModel):
+    model_config = ConfigDict(
+        extra='forbid',
+    )
+    by: By
+    reason: str | None = None
+    at: AwareDatetime
+
+
 class Status1(Enum):
     PENDING = 'pending'
     IN_PROGRESS = 'in-progress'
@@ -404,6 +428,10 @@ class Failure1(BaseModel):
     code: str | None = None
     reason: str | None = None
     retryable: bool | None = None
+    canceledBy: CanceledBy | None = Field(
+        None,
+        description='取消发起方（ADR-015）：attempt 级留痕，重跑时新开一条 attempt',
+    )
     occurredAt: AwareDatetime | None = None
 
 
@@ -611,6 +639,10 @@ class Failure2(BaseModel):
     code: str | None = None
     reason: str | None = None
     retryable: bool | None = None
+    canceledBy: CanceledBy | None = Field(
+        None,
+        description='取消发起方（ADR-015）：user 人工止损、budget 预算熔断、scale_in 缩容中断',
+    )
     occurredAt: AwareDatetime | None = None
     attempts: conint(ge=0) | None = None
 
@@ -880,3 +912,7 @@ class PipelineJson(BaseModel):
     projectId: str
     templateRef: TemplateRef
     stages: dict[str, StageState]
+    aborted: Aborted | None = Field(
+        None,
+        description='ADR-015：整条 pipeline 被放弃时留痕（用户主动放弃 / 预算耗尽）。一旦存在，workflow 不再调度任何阶段。',
+    )

@@ -106,6 +106,10 @@ export interface Failure {
   code: string;
   reason: string;
   retryable: boolean;
+  /**
+   * 取消发起方（ADR-015）。code=USER_CANCELED/BUDGET_EXCEEDED 时必填；scale_in 为编排侧缩容中断，不得与用户取消混计。
+   */
+  canceledBy?: 'user' | 'budget' | 'scale_in';
 }
 /**
  * F-1000 数据驱动流程引擎：流程编排定义（设计时单真相）
@@ -380,6 +384,14 @@ export interface PipelineJson {
   stages: {
     [k: string]: StageState;
   };
+  /**
+   * ADR-015：整条 pipeline 被放弃时留痕（用户主动放弃 / 预算耗尽）。一旦存在，workflow 不再调度任何阶段。
+   */
+  aborted?: {
+    by: 'user' | 'budget';
+    reason?: string;
+    at: string;
+  };
 }
 export interface TemplateRef {
   id: string;
@@ -411,6 +423,10 @@ export interface StageState {
     code?: string;
     reason?: string;
     retryable?: boolean;
+    /**
+     * 取消发起方（ADR-015）：user 人工止损、budget 预算熔断、scale_in 缩容中断
+     */
+    canceledBy?: 'user' | 'budget' | 'scale_in';
     occurredAt?: string;
     attempts?: number;
   };
@@ -465,6 +481,10 @@ export interface StageAttempt {
     code?: string;
     reason?: string;
     retryable?: boolean;
+    /**
+     * 取消发起方（ADR-015）：attempt 级留痕，重跑时新开一条 attempt
+     */
+    canceledBy?: 'user' | 'budget' | 'scale_in';
     occurredAt?: string;
   };
   gateReport?: GateReport;
