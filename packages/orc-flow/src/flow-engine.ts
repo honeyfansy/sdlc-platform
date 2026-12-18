@@ -244,6 +244,11 @@ export interface FlowEngineOptions {
    * 缺省 undefined = 无法展开（resolve 返回 null → 回落 env）。
    */
   agentProfileCatalog?: Record<string, AgentProfileDefinition>;
+  /**
+   * token 预算熔断（ADR-015 P1 补齐，内存引擎版）：阶段级结算，累计 tokens 超过上限就整条
+   * 按 aborted.by='budget' 收口；未设 = 永不熔断。Temporal 引擎按 workflow 输入 tokenBudget。
+   */
+  tokenBudget?: number;
 }
 
 /** 运行中的 workflow 内存注册表（P1 模拟 Temporal workflow；集成阶段换真实执行体）。 */
@@ -260,6 +265,8 @@ export interface WorkflowRuntime {
   processedRequests: Set<string>;
   /** ADR-015：整条放弃留痕（存在即终态，引擎不再调度）。 */
   aborted?: PipelineJson['aborted'];
+  /** ADR-015 P1：已结算 token 累计（仅本内存 workflow 运行时，阶段级结算）。 */
+  tokensSpent: number;
   /** 回退目标阶段 → 已回退次数（rejectToStepKey 防死循环阈值）。 */
   rollbackCounts: Map<string, number>;
   /** CR 阶段 → 已打回次数（E1：verdict=reject 自动回流 / 人工 reject 裁决，独立于 rollbackCounts）。 */
@@ -367,6 +374,7 @@ export class FlowEngineImpl implements FlowEngine {
     | ((projectId: string, stageId: string) => Promise<AgentProfileChain | null>)
     | undefined;
   private readonly agentProfileCatalog: Record<string, AgentProfileDefinition> | undefined;
+  private readonly tokenBudget: number | undefined;
   /** 校验历史记录 id 的进程内单调计数器（vh-<seq>，缺口⑤）。 */
   private validationSeq = 0;
 
@@ -397,6 +405,7 @@ export class FlowEngineImpl implements FlowEngine {
     this.stageOwnerSource = options.stageOwnerSource;
     this.agentProfileSource = options.agentProfileSource;
     this.agentProfileCatalog = options.agentProfileCatalog;
+    this.tokenBudget = options.tokenBudget;
   }
 
   // =========================================================================
@@ -444,6 +453,7 @@ export class FlowEngineImpl implements FlowEngine {
       processedRequests: new Set(),
       rollbackCounts: new Map(),
       crRejectCounts: new Map(),
+      tokensSpent: 0,
       startedAt: now,
     };
     this.workflows.set(workflowId, runtime);
@@ -998,6 +1008,11 @@ export class FlowEngineImpl implements FlowEngine {
 
   /** 调度循环：按拓扑序反复扫描，跑所有就绪（readiness 门通过）且未暂停的阶段。 */
   private async advance(runtime: WorkflowRuntime): Promise<void> {
+    // ADR-015 P1：进入调度前先看预算（之前阶段已超限时不再启动任何新阶段）。
+    if (this.budgetExceeded(runtime) && runtime.aborted === undefined) {
+      await this.abortPipelineBudget(runtime);
+      return;
+    }
     const maxIterations = runtime.plan.orderedStageIds.length + 1;
     let progressed = true;
     let iterations = 0;
@@ -1015,9 +1030,47 @@ export class FlowEngineImpl implements FlowEngine {
           continue;
         }
         await this.runStage(runtime, stageId);
+        // ADR-015 P1：阶段级结算后立刻判预算，超限即整条收口（不再调度后续阶段）。
+        if (this.budgetExceeded(runtime)) {
+          await this.abortPipelineBudget(runtime);
+          return;
+        }
         progressed = true;
       }
     }
+  }
+
+  /** 预算是否耗尽（ADR-015 P1）：未设上限 = 永不熔断。 */
+  private budgetExceeded(runtime: WorkflowRuntime): boolean {
+    return this.tokenBudget !== undefined && runtime.tokensSpent > this.tokenBudget;
+  }
+
+  /**
+   * 预算熔断收口（内存引擎版，与 worker abortPipelineNow('budget') 同语义）：
+   * 先登记 aborted，再把未终态阶段收口——在飞/待裁决 → BUDGET_EXCEEDED + canceledBy='budget'，
+   * 未开始 → PIPELINE_ABORTED（retryable:false），并落审计事件。
+   */
+  private async abortPipelineBudget(runtime: WorkflowRuntime): Promise<void> {
+    if (runtime.aborted !== undefined) return; // 幂等：只认第一次
+    const reason = `token 预算耗尽：已结算 ${runtime.tokensSpent} > 上限 ${this.tokenBudget}`;
+    const now = this.now();
+    runtime.aborted = { by: 'budget', reason, at: now };
+    for (const [stageId, stage] of Object.entries(runtime.stages)) {
+      if (TERMINAL_STATUSES.has(stage.status)) continue;
+      const started = stage.status === 'in-progress' || stage.status === 'needs-review';
+      runtime.stages[stageId] = started
+        ? cancelStageState(stage, 'budget', reason, now)
+        : abortedStageState(stage, 'budget', now);
+      runtime.pausedStages.delete(stageId);
+    }
+    await this.emit(runtime, 'decision', 'pipeline', 'aborted', { by: 'budget', reason });
+    await this.audit(runtime, {
+      action: 'abort-pipeline',
+      actor: 'system',
+      stageId: 'pipeline',
+      reason,
+    });
+    await this.persist(runtime);
   }
 
   /** 回退阶段点：重置「目标阶段 → 当前阶段」拓扑区间为 pending，随后由 advance 从目标重新驱动。 */
@@ -1160,6 +1213,10 @@ export class FlowEngineImpl implements FlowEngine {
     }
 
     const result = await this.toolExecutor.executeStage(ctx, cfg);
+
+    // ADR-015 P1：阶段级预算结算（与 worker workflow 同口径：只结真实产出，取消/放弃不结算；
+    // 超限后的整条收口由 advance 在落态后立即执行）。
+    runtime.tokensSpent += result.metrics?.tokens ?? 0;
 
     // M-HOOK-01：产物生成后跑 post hooks（StageConfig.postHooks）；任一不 ok → 阻断（可回退/打回）。
     const postBlocked = await this.runPostHooks(stageId, ctx, cfg, result, runtime);

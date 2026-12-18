@@ -398,6 +398,8 @@ export function createHarness(opts?: {
   stageDocumentSource?: StageDocumentSource;
   /** 可选：ADR-014 D3-1 promptRef 解析器（promptRef → promptPack）。 */
   resolvePromptPack?: (promptRef: string, stageId: string) => Promise<NonNullable<StageContext['promptPack']>>;
+  /** 可选：ADR-015 P1 token 预算（内存引擎阶段级结算）。 */
+  tokenBudget?: number;
 }): Harness {
   const gate = new MemoryGateChain();
   const hitl = new MemoryHITL();
@@ -428,6 +430,7 @@ export function createHarness(opts?: {
     resolveStageInputFilter: opts?.resolveStageInputFilter,
     stageDocumentSource: docs,
     ...(opts?.resolvePromptPack !== undefined ? { resolvePromptPack: opts.resolvePromptPack } : {}),
+    ...(opts?.tokenBudget !== undefined ? { tokenBudget: opts.tokenBudget } : {}),
     gateChain: gate,
     hitlOrchestrator: hitl,
     artifactStore: store,
