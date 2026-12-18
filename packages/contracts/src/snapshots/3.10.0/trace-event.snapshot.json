@@ -1,0 +1,144 @@
+{
+  "contractVersion": "3.10.0",
+  "schema": "trace-event.schema.json",
+  "capturedAt": "2026-12-18T10:30:26.773Z",
+  "signature": {
+    "type": "object",
+    "required": [
+      "spanId",
+      "timestamp",
+      "traceId",
+      "type"
+    ],
+    "additionalProperties": false,
+    "properties": {
+      "traceId": {
+        "type": "string"
+      },
+      "spanId": {
+        "type": "string"
+      },
+      "parentSpanId": {
+        "type": "string"
+      },
+      "type": {
+        "type": "string",
+        "enum": [
+          "back-to-spec",
+          "decision",
+          "gate",
+          "human-gate",
+          "lifecycle",
+          "progress",
+          "stage-end",
+          "stage-start",
+          "step",
+          "tool-call",
+          "trace"
+        ]
+      },
+      "stageId": {
+        "type": "string"
+      },
+      "projectId": {
+        "type": "string"
+      },
+      "runId": {
+        "type": "string"
+      },
+      "attempt": {
+        "type": "integer",
+        "minimum": 1
+      },
+      "epoch": {
+        "type": "integer",
+        "minimum": 0
+      },
+      "seq": {
+        "type": "integer",
+        "minimum": 1
+      },
+      "status": {
+        "type": "string"
+      },
+      "gateMode": {
+        "type": "string",
+        "enum": [
+          "audit-only",
+          "relaxed",
+          "standard",
+          "strict"
+        ]
+      },
+      "channel": {
+        "type": "string",
+        "enum": [
+          "orchestration",
+          "sidecar"
+        ]
+      },
+      "agentProfile": {
+        "type": "object",
+        "additionalProperties": false,
+        "properties": {
+          "profileId": {
+            "type": "string"
+          },
+          "agentId": {
+            "type": "string"
+          },
+          "modelId": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "agentId",
+          "modelId",
+          "profileId"
+        ]
+      },
+      "metrics": {
+        "type": "object",
+        "additionalProperties": false,
+        "properties": {
+          "tokens": {
+            "type": "integer",
+            "minimum": 0
+          },
+          "durationMs": {
+            "type": "integer",
+            "minimum": 0
+          }
+        }
+      },
+      "timestamp": {
+        "type": "string",
+        "format": "date-time"
+      },
+      "steerMessages": {
+        "type": "array",
+        "items": {
+          "type": "object",
+          "additionalProperties": false,
+          "properties": {
+            "text": {
+              "type": "string"
+            },
+            "by": {
+              "type": "string"
+            },
+            "at": {
+              "type": "string",
+              "format": "date-time"
+            }
+          },
+          "required": [
+            "at",
+            "by",
+            "text"
+          ]
+        }
+      }
+    }
+  }
+}

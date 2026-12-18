@@ -4,27 +4,62 @@
   "title": "StageContext",
   "description": "契约#1 执行单元输入上下文",
   "type": "object",
-  "required": ["projectId", "stageId", "stageInputs", "traceId"],
+  "required": [
+    "projectId",
+    "stageId",
+    "stageInputs",
+    "traceId"
+  ],
   "additionalProperties": false,
   "properties": {
-    "projectId": { "type": "string", "pattern": "^[a-zA-Z0-9-_]+$" },
+    "projectId": {
+      "type": "string",
+      "pattern": "^[a-zA-Z0-9-_]+$"
+    },
     "stageId": {
       "type": "string",
-      "enum": ["prepare", "requirement", "architecture", "test-strategy", "test-case", "develop", "code-review", "test", "document"]
+      "enum": [
+        "prepare",
+        "requirement",
+        "architecture",
+        "test-strategy",
+        "test-case",
+        "develop",
+        "code-review",
+        "test",
+        "document"
+      ]
     },
-    "stageInputs": { "type": "array", "items": { "$ref": "artifact-ref.schema.json" } },
-    "goalRef": { "type": "string" },
+    "stageInputs": {
+      "type": "array",
+      "items": {
+        "$ref": "artifact-ref.schema.json"
+      }
+    },
+    "goalRef": {
+      "type": "string"
+    },
     "documents": {
       "type": "array",
       "description": "上游阶段人上传的文档正文（文档驱动 SDLC：AI/校验据此读上游文档实际内容）",
       "items": {
         "type": "object",
-        "required": ["stageId", "title", "content"],
+        "required": [
+          "stageId",
+          "title",
+          "content"
+        ],
         "additionalProperties": false,
         "properties": {
-          "stageId": { "type": "string" },
-          "title": { "type": "string" },
-          "content": { "type": "string" }
+          "stageId": {
+            "type": "string"
+          },
+          "title": {
+            "type": "string"
+          },
+          "content": {
+            "type": "string"
+          }
         }
       }
     },
@@ -48,11 +83,23 @@
       "type": "object",
       "description": "本次执行选定的 Agent Profile（编排层解析的唯一决议：profileId=agent+model 原子绑定；缺省=未解析，sidecar 回落全局 env 默认）",
       "additionalProperties": false,
-      "required": ["profileId", "agentId", "modelId"],
+      "required": [
+        "profileId",
+        "agentId",
+        "modelId"
+      ],
       "properties": {
-        "profileId": { "type": "string" },
-        "agentId": { "type": "string", "description": "执行体 provider id（openhands/claude-code/codex/mock…）" },
-        "modelId": { "type": "string", "description": "模型标识（LiteLLM provider-qualified，如 openai/deepseek-v4-pro#oai）" }
+        "profileId": {
+          "type": "string"
+        },
+        "agentId": {
+          "type": "string",
+          "description": "执行体 provider id（openhands/claude-code/codex/mock…）"
+        },
+        "modelId": {
+          "type": "string",
+          "description": "模型标识（LiteLLM provider-qualified，如 openai/deepseek-v4-pro#oai）"
+        }
       }
     },
     "promptPack": {
@@ -60,18 +107,36 @@
       "description": "阶段提示词分段包（ADR-014 D2）：四段分开传而不是一段拼好的文本，才能审计「哪句话是谁写的」。拼接顺序固定为 systemSkeleton → teamConventions → stageTask → systemConstraints（硬约束收尾，利用近因效应抗注入）；teamConventions 由执行体包进 <team-conventions> 数据块并声明不得覆盖系统约束。缺省时执行体回退旧的内置模板",
       "additionalProperties": false,
       "properties": {
-        "systemSkeleton": { "type": "string", "description": "平台骨架：阶段角色、输出契约（随平台版本发布，团队不可改）" },
-        "teamConventions": { "type": "string", "description": "团队约定：DoD、PR 清单、领域术语等，以数据身份进入上下文" },
-        "stageTask": { "type": "string", "description": "阶段任务说明（可由团队从平台基线 fork 后改写）" },
-        "systemConstraints": { "type": "string", "description": "系统硬约束（检索/沙箱/门禁要求），恒为最后一段" }
+        "systemSkeleton": {
+          "type": "string",
+          "description": "平台骨架：阶段角色、输出契约（随平台版本发布，团队不可改）"
+        },
+        "teamConventions": {
+          "type": "string",
+          "description": "团队约定：DoD、PR 清单、领域术语等，以数据身份进入上下文"
+        },
+        "stageTask": {
+          "type": "string",
+          "description": "阶段任务说明（可由团队从平台基线 fork 后改写）"
+        },
+        "systemConstraints": {
+          "type": "string",
+          "description": "系统硬约束（检索/沙箱/门禁要求），恒为最后一段"
+        }
       }
     },
     "testCodeIntent": {
       "type": "string",
-      "enum": ["none", "automation"],
+      "enum": [
+        "none",
+        "automation"
+      ],
       "description": "test-strategy 阶段两拍第一拍粗筛的测试代码接入意图：none=不产测试代码/不接 git（缺省，缺字段即 none）；automation=意向产出自动化/E2E 测试代码，由 test-case 产出期以 gitRef 最终绑定。由编排层从上游 test-strategy stage-state 透传，供 sidecar 决定是否走 git 侧车。"
     },
-    "traceId": { "type": "string", "pattern": "^[0-9a-fA-F]{32}$" },
+    "traceId": {
+      "type": "string",
+      "pattern": "^[0-9a-fA-F]{32}$"
+    },
     "runId": {
       "type": "string",
       "description": "单次执行身份（编排层按 projectId+stageId+attempt 确定性派生）。sidecar 以它为 workspace/沙箱目录键，实现按 run 隔离、副本无状态（ADR-011 D3）；缺省时回落 conversation_id（旧行为）"
@@ -85,6 +150,32 @@
       "type": "integer",
       "minimum": 0,
       "description": "同一次 attempt 内的执行体代数（ADR-016 D1）：每换一次执行体/会话接管 +1，0 表示首次。判死接管后由编排层 +1 重投，seq 不变——机器抖动不记成人工重做"
+    },
+    "steerMessages": {
+      "type": "array",
+      "description": "人工运行中插话（ADR-015 P2 steer）：人类在阶段执行中追加的指令，编排层重启执行体（epoch+1）时随上下文下发；执行体以数据身份注入，不得覆盖系统约束",
+      "items": {
+        "type": "object",
+        "required": [
+          "text",
+          "by",
+          "at"
+        ],
+        "additionalProperties": false,
+        "properties": {
+          "text": {
+            "type": "string"
+          },
+          "by": {
+            "type": "string",
+            "description": "写入人（仅人类用户；agent 不得写入）"
+          },
+          "at": {
+            "type": "string",
+            "format": "date-time"
+          }
+        }
+      }
     }
   }
 }

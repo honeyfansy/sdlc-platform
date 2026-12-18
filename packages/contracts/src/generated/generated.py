@@ -556,6 +556,15 @@ class TestCodeIntent(Enum):
     AUTOMATION = 'automation'
 
 
+class SteerMessage(BaseModel):
+    model_config = ConfigDict(
+        extra='forbid',
+    )
+    text: str
+    by: str = Field(..., description='写入人（仅人类用户；agent 不得写入）')
+    at: AwareDatetime
+
+
 class Audience(Enum):
     AI = 'ai'
     HUMAN = 'human'
@@ -757,6 +766,15 @@ class Metrics1(BaseModel):
     durationMs: conint(ge=0) | None = None
 
 
+class SteerMessage1(BaseModel):
+    model_config = ConfigDict(
+        extra='forbid',
+    )
+    text: str
+    by: str
+    at: AwareDatetime
+
+
 class TraceEvent(BaseModel):
     model_config = ConfigDict(
         extra='forbid',
@@ -800,6 +818,10 @@ class TraceEvent(BaseModel):
     )
     metrics: Metrics1 | None = None
     timestamp: AwareDatetime
+    steerMessages: list[SteerMessage1] | None = Field(
+        None,
+        description='本次执行体收到的运行中人工指令（ADR-015 P2 steer）：随生命周期事件进 trace，全程可审计',
+    )
 
 
 class ArtifactRef(BaseModel):
@@ -905,6 +927,10 @@ class StageContext(BaseModel):
     epoch: conint(ge=0) | None = Field(
         None,
         description='同一次 attempt 内的执行体代数（ADR-016 D1）：每换一次执行体/会话接管 +1，0 表示首次。判死接管后由编排层 +1 重投，seq 不变——机器抖动不记成人工重做',
+    )
+    steerMessages: list[SteerMessage] | None = Field(
+        None,
+        description='人工运行中插话（ADR-015 P2 steer）：人类在阶段执行中追加的指令，编排层重启执行体（epoch+1）时随上下文下发；执行体以数据身份注入，不得覆盖系统约束',
     )
 
 

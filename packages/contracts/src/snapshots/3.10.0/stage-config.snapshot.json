@@ -1,0 +1,45 @@
+{
+  "contractVersion": "3.10.0",
+  "schema": "stage-config.schema.json",
+  "capturedAt": "2026-12-18T10:30:26.770Z",
+  "signature": {
+    "type": "object",
+    "required": [
+      "gates",
+      "templateRef"
+    ],
+    "additionalProperties": false,
+    "properties": {
+      "templateRef": {
+        "ref": "template-ref.schema.json"
+      },
+      "promptRef": {
+        "type": "string"
+      },
+      "agent": {
+        "type": "string"
+      },
+      "prevHooks": {
+        "type": "array",
+        "items": {
+          "type": "string"
+        }
+      },
+      "postHooks": {
+        "type": "array",
+        "items": {
+          "type": "string"
+        }
+      },
+      "gates": {
+        "type": "array",
+        "items": {
+          "ref": "gate-config.schema.json"
+        }
+      },
+      "humanGate": {
+        "ref": "human-gate-config.schema.json"
+      }
+    }
+  }
+}

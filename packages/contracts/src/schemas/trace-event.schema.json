@@ -4,12 +4,23 @@
   "title": "TraceEvent",
   "description": "契约#5 观测事件（span 树节点）",
   "type": "object",
-  "required": ["traceId", "spanId", "type", "timestamp"],
+  "required": [
+    "traceId",
+    "spanId",
+    "type",
+    "timestamp"
+  ],
   "additionalProperties": false,
   "properties": {
-    "traceId": { "type": "string" },
-    "spanId": { "type": "string" },
-    "parentSpanId": { "type": "string" },
+    "traceId": {
+      "type": "string"
+    },
+    "spanId": {
+      "type": "string"
+    },
+    "parentSpanId": {
+      "type": "string"
+    },
     "type": {
       "type": "string",
       "description": "事件族（ADR-012 D3）：trace=run 根节点 / lifecycle=run·stage·attempt 起止与重试 / step=每次 LLM 或工具调用返回 / decision=门禁·审批·暂停 / progress=心跳（seq 单调）；后 6 个为早期六类，保留为兼容别名，语义映射见文档",
@@ -27,38 +38,115 @@
         "back-to-spec"
       ]
     },
-    "stageId": { "type": "string" },
-    "projectId": { "type": "string", "description": "项目/需求 ID（token 按人归因：stageId→阶段负责人→人）" },
-    "runId": { "type": "string", "description": "单次执行身份（project+stage+attempt 派生），workspace 隔离与事件归并的键（ADR-012 D2，3.3.0 起为可选，4.0.0 转必填）" },
-    "attempt": { "type": "integer", "minimum": 1, "description": "该 stage 的第几次尝试，与 pipeline.json 的 StageAttempt.seq 对齐（ADR-012 D2）" },
-    "epoch": { "type": "integer", "minimum": 0, "description": "接管纪元：同一次 attempt 内每换一次执行体/会话接管 +1，0 表示首次（ADR-012 D2）" },
-    "seq": { "type": "integer", "minimum": 1, "description": "事件在本次 run 内的单调序号，progress 心跳与 no-progress 判死共用（ADR-012 D5）" },
-    "status": { "type": "string" },
+    "stageId": {
+      "type": "string"
+    },
+    "projectId": {
+      "type": "string",
+      "description": "项目/需求 ID（token 按人归因：stageId→阶段负责人→人）"
+    },
+    "runId": {
+      "type": "string",
+      "description": "单次执行身份（project+stage+attempt 派生），workspace 隔离与事件归并的键（ADR-012 D2，3.3.0 起为可选，4.0.0 转必填）"
+    },
+    "attempt": {
+      "type": "integer",
+      "minimum": 1,
+      "description": "该 stage 的第几次尝试，与 pipeline.json 的 StageAttempt.seq 对齐（ADR-012 D2）"
+    },
+    "epoch": {
+      "type": "integer",
+      "minimum": 0,
+      "description": "接管纪元：同一次 attempt 内每换一次执行体/会话接管 +1，0 表示首次（ADR-012 D2）"
+    },
+    "seq": {
+      "type": "integer",
+      "minimum": 1,
+      "description": "事件在本次 run 内的单调序号，progress 心跳与 no-progress 判死共用（ADR-012 D5）"
+    },
+    "status": {
+      "type": "string"
+    },
     "gateMode": {
       "type": "string",
       "description": "gate 事件生效档位（ADR-014 D1）：仅当档位非 standard 时出现，与 GateReport.gateMode 同源",
-      "enum": ["strict", "standard", "relaxed", "audit-only"]
+      "enum": [
+        "strict",
+        "standard",
+        "relaxed",
+        "audit-only"
+      ]
     },
-    "channel": { "type": "string", "enum": ["orchestration", "sidecar"] },
+    "channel": {
+      "type": "string",
+      "enum": [
+        "orchestration",
+        "sidecar"
+      ]
+    },
     "agentProfile": {
       "type": "object",
       "description": "本次执行选定的 Agent Profile 决议快照（profileId=agent+model 原子绑定；审计/成本归因按此定格，不二次解析）",
       "additionalProperties": false,
-      "required": ["profileId", "agentId", "modelId"],
+      "required": [
+        "profileId",
+        "agentId",
+        "modelId"
+      ],
       "properties": {
-        "profileId": { "type": "string" },
-        "agentId": { "type": "string" },
-        "modelId": { "type": "string" }
+        "profileId": {
+          "type": "string"
+        },
+        "agentId": {
+          "type": "string"
+        },
+        "modelId": {
+          "type": "string"
+        }
       }
     },
     "metrics": {
       "type": "object",
       "additionalProperties": false,
       "properties": {
-        "tokens": { "type": "integer", "minimum": 0 },
-        "durationMs": { "type": "integer", "minimum": 0 }
+        "tokens": {
+          "type": "integer",
+          "minimum": 0
+        },
+        "durationMs": {
+          "type": "integer",
+          "minimum": 0
+        }
       }
     },
-    "timestamp": { "type": "string", "format": "date-time" }
+    "timestamp": {
+      "type": "string",
+      "format": "date-time"
+    },
+    "steerMessages": {
+      "type": "array",
+      "description": "本次执行体收到的运行中人工指令（ADR-015 P2 steer）：随生命周期事件进 trace，全程可审计",
+      "items": {
+        "type": "object",
+        "required": [
+          "text",
+          "by",
+          "at"
+        ],
+        "additionalProperties": false,
+        "properties": {
+          "text": {
+            "type": "string"
+          },
+          "by": {
+            "type": "string"
+          },
+          "at": {
+            "type": "string",
+            "format": "date-time"
+          }
+        }
+      }
+    }
   }
 }

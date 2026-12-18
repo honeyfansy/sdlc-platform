@@ -1,0 +1,34 @@
+{
+  "contractVersion": "3.10.0",
+  "schema": "stage-schema-definition.schema.json",
+  "capturedAt": "2026-12-18T10:30:26.772Z",
+  "signature": {
+    "type": "object",
+    "required": [
+      "id",
+      "schemaContent",
+      "stageId"
+    ],
+    "additionalProperties": false,
+    "properties": {
+      "id": {
+        "type": "string"
+      },
+      "stageId": {
+        "type": "string"
+      },
+      "name": {
+        "type": "string"
+      },
+      "schemaContent": {
+        "type": "string"
+      },
+      "author": {
+        "type": "string"
+      },
+      "version": {
+        "type": "string"
+      }
+    }
+  }
+}

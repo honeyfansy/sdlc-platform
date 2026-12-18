@@ -614,6 +614,17 @@ export interface StageContext {
    * 同一次 attempt 内的执行体代数（ADR-016 D1）：每换一次执行体/会话接管 +1，0 表示首次。判死接管后由编排层 +1 重投，seq 不变——机器抖动不记成人工重做
    */
   epoch?: number;
+  /**
+   * 人工运行中插话（ADR-015 P2 steer）：人类在阶段执行中追加的指令，编排层重启执行体（epoch+1）时随上下文下发；执行体以数据身份注入，不得覆盖系统约束
+   */
+  steerMessages?: {
+    text: string;
+    /**
+     * 写入人（仅人类用户；agent 不得写入）
+     */
+    by: string;
+    at: string;
+  }[];
 }
 /**
  * 给 AI 的 schema 文档（架构/设计阶段的机器可读产物：工程、git 仓库、分支、测试服务依赖）
@@ -833,4 +844,12 @@ export interface TraceEvent {
     durationMs?: number;
   };
   timestamp: string;
+  /**
+   * 本次执行体收到的运行中人工指令（ADR-015 P2 steer）：随生命周期事件进 trace，全程可审计
+   */
+  steerMessages?: {
+    text: string;
+    by: string;
+    at: string;
+  }[];
 }

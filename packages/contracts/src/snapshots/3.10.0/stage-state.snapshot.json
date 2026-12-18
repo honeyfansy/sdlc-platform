@@ -1,0 +1,115 @@
+{
+  "contractVersion": "3.10.0",
+  "schema": "stage-state.schema.json",
+  "capturedAt": "2026-12-18T10:30:26.772Z",
+  "signature": {
+    "type": "object",
+    "required": [
+      "artifacts",
+      "mode",
+      "status",
+      "updatedAt"
+    ],
+    "additionalProperties": false,
+    "properties": {
+      "status": {
+        "type": "string",
+        "enum": [
+          "back-to-spec-pending",
+          "blocked",
+          "done",
+          "failed",
+          "in-progress",
+          "needs-review",
+          "pending",
+          "skipped"
+        ]
+      },
+      "prevStatus": {
+        "type": "string",
+        "enum": [
+          "in-progress",
+          "pending"
+        ]
+      },
+      "mode": {
+        "type": "string",
+        "enum": [
+          "ai",
+          "manual",
+          "skip"
+        ]
+      },
+      "artifacts": {
+        "type": "array",
+        "items": {
+          "ref": "artifact-ref.schema.json"
+        }
+      },
+      "gitRef": {
+        "ref": "git-ref.schema.json"
+      },
+      "testCodeIntent": {
+        "type": "string",
+        "enum": [
+          "automation",
+          "none"
+        ]
+      },
+      "gateReport": {
+        "ref": "gate-report.schema.json"
+      },
+      "failure": {
+        "type": "object",
+        "additionalProperties": false,
+        "properties": {
+          "code": {
+            "type": "string"
+          },
+          "reason": {
+            "type": "string"
+          },
+          "retryable": {
+            "type": "boolean"
+          },
+          "canceledBy": {
+            "type": "string",
+            "enum": [
+              "budget",
+              "scale_in",
+              "user"
+            ]
+          },
+          "occurredAt": {
+            "type": "string",
+            "format": "date-time"
+          },
+          "attempts": {
+            "type": "integer",
+            "minimum": 0
+          }
+        }
+      },
+      "basedOn": {
+        "type": "object",
+        "additionalProperties": {
+          "type": "string"
+        }
+      },
+      "l3BlockStreak": {
+        "type": "integer",
+        "minimum": 0
+      },
+      "attempts": {
+        "type": "array",
+        "items": {
+          "ref": "stage-attempt.schema.json"
+        }
+      },
+      "updatedAt": {
+        "type": "string",
+        "format": "date-time"
+      }
+    }
+  }
+}
