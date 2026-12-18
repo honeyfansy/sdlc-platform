@@ -70,6 +70,7 @@ import { registerAuthorizeRoutes } from './authorize-routes.js';
 import { registerDingtalkRoutes } from './dingtalk.js';
 import { registerDingtalkSyncRoutes } from './dingtalk-sync.js';
 import { registerMetricsRoutes } from './metrics-routes.js';
+import { registerTraceRoutes } from './trace-routes.js';
 import { registerAgentProfileRoutes } from './agent-profile-routes.js';
 import { registerHttpTrafficMetrics } from './http-metrics.js';
 import { registerPromptRoutes } from './prompt-routes.js';
@@ -448,6 +449,8 @@ export async function buildApp(deps: AppDeps, options: BuildAppOptions = {}): Pr
   // =========================================================================
 
   registerMetricsRoutes(app, { observability: deps.observability, org: deps.org });
+  // ADR-015 P1 可见性：trace 只读查询 + SSE 实时流（旁路只读）。
+  registerTraceRoutes(app, { observability: deps.observability });
 
   // =========================================================================
   // 段 A Agent Profile 配置（目录 CRUD + 默认链 + 解析预览）
