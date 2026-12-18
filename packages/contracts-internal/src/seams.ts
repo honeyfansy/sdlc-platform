@@ -404,10 +404,16 @@ export interface QualityArchive {
 //       编排层（orc-flow）只 import 本接口，不 import plugin-runtime 实现（AT-1）。
 // ===========================================================================
 
-/** 一次 hook 批量执行结果：ok=零违规；violations=违规明细（hookId: 说明）。 */
+/**
+ * 一次 hook 批量执行结果：
+ * - ok / violations：确定性阻断项（任一 hook ok=false → 整体阻断，既有语义不变）；
+ * - findings：可选「追加检查项 finding」（如团队可写检查脚本的输出，见 ADR-014 D3-3）。
+ *   hook 本身不决定是否阻断，由编排层按阶段 gateMode 采纳（audit-only 只记 flag，其余档位阻断）。
+ */
 export interface HookRunResult {
   ok: boolean;
   violations: string[];
+  findings?: string[];
 }
 
 export interface HookRuntime {
