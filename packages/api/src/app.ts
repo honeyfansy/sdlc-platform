@@ -72,6 +72,8 @@ import { registerMetricsRoutes } from './metrics-routes.js';
 import { registerAgentProfileRoutes } from './agent-profile-routes.js';
 import { registerHttpTrafficMetrics } from './http-metrics.js';
 import { registerPromptRoutes } from './prompt-routes.js';
+import { registerTeamCheckRoutes } from './team-check-routes.js';
+import type { TeamCheckService } from './team-checks.js';
 import { registerKnowledgeRoutes } from './knowledge-routes.js';
 import { registerApprovalRoutes } from './approval-routes.js';
 import { registerStageDocumentRoutes } from './stage-document-routes.js';
@@ -106,6 +108,8 @@ export interface AppDeps {
   gateProfileRepository: GateProfileRepository;
   /** 模板阶段 → 门禁配置单元绑定仓储（按 template id@version + stageId 锁定） */
   gateProfileBindingRepository: GateProfileBindingRepository;
+  /** 团队可写追加检查项注册表（ADR-014 D3-3；可选以保持现有测试构造兼容）。 */
+  teamChecks?: TeamCheckService;
   /** 会话签名密钥（registerAuth 签发/校验 token；来自 assemble().sessionSecret）。 */
   sessionSecret: string;
   /** Agent Profile 配置存储（目录 + 默认链；内存 MVP，UI/API 读写）。 */
@@ -422,6 +426,14 @@ export async function buildApp(deps: AppDeps, options: BuildAppOptions = {}): Pr
   // =========================================================================
 
   registerPromptRoutes(app, { promptLibrary: deps.promptLibrary });
+
+  // =========================================================================
+  // ADR-014 D3-3 团队可写追加检查项（list / save / remove，保存即注册 team:* hook）
+  // =========================================================================
+
+  if (deps.teamChecks !== undefined) {
+    registerTeamCheckRoutes(app, { teamChecks: deps.teamChecks });
+  }
 
   // =========================================================================
   // G-01/G-21 知识库 + 知识导入（WBS 3.3/5.1.1：CRUD / search / write-back / import）

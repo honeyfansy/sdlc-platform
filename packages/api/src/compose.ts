@@ -129,6 +129,7 @@ import {
   createLibraryRetrievalProvider,
 } from '@dlc/knowledge-base';
 import { InMemoryHookRuntime } from './hook-runtime.js';
+import { TeamCheckService } from './team-checks.js';
 import { hashPassword } from './password.js';
 // #3 Temporal 统一：Temporal 模式（真实 Temporal client 启 workflow）的引擎实现。
 // AT-1 边界：api（组合根）允许 import @dlc/worker（见 eslint.config.js DEP_RULES + architecture-check.ts）。
@@ -277,6 +278,8 @@ export interface ComposedRuntime {
    * prevHooks/postHooks 的阶段在 transitionStage/runStage 前后真正执行门禁校验。
    */
   hookRuntime: HookRuntime;
+  /** 团队可写追加检查项注册表（ADR-014 D3-3；保存即把 team:* hook 注册进 hookRuntime）。 */
+  teamChecks: TeamCheckService;
   /** 会话签名密钥（注册 auth 用；server.ts 读 env 注入，测试可注入固定值）。 */
   sessionSecret: string;
   /** Agent Profile 配置存储（目录 + 默认链；内存 MVP，UI/API 读写）。 */
@@ -508,6 +511,7 @@ export async function assemble(options: AssembleOptions = {}): Promise<ComposedR
   // 在 transitionStage/runStage 前后真正执行门禁校验（任一违规 → GATE_BLOCKED）。
   // 缺省模板（DEFAULT_TEMPLATE）未声明 hooks → 零行为变化，现有用例不受影响。
   const hookRuntime = new InMemoryHookRuntime();
+  const teamChecks = new TeamCheckService(hookRuntime);
 
   const flowEngineOptions: FlowEngineOptions = {
     gateChain,
@@ -580,6 +584,7 @@ export async function assemble(options: AssembleOptions = {}): Promise<ComposedR
     knowledgeRetrieval,
     validationHistory,
     hookRuntime,
+    teamChecks,
     sessionSecret,
   };
 }

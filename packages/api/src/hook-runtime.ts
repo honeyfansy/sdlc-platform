@@ -34,7 +34,11 @@ export interface StageHookLike {
   /** 挂载阶段：'pre' = 产物生成前（前置检查）；'post' = 产物生成后（门禁，可阻断）。 */
   phase: 'pre' | 'post';
   /** 执行一次 hook：artifacts 为该阶段产物清单，source 为可选源码（如 lint 检查对象）。 */
-  run(input: { stageId: string; artifacts: string[]; source?: string }): Promise<{ ok: boolean; violations: string[] }>;
+  run(input: {
+    stageId: string;
+    artifacts: string[];
+    source?: string;
+  }): Promise<{ ok: boolean; violations: string[]; findings?: string[] }>;
 }
 
 /**
@@ -118,6 +122,16 @@ export class InMemoryHookRuntime implements HookRuntime {
     this.hooks.set(hook.id, hook);
   }
 
+  /** 注册或替换同 id hook（ADR-014 D3-3：团队检查项 UPSERT 时热更新）。 */
+  registerOrReplace(hook: StageHookLike): void {
+    this.hooks.set(hook.id, hook);
+  }
+
+  /** 注销 hook（不存在也无副作用）。 */
+  unregister(id: string): boolean {
+    return this.hooks.delete(id);
+  }
+
   /** 列出当前注册的全部 hook（含 id 与 phase）。 */
   list(): StageHookLike[] {
     return [...this.hooks.values()];
@@ -131,6 +145,7 @@ export class InMemoryHookRuntime implements HookRuntime {
     input: { artifacts: string[]; source?: string; hookIds?: string[] },
   ): Promise<HookRunResult> {
     const violations: string[] = [];
+    const findings: string[] = [];
     const wanted =
       input.hookIds !== undefined && input.hookIds.length > 0
         ? new Set(input.hookIds)
@@ -141,8 +156,9 @@ export class InMemoryHookRuntime implements HookRuntime {
       if (wanted !== null && !wanted.has(hook.id)) continue;
       const result = await hook.run({ stageId, ...input });
       violations.push(...result.violations);
+      if (result.findings !== undefined && result.findings.length > 0) findings.push(...result.findings);
     }
-    return { ok: violations.length === 0, violations };
+    return findings.length > 0 ? { ok: violations.length === 0, violations, findings } : { ok: violations.length === 0, violations };
   }
 }
 
