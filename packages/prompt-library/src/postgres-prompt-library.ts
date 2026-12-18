@@ -60,6 +60,7 @@ interface PromptTemplateRow {
   stage_id: string;
   version: string;
   content: string;
+  conventions: string | null;
   tags: string[] | null;
   scope: string | null;
   forked_from: { id: string; version: string } | null;
@@ -68,7 +69,7 @@ interface PromptTemplateRow {
 }
 
 const PROMPT_TEMPLATE_COLUMNS =
-  'id, name, stage_id, version, content, tags, scope, forked_from, created_at, updated_at';
+  'id, name, stage_id, version, content, conventions, tags, scope, forked_from, created_at, updated_at';
 
 function iso(d: Date | null | undefined): string | undefined {
   return d == null ? undefined : d.toISOString();
@@ -81,6 +82,9 @@ function rowToPromptTemplate(row: PromptTemplateRow): PromptTemplate {
     stageId: row.stage_id,
     version: row.version,
     content: row.content,
+    ...(row.conventions !== null && row.conventions !== undefined
+      ? { conventions: row.conventions }
+      : {}),
     scope: row.scope === 'platform' ? 'platform' : 'team',
     ...(row.forked_from !== null ? { forkedFrom: row.forked_from } : {}),
     ...(row.tags !== null ? { tags: row.tags } : {}),
@@ -125,13 +129,14 @@ export class PostgresPromptLibrary implements PromptLibrary {
   async save(t: PromptTemplate): Promise<void> {
     await this.pool.query(
       `INSERT INTO prompt_template
-         (id, name, stage_id, version, content, tags, scope, forked_from, created_at, updated_at)
-       VALUES ($1,$2,$3,$4,$5,$6::jsonb,$7,$8::jsonb,$9,$10)
+         (id, name, stage_id, version, content, conventions, tags, scope, forked_from, created_at, updated_at)
+       VALUES ($1,$2,$3,$4,$5,$6,$7::jsonb,$8,$9::jsonb,$10,$11)
        ON CONFLICT (id) DO UPDATE SET
          name        = EXCLUDED.name,
          stage_id    = EXCLUDED.stage_id,
          version     = EXCLUDED.version,
          content     = EXCLUDED.content,
+         conventions = EXCLUDED.conventions,
          tags        = EXCLUDED.tags,
          scope       = EXCLUDED.scope,
          forked_from = EXCLUDED.forked_from,
@@ -143,6 +148,7 @@ export class PostgresPromptLibrary implements PromptLibrary {
         t.stageId,
         t.version,
         t.content,
+        t.conventions ?? null,
         t.tags !== undefined ? JSON.stringify(t.tags) : null,
         t.scope ?? 'team',
         t.forkedFrom !== undefined ? JSON.stringify(t.forkedFrom) : null,
@@ -195,6 +201,7 @@ export class PostgresPromptLibrary implements PromptLibrary {
       stageId: source.stageId,
       version: 'v1.0.0', // 新血缘从 v1 起，与平台基线的版本序列脱钩
       content: source.content,
+      ...(source.conventions !== undefined ? { conventions: source.conventions } : {}),
       scope: 'team',
       forkedFrom: { id: source.id, version: source.version },
       tags: source.tags ? [...source.tags] : undefined,

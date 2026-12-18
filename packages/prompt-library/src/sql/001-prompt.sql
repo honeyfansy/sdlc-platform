@@ -28,3 +28,7 @@ ALTER TABLE prompt_template
   ADD COLUMN IF NOT EXISTS forked_from jsonb;
 CREATE INDEX IF NOT EXISTS idx_prompt_template_stage
   ON prompt_template (stage_id);
+
+-- ADR-014 D3-1：团队约定（映射 promptPack.teamConventions；可空）
+ALTER TABLE prompt_template
+  ADD COLUMN IF NOT EXISTS conventions text;
