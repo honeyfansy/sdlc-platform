@@ -48,3 +48,33 @@ def append_trace(traces_dir: Path, conversation_id: str, entry: dict) -> None:
             fh.write(line + "\n")
     except OSError as exc:
         logger.warning("agent trace 写失败（旁路）conv=%s: %s", conversation_id, exc)
+
+
+def read_trace_tail(
+    traces_dir: Path, conversation_id: str, limit: int = 50
+) -> list[dict]:
+    """读取某会话执行轨迹 JSONL 的最近 ``limit`` 条（ADR-015 P1 阶段内进度，只读旁路）。
+
+    - 缺失/不可读 → 空列表（不抛错）；
+    - 坏行跳过；
+    - 按文件顺序返回最后 limit 条（时间正序）。
+    """
+    try:
+        path = traces_dir / f"{_safe(conversation_id)}.jsonl"
+        if not path.is_file():
+            return []
+        lines = path.read_text(encoding="utf-8", errors="replace").splitlines()
+    except OSError:
+        return []
+    out: list[dict] = []
+    for line in lines[-max(limit, 1):]:
+        trimmed = line.strip()
+        if not trimmed:
+            continue
+        try:
+            parsed = json.loads(trimmed)
+        except ValueError:
+            continue
+        if isinstance(parsed, dict):
+            out.append(parsed)
+    return out

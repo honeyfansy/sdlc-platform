@@ -23,6 +23,7 @@ import mimetypes
 import os
 from datetime import datetime, timezone
 from pathlib import Path
+from typing import Any
 
 from fastapi import FastAPI
 from fastapi.responses import JSONResponse
@@ -37,7 +38,8 @@ from .executor import ExecParams, get_executor
 from .retrieval_policy import retrieval_allowed
 from .gate import build_pr_report, run_l1_check, summarize_l1
 from .metrics import get_in_flight_gauge
-from .run_registry import candidate_keys
+from .agent_trace import read_trace_tail
+from .run_registry import candidate_keys, latest_run_id, read_run
 
 logger = logging.getLogger(__name__)
 
@@ -327,6 +329,16 @@ def metrics_in_flight() -> InFlightMetricsResponse:
     return InFlightMetricsResponse(**get_in_flight_gauge().snapshot())
 
 
+class StageProgressResponse(BaseModel):
+    """GET /v1/stages/progress 响应（ADR-015 P1：阶段内执行进度，只读）。"""
+
+    ok: bool
+    runId: str | None = None
+    conversationId: str | None = None
+    count: int = 0
+    entries: list[dict[str, Any]] = Field(default_factory=list)
+
+
 class ArtifactContentResponse(BaseModel):
     """GET /v1/artifacts/content 响应：产物文件内容（文本 base64 二选一）。"""
 
@@ -376,6 +388,45 @@ def _safe_child(root: Path, conversation_id: str, uri: str) -> Path:
     ):
         raise ValueError(f"产物路径命中敏感文件，拒绝读取: {uri}")
     return target
+
+
+@app.get(
+    "/v1/stages/progress",
+    response_model=StageProgressResponse,
+    summary="阶段内实时进度（ADR-015 P1：agent 执行轨迹 JSONL 尾部，只读）",
+)
+def stages_progress(
+    projectId: str,
+    stageId: str,
+    runId: str | None = None,
+    goalRef: str | None = None,
+    limit: int = 50,
+) -> StageProgressResponse:
+    """读取某阶段当前（或指定）run 的 agent 执行轨迹尾部。
+
+    解析顺序：显式 runId → 该 (projectId, stageId) 最新登记的 run → 确定性 conversation_id
+    （旧数据）。轨迹文件为 ``<DLC_AGENT_TRACES_DIR 或 agent-traces>/<conversationId>.jsonl``。
+    旁路只读：找不到文件/坏行 → 空列表，不抛错、不改任何状态。
+    """
+    workspace_base = Path(os.environ.get("DLC_OPENHANDS_WORKSPACE") or "openhands-workspace")
+    rid = runId or latest_run_id(workspace_base, projectId, stageId)
+    conversation_id: str | None = None
+    if rid:
+        entry = read_run(workspace_base, rid)
+        if isinstance(entry, dict) and isinstance(entry.get("conversationId"), str):
+            conversation_id = entry["conversationId"]
+    if conversation_id is None:
+        conversation_id = generate_conversation_id(projectId, stageId, goalRef)
+    traces_dir = Path(os.environ.get("DLC_AGENT_TRACES_DIR") or "agent-traces")
+    bounded = max(1, min(int(limit), 500))
+    entries = read_trace_tail(traces_dir, conversation_id, bounded)
+    return StageProgressResponse(
+        ok=True,
+        runId=rid,
+        conversationId=conversation_id,
+        count=len(entries),
+        entries=entries,
+    )
 
 
 @app.get(
