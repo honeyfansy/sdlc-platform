@@ -653,6 +653,7 @@ def commit_workspace(
     stage_id: str,
     message: str | None = None,
     author: tuple[str, str] | None = None,
+    run_id: str | None = None,
 ) -> bool:
     """AI 写完产物后：``git add -A && git commit``。
 
@@ -692,8 +693,11 @@ def commit_workspace(
                     _run_git(["config", key, value], cwd=workspace_dir)
 
         _run_git(["add", "-A"], cwd=workspace_dir)
+        # ADR-016 P1b：commit 带 DLC-Run-Id trailer——接管后按 runId 可查「这一 run 已经
+        # 提交过没有」（`git log --grep=DLC-Run-Id: <runId>`），不重复制造同一份提交。
+        commit_msg = f"{msg}\n\nDLC-Run-Id: {run_id}" if run_id else msg
         proc = _run_git(
-            ["commit", "-m", msg],
+            ["commit", "-m", commit_msg],
             cwd=workspace_dir,
             check=False,
         )
@@ -711,6 +715,28 @@ def commit_workspace(
     except (GitError, OSError, subprocess.SubprocessError) as exc:
         logger.warning("git commit 异常（旁路，不阻断产物收集）：%s", exc)
         return False
+
+
+def find_run_commits(workspace_dir: Path, run_id: str) -> list[str]:
+    """按 ``DLC-Run-Id`` trailer 查该 run 在本仓库里的提交（ADR-016 P1b 去重）。
+
+    ``git log --grep="DLC-Run-Id: <runId>" --format=%H``：同一个 run 接管重跑时
+    先看这一 run 有没有提交过——有就别再制造同一份；没有才提交。
+    非 git 仓库 / git 不可用 → 返回空（不抛，旁路语义）。
+    """
+    if not run_id or not (workspace_dir / ".git").exists():
+        return []
+    try:
+        proc = _run_git(
+            ["log", f"--grep=DLC-Run-Id: {run_id}", "--format=%H"],
+            cwd=workspace_dir,
+            check=False,
+        )
+    except (GitError, OSError, subprocess.SubprocessError):
+        return []
+    if proc.returncode != 0:
+        return []
+    return [line.strip() for line in (proc.stdout or "").splitlines() if line.strip()]
 
 
 # ----------------------------------------------------------------------

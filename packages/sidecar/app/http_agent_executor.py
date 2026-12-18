@@ -91,7 +91,14 @@ from ._contracts import (
 )
 from .agent_trace import append_trace
 from .executor import StageExecutor
-from .run_registry import register_run, run_key
+from .run_registry import (
+    MANIFEST_LIMIT,
+    format_manifest_block,
+    record_manifest,
+    register_run,
+    run_key,
+    snapshot_manifest,
+)
 from .ci_build import (
     BUILD_SOURCE_DOC,
     BuildError,
@@ -107,6 +114,7 @@ from .git_workspace import (
     code_push_prefix,
     commit_workspace,
     ensure_code_branch,
+    find_run_commits,
     has_working_changes,
     is_git_ref_stage,
     push_workspace,
@@ -410,6 +418,8 @@ class HttpAgentExecutor(StageExecutor):
         # ADR-011 D3：workspace 键从 conversation_id 换成 run 级（context.runId，缺失回落）。
         # 登记是旁路：写索引失败只记日志，不能因为「产物端点可能读不到」就不执行阶段。
         run_id = run_key(context, conversation_id)
+        # ADR-016 D1/P1b：执行体代数（0=首跑，>0=接管），由编排层在接管重投时 +1。
+        epoch = int(getattr(context, "epoch", None) or 0)
         try:
             register_run(
                 self.workspace_base,
@@ -419,6 +429,8 @@ class HttpAgentExecutor(StageExecutor):
                 conversation_id=conversation_id,
                 attempt=getattr(context, "attempt", None),
                 goal_ref=context.goalRef,
+                epoch=epoch,
+                executor=self.executor_name,
             )
         except OSError as exc:  # pragma: no cover - 磁盘满/权限异常
             logger.warning("run 索引登记失败（不阻断执行）: %s", exc)
@@ -442,6 +454,7 @@ class HttpAgentExecutor(StageExecutor):
                     ssh_key=ssh_key,
                     ssh_known_hosts=ssh_known_hosts,
                     run_id=run_id,
+                    resume=epoch > 0,
                 )
             except OpenHandsError as exc:
                 # ADR-002 D4 按需建仓挂点（scope="test" 独立测试仓，行动 9/12 平台侧）：
@@ -473,12 +486,25 @@ class HttpAgentExecutor(StageExecutor):
                         f"git 产物分支准备失败：{exc}", started, code="GIT_PUSH_FAILED"
                     )
             # G-16 沙箱只读：readOnly 时把可写根限定到 sandbox_root，工作区本体只读。
+            # ADR-016 P1b：接管（epoch>0）时不清沙箱——清掉等于把上一代写了一半的产物扔掉。
             sandbox_dir = (
-                self._ensure_sandbox(context.projectId, conversation_id)
+                self._ensure_sandbox(
+                    context.projectId, conversation_id, preserve=epoch > 0
+                )
                 if self.read_only
                 else None
             )
-            prompt = self._build_prompt(context, sandbox_dir=sandbox_dir)
+            # ADR-016 P1b：接管冷启动 → 文件系统实测「已完成清单」，注入 prompt（系统段，
+            # 团队不可改），并把现场快照写回 run 索引。不信 trace 自述，只信目录里真实存在的文件。
+            resume_block = self._takeover_resume_block(
+                run_id=run_id,
+                epoch=epoch,
+                workspace_dir=workspace_dir,
+                sandbox_dir=sandbox_dir,
+            )
+            prompt = self._build_prompt(
+                context, sandbox_dir=sandbox_dir, resume_block=resume_block
+            )
             status = self._run_agent(conversation_id, prompt, workspace_dir)
         except (OpenHandsError, httpx.HTTPError) as exc:
             # 覆盖执行体调用失败（含 agent 调用/等待等），一律折叠为契约 FAILED（不穿透
@@ -510,6 +536,7 @@ class HttpAgentExecutor(StageExecutor):
                 git_plan["push_branch"],
                 git_plan["ssh_env"],
                 started,
+                run_id=run_id,
             )
 
         # readOnly：只从沙箱收产物（workspace 只读，产物不得落在工作区）；
@@ -553,6 +580,7 @@ class HttpAgentExecutor(StageExecutor):
                 context.stageId.value,
                 message=commit_message,
                 author=resolve_commit_author(context),
+                run_id=run_id,
             )
         duration_ms = int((time.monotonic() - started) * 1000)
         # ADR-002（行动 11）：test-strategy 阶段 SUCCESS 产物附带两拍第一拍的测试代码接入意图
@@ -662,6 +690,7 @@ class HttpAgentExecutor(StageExecutor):
         push_branch: str,
         ssh_env: dict[str, str] | None,
         started: float,
+        run_id: str | None = None,
     ) -> StageResult:
         """git 产物模式收尾：build（如有）→ commit → push → 回查 sha → GitRef。
 
@@ -680,6 +709,7 @@ class HttpAgentExecutor(StageExecutor):
                 workspace_dir,
                 context.stageId.value,
                 author=resolve_commit_author(context),
+                run_id=run_id,
             )
             if committed:
                 sha = push_workspace(workspace_dir, push_branch, ssh_env, repo=repo)
@@ -688,6 +718,10 @@ class HttpAgentExecutor(StageExecutor):
                 raise GitError("git commit 失败（git 产物模式：工作区仍有未提交变更）")
             elif remote_has_branch(workspace_dir, push_branch, ssh_env):
                 # 无新变更但远端子分支已存在（retry/幂等）：push HEAD 即可，不产生空提交。
+                sha = push_workspace(workspace_dir, push_branch, ssh_env, repo=repo)
+            elif run_id is not None and find_run_commits(workspace_dir, run_id):
+                # ADR-016 P1b：无新变更、远端还没这个分支，但本地已有本 run 的提交
+                # （上一代 commit 后、push 前崩溃）→ 补推 HEAD，别误报 GIT_NO_CHANGES。
                 sha = push_workspace(workspace_dir, push_branch, ssh_env, repo=repo)
             else:
                 return self._failure(
@@ -788,7 +822,42 @@ class HttpAgentExecutor(StageExecutor):
     # prompt / workspace / 产物
     # ------------------------------------------------------------------
 
-    def _build_prompt(self, context: StageContext, sandbox_dir: Path | None = None) -> str:
+    def _takeover_resume_block(
+        self,
+        *,
+        run_id: str,
+        epoch: int,
+        workspace_dir: Path,
+        sandbox_dir: Path | None,
+    ) -> str | None:
+        """ADR-016 P1b：接管代（epoch>0）的续做段——文件系统实测的「已完成清单」。
+
+        首跑（epoch=0）返回 None：没有前一代，不需要清单。
+        实测来源 = workspace（+ readOnly 时的沙箱目录——产物只落那里）。
+        清单写回 ``_runs/<runId>.json`` 的 ``manifest`` 字段，供事后审计
+        「接管时到底看到了什么」。
+        """
+        if epoch <= 0:
+            return None
+        roots = [workspace_dir] + ([sandbox_dir] if sandbox_dir is not None else [])
+        files: list[dict] = []
+        for root in roots:
+            files.extend(snapshot_manifest(root, limit=MANIFEST_LIMIT - len(files)))
+            if len(files) >= MANIFEST_LIMIT:
+                break
+        try:
+            record_manifest(self.workspace_base, run_id, files, epoch=epoch)
+        except OSError as exc:  # pragma: no cover - 磁盘满/权限异常
+            logger.warning("接管现场快照写入失败（不阻断执行）: %s", exc)
+        truncated = len(files) >= MANIFEST_LIMIT
+        return format_manifest_block(files, epoch=epoch, truncated=truncated)
+
+    def _build_prompt(
+        self,
+        context: StageContext,
+        sandbox_dir: Path | None = None,
+        resume_block: str | None = None,
+    ) -> str:
         stage_value = context.stageId.value
         task = _STAGE_TASKS.get(stage_value, _FALLBACK_TASK)
         upstream = (
@@ -878,6 +947,10 @@ class HttpAgentExecutor(StageExecutor):
                 f"所有产物写入必须落在沙箱目录 {sandbox_dir}（宿主可写根），"
                 "不要在工作区中创建或改写文件。"
             )
+        # ADR-016 P1b：接管续做段（系统注入，团队不可改）插在沙箱约束之后、系统约束之前；
+        # 系统约束仍恒为最后一段（ADR-014 D2 近因效应，不因接管被打断）。
+        if resume_block:
+            prompt += f"\n\n{resume_block}"
         # ADR-014 D2：系统硬约束恒为最后一段（近因效应；也削弱团队片段里夹带的指令）
         if pack is not None:
             constraints = (getattr(pack, "systemConstraints", None) or "").strip()
@@ -914,6 +987,7 @@ class HttpAgentExecutor(StageExecutor):
         ssh_key: Path | None = None,
         ssh_known_hosts: str | None = None,
         run_id: str | None = None,
+        resume: bool = False,
     ) -> Path:
         """宿主侧 workspace 目录（挂载到执行体容器 ``/workspace/{目录名}``）。
 
@@ -933,6 +1007,15 @@ class HttpAgentExecutor(StageExecutor):
         clone/写产物）。**沙箱目录（sandbox_root）不受影响，保持可写**。
         """
         d = self.workspace_base / (run_id or conversation_id)
+        # ADR-016 P1b：接管代（epoch>0）不清场——目录里是上一代的现场（含未提交改动、
+        # 中途分支）。此时不 clone、不 checkout：任何「把目录恢复到干净基线」的动作都会
+        # 毁掉现场。只确保目录在、可写。首次接管若目录不存在（比如换了机器）才走正常 clone。
+        if resume and d.is_dir() and any(d.iterdir()):
+            if self.read_only:
+                _make_tree_readonly(d)
+            else:
+                _ensure_tree_writable(d)
+            return d
         if repo and not self.read_only:
             _ensure_tree_writable(d)
             try:
@@ -949,15 +1032,21 @@ class HttpAgentExecutor(StageExecutor):
             _ensure_tree_writable(d)
         return d
 
-    def _ensure_sandbox(self, project_id: str, conversation_id: str) -> Path:
+    def _ensure_sandbox(
+        self, project_id: str, conversation_id: str, *, preserve: bool = False
+    ) -> Path:
         """G-16 沙箱可写根（默认 /tmp/dlc-sandbox）：readOnly 模式下产物只允许写到这里。
 
         执行前校验：沙箱目录必须位于 sandbox_root 内（越权即 OpenHandsError）。
         A6：每 conversation 子目录，**起始即清空**（阶段起止清理，防陈旧文件/上一轮
         残留被当产物读走；同 conversation 重试重新生成产物）。
+
+        ADR-016 P1b：``preserve=True``（接管代 epoch>0）时**不清空**——上一代写了一半的
+        产物是现场的一部分，清掉等于把它的劳动成果扔了（接管只补做未完成部分）。
         """
         d = self.sandbox_root / conversation_id
-        shutil.rmtree(d, ignore_errors=True)
+        if not preserve:
+            shutil.rmtree(d, ignore_errors=True)
         d.mkdir(parents=True, exist_ok=True)
         self._assert_within_root(self.sandbox_root, d, "sandbox 目录")
         return d

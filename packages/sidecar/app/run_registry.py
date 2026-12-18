@@ -60,14 +60,44 @@ def register_run(
     conversation_id: str | None = None,
     attempt: int | None = None,
     goal_ref: str | None = None,
+    epoch: int | None = None,
+    executor: str | None = None,
 ) -> Path:
     """登记一个 run（幂等覆盖）。返回索引文件路径。
 
     走「临时文件 + os.replace」原子写：崩溃时不会留下半份 JSON 让端点读崩。
     调用方应把本函数当**旁路**——登记失败不应阻断阶段执行。
+
+    ADR-016 P1b：条目里带 ``epochs[]``——同一 attempt 内每换一代执行体（epoch+1）
+    就追加一条，崩溃接管后能看到「第 0 代死在 12:00，第 1 代 12:02 接手」。
+    同一 epoch 重复登记（proxy 重试同代）覆盖该条而不是重复追加。
+    合并而非重写：不动旧条目里的 ``manifest`` 等其它字段。
     """
     d = runs_dir(workspace_base)
     d.mkdir(parents=True, exist_ok=True)
+    prev = read_run(workspace_base, run_id) or {}
+    now_iso = datetime.now(timezone.utc).isoformat()
+    epochs: list[dict[str, Any]] = list(prev.get("epochs") or [])
+    if epoch is not None:
+        rec = next((e for e in epochs if isinstance(e, dict) and e.get("epoch") == epoch), None)
+        if rec is None:
+            epochs.append(
+                {
+                    "epoch": epoch,
+                    "startedAt": now_iso,
+                    "conversationId": conversation_id,
+                    "executor": executor,
+                }
+            )
+        else:
+            # 同代重试：刷新开始时间与执行体，保留原始条目语义（不是新一代）
+            rec.update(
+                {
+                    "startedAt": now_iso,
+                    "conversationId": conversation_id,
+                    "executor": executor,
+                }
+            )
     entry = {
         "runId": run_id,
         "projectId": project_id,
@@ -75,8 +105,11 @@ def register_run(
         "conversationId": conversation_id,
         "attempt": attempt,
         "goalRef": goal_ref,
-        "createdAt": datetime.now(timezone.utc).isoformat(),
+        "createdAt": prev.get("createdAt") or now_iso,
+        "epochs": epochs,
     }
+    if "manifest" in prev:
+        entry["manifest"] = prev["manifest"]
     target = d / f"{run_id}.json"
     fd, tmp = tempfile.mkstemp(dir=str(d), prefix=".tmp-", suffix=".json")
     try:
@@ -134,6 +167,124 @@ def latest_run_id(
         if best is None or created >= best[0]:
             best = (created, rid)
     return best[1] if best is not None else None
+
+
+# ---------------------------------------------------------------------------
+# ADR-016 P1b：接管现场 —— 文件系统实测 manifest
+# ---------------------------------------------------------------------------
+
+# 扫描时跳过的噪声目录（版本库元数据 / 依赖 / 构建产物）。它们不是「上一代劳动成果」，
+# 列进清单只会把 prompt 撑爆，还会让模型误以为 node_modules 是产物。
+MANIFEST_SKIP_DIRS = frozenset(
+    {".git", "node_modules", "__pycache__", ".venv", "venv", ".mypy_cache", ".pytest_cache"}
+)
+MANIFEST_LIMIT = 200
+
+
+def snapshot_manifest(workspace_dir: Path | str, limit: int = MANIFEST_LIMIT) -> list[dict[str, Any]]:
+    """从文件系统**实测**当前 workspace 的文件清单。
+
+    为什么不信 trace 自述：trace 说「已完成」的可能是写到一半的临时文件；只有目录里
+    真实存在的文件 + 大小 + mtime 才能证明上一代留下了什么。这是接管代判断「哪些已完成」
+    的唯一数据来源（ADR-016 D5）。
+
+    返回按相对路径排序的 ``[{"path", "size", "mtime"}]``，最多 ``limit`` 条
+    （超限由调用方在 prompt 里标注「已截断」，不能假装清单完整）。
+    """
+    root = Path(workspace_dir)
+    if not root.is_dir():
+        return []
+    out: list[dict[str, Any]] = []
+    # 遍历先序不等于字典序（根目录文件先于子目录），先收齐再排序；硬上限防超大仓库。
+    scan_cap = max(limit * 20, 2000)
+    for dirpath, dirnames, filenames in os.walk(root):
+        dirnames[:] = sorted(d for d in dirnames if d not in MANIFEST_SKIP_DIRS)
+        for name in sorted(filenames):
+            if name.startswith(".tmp-"):
+                continue
+            full = Path(dirpath) / name
+            try:
+                st = full.stat()
+            except OSError:
+                continue
+            rel = full.relative_to(root).as_posix()
+            out.append(
+                {
+                    "path": rel,
+                    "size": int(st.st_size),
+                    "mtime": datetime.fromtimestamp(st.st_mtime, tz=timezone.utc).isoformat(),
+                }
+            )
+            if len(out) >= scan_cap:
+                break
+        if len(out) >= scan_cap:
+            break
+    out.sort(key=lambda f: f["path"])
+    return out[:limit]
+
+
+def record_manifest(
+    workspace_base: Path | str,
+    run_id: str,
+    files: list[dict[str, Any]],
+    *,
+    epoch: int | None = None,
+) -> None:
+    """把实测 manifest 写回 ``_runs/<runId>.json``（旁路，失败不抛）。
+
+    覆盖式：``manifest`` 是「接管那一刻的现场快照」，不是历史累积（历史在 epochs[]）。
+    """
+    try:
+        d = runs_dir(workspace_base)
+        d.mkdir(parents=True, exist_ok=True)
+        entry = read_run(workspace_base, run_id) or {"runId": run_id}
+        entry["manifest"] = {
+            "epoch": epoch,
+            "takenAt": datetime.now(timezone.utc).isoformat(),
+            "files": files,
+        }
+        target = d / f"{run_id}.json"
+        fd, tmp = tempfile.mkstemp(dir=str(d), prefix=".tmp-", suffix=".json")
+        try:
+            with os.fdopen(fd, "w", encoding="utf-8") as fh:
+                json.dump(entry, fh, ensure_ascii=False)
+            os.replace(tmp, target)
+        except BaseException:
+            try:
+                os.unlink(tmp)
+            except OSError:
+                pass
+            raise
+    except OSError:
+        pass
+
+
+def format_manifest_block(
+    files: list[dict[str, Any]],
+    *,
+    epoch: int,
+    truncated: bool = False,
+) -> str:
+    """把实测清单格式化成接管 prompt 段（ADR-016 D5 / ADR-014 系统注入）。
+
+    这是**系统注入**，不属于团队的 teamConventions——团队不可改写它，
+    也不允许模型把清单里的条目当作「可以删掉」的建议。
+    """
+    lines = [
+        "【接管续做（ADR-016）】",
+        f"你是本阶段的第 {epoch} 代执行体：前一代执行体在执行中被中断，workspace 保留了现场。",
+        "不要清空、重建或回滚 workspace；下面的清单来自**文件系统实测**（不是执行体自述），",
+        "代表前一代已经留下的文件。请先核对这些文件是否可用，然后只补做未完成的部分；",
+        "已完成且可用的文件不要推倒重来，除非清单之外的事实证明它不可用。",
+        "",
+        f"已完成清单（实测 {len(files)} 个文件{'，已截断' if truncated else ''}；按路径排序）：",
+    ]
+    if not files:
+        lines.append("- （workspace 中没有任何文件：前一代未落盘，从阶段任务开头做起）")
+    else:
+        for f in files:
+            lines.append(f"- {f.get('path')}  ({f.get('size')} B, {f.get('mtime')})")
+    return "\n".join(lines)
 
 
 def candidate_keys(
