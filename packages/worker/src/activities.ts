@@ -158,6 +158,13 @@ export async function executeStageActivity(
   if ((ctx.epoch ?? 0) > 0) {
     await emit(observability, ctx, 'lifecycle', 'takeover', { epoch: ctx.epoch });
   }
+  // ADR-015 P2：运行中人工插话随上下文到达 → 进 trace（lifecycle/steer，消息全文可审计）。
+  if (ctx.steerMessages !== undefined && ctx.steerMessages.length > 0) {
+    await emit(observability, ctx, 'lifecycle', 'steer', {
+      epoch: ctx.epoch,
+      steerMessages: ctx.steerMessages,
+    });
+  }
   await emit(observability, ctx, 'tool-call', 'heartbeat', { phase: 'start' });
   const activityContext = Context.current();
   // 30s 上报一次，heartbeatTimeout 90s 意味着连丢两次才判死——够容忍 GC/event loop 抖动，

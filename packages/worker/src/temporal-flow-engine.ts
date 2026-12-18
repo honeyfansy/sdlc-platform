@@ -36,6 +36,7 @@ import type {
   RetryStageSignal,
   StartWorkflowRequest,
   StartWorkflowResult,
+  SteerStageCommand,
   SubmitDecisionInput,
   TransitionStageInput,
 } from '@dlc/contracts-internal';
@@ -43,6 +44,7 @@ import type { FlowTemplate, PipelineJson, StageConfig } from '@dlc/contracts';
 import {
   abortPipelineSignal,
   cancelStageSignal,
+  steerStageSignal,
   getPipelineQuery,
   getStageConfigsQuery,
   isRunningQuery,
@@ -229,6 +231,21 @@ export class TemporalFlowEngine implements FlowEngine {
       stageId: cmd.stageId,
       ...(cmd.by !== undefined ? { by: cmd.by } : {}),
       ...(cmd.reason !== undefined ? { reason: cmd.reason } : {}),
+    });
+  }
+
+  /**
+   * ADR-015 P2：运行中人工插话 → Signal `steerStage`（异步）。
+   * 只对当前在飞阶段生效：workflow 取消在飞 activity 并以 epoch+1 重投，累计 steerMessages
+   * 随 StageContext 下发；阶段最终仍由结果落态，不新增状态。
+   */
+  async steerStage(cmd: SteerStageCommand): Promise<void> {
+    const handle = this.handle(cmd.projectId);
+    await handle.signal(steerStageSignal, {
+      projectId: cmd.projectId,
+      stageId: cmd.stageId,
+      text: cmd.text,
+      by: cmd.by,
     });
   }
 

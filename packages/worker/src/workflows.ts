@@ -233,6 +233,21 @@ export interface AbortPipelineSignalInput {
 }
 
 /**
+ * steerStage Signal 载荷（ADR-015 P2 运行中人工插话）。
+ *
+ * 语义：只对「当前正在执行」的阶段生效（in-progress 且 activeStageId 匹配）；取消在飞
+ * CancellationScope → 同一 attempt 内 epoch+1 重投，累计 steerMessages 随 StageContext 下发，
+ * 由侧车注入提示词。不是新 attempt，阶段状态机不变；上限 10 次防死循环。
+ */
+export interface SteerStageSignalInput {
+  projectId: string;
+  stageId: string;
+  text: string;
+  /** 写入人（仅人类用户名，由 API 登录态注入） */
+  by: string;
+}
+
+/**
  * 活动代理配置（见 workflow-activity-proxy-options.ts —— 纯数据，单测可锁定）：
  * executeStageActivity 抛错（边车 HTTP 超时/网络抖动等 infra 瞬时故障）由 Temporal **自动重试**
  * （最大 3 次，30s → 60s 退避，封顶 5m），不再停在 failed 等人工点「重试」；
@@ -259,6 +274,8 @@ export const resumeStageSignal = defineSignal<[PauseStageSignalInput]>('resumeSt
 export const cancelStageSignal = defineSignal<[CancelStageSignalInput]>('cancelStage');
 /** 放弃整条 pipeline（ADR-015 P0：收口全部未终态阶段，退出终态，不再接受调度）。 */
 export const abortPipelineSignal = defineSignal<[AbortPipelineSignalInput]>('abortPipeline');
+/** 运行中人工插话（ADR-015 P2：取消在飞执行并以 epoch+1 重投，携带 steerMessages）。 */
+export const steerStageSignal = defineSignal<[SteerStageSignalInput]>('steerStage');
 /** 当前 PipelineJson 快照。 */
 export const getPipelineQuery = defineQuery<PipelineJson>('getPipeline');
 /** workflow 是否仍在运行（存在非终态阶段）。 */
@@ -612,6 +629,28 @@ export async function sdlcPipelineWorkflow(input: PipelineWorkflowInput): Promis
    *    （pending 尚未 openAttempt；needs-review 的 attempt 已在落 needs-review 时收口）。
    * 已终态或整条已放弃 → no-op（幂等）。
    */
+  /**
+   * ADR-015 P2 steer：仅人类可写入（API 从登录态注入 by），只对当前在飞阶段生效。
+   * 记录消息并取消在飞作用域，由 runStage 的 catch 以 epoch+1 重投（不新开 attempt）。
+   */
+  const steerMessagesByStage = new Map<string, NonNullable<StageContext['steerMessages']>>();
+  const steerRestart = new Set<string>();
+  const MAX_STEERS_PER_ATTEMPT = 10;
+  let steerCount = 0;
+  setHandler(steerStageSignal, (sig: SteerStageSignalInput) => {
+    if (aborted !== undefined) return;
+    const cur = stages[sig.stageId];
+    if (cur === undefined || isStageTerminal(cur)) return;
+    if (cur.status !== 'in-progress' || activeStageId !== sig.stageId) return;
+    if (steerCount >= MAX_STEERS_PER_ATTEMPT) return;
+    const list = steerMessagesByStage.get(sig.stageId) ?? [];
+    list.push({ text: sig.text, by: sig.by, at: workflowNow() });
+    steerMessagesByStage.set(sig.stageId, list);
+    steerCount += 1;
+    steerRestart.add(sig.stageId);
+    activeScope?.cancel();
+  });
+
   setHandler(cancelStageSignal, (sig: CancelStageSignalInput) => {
     if (aborted !== undefined) return;
     const cur = stages[sig.stageId];
@@ -719,6 +758,10 @@ export async function sdlcPipelineWorkflow(input: PipelineWorkflowInput): Promis
   async function runStage(stageId: string): Promise<void> {
     const cur = stages[stageId];
     if (cur === undefined) return;
+    // ADR-015 P2：steer 指令只在本次 runStage（当前 attempt）内有效，新 attempt 不继承旧插话。
+    steerMessagesByStage.delete(stageId);
+    steerRestart.delete(stageId);
+    steerCount = 0;
     // 尝试日志：新一轮执行（pending 首跑 / failed·blocked 重跑 / reject·打回后重入）开一条。
     openAttempt(stageId);
     if (cur.status === 'pending') {
@@ -739,15 +782,39 @@ export async function sdlcPipelineWorkflow(input: PipelineWorkflowInput): Promis
       activeScope = scope;
       activeStageId = stageId;
       try {
-        const execCtx = epoch === 0 ? ctx : { ...ctx, epoch };
-        result = await scope.run(() => executeStageActivity(execCtx, cfg));
+        const steers = steerMessagesByStage.get(stageId) ?? [];
+        const execCtx: StageContext = {
+          ...ctx,
+          ...(epoch > 0 ? { epoch } : {}),
+          ...(steers.length > 0 ? { steerMessages: steers } : {}),
+        };
+        const returned = await scope.run(() => executeStageActivity(execCtx, cfg));
+        // ADR-015 P2：steer 意图赢过刚返回的结果（与 D4 取消同语义）——丢弃并 epoch+1 重投。
+        if (steerRestart.has(stageId)) {
+          steerRestart.delete(stageId);
+          epoch += 1;
+          bumpAttemptEpoch(stageId, epoch);
+          continue;
+        }
+        result = returned;
         break;
       } catch (err) {
-        // ADR-015 P0：取消优先判定。cancelRequests 命中 = 信号刚登记（此时 err 一定是取消）；
-        // isCancellation 兜底整条 abort / workflow 级取消（abort handler 也会 cancel 作用域）。
-        if (cancelRequests.has(stageId) || isCancellation(err)) {
+        // ADR-015 P0：取消优先判定。cancelRequests / aborted 命中 = 真取消，优先于 steer。
+        if (cancelRequests.has(stageId) || aborted !== undefined) {
           landCanceled(stageId);
           // 取消不进入自动回流（shouldAutoRework 是「失败可修复」语义，取消不是）。
+          return;
+        }
+        // ADR-015 P2：steer 触发的取消 → 同一 attempt 内 epoch+1 重投（带 steerMessages）。
+        if (steerRestart.has(stageId)) {
+          steerRestart.delete(stageId);
+          epoch += 1;
+          bumpAttemptEpoch(stageId, epoch);
+          continue;
+        }
+        // isCancellation 兜底整条 abort / workflow 级取消。
+        if (isCancellation(err)) {
+          landCanceled(stageId);
           return;
         }
         // ADR-016 D2：能否接管 = 错误可接管（非配置/协议类）× 未超 maxTakeovers × 预算没烧穿。
