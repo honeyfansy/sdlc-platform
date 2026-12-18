@@ -183,6 +183,13 @@ export interface FlowEngineOptions {
    */
   hookRuntime?: HookRuntime;
   /**
+   * 可选：promptRef 解析器（ADR-014 D3-1）：StageConfig.promptRef → 四段 promptPack。
+   * 纯函数注入（组合根用 @dlc/prompt-library 的 resolvePromptPack 接线：解析模板 →
+   * assertTeamUsable → 组 promptPack）；缺省 undefined 且阶段配置了 promptRef → 抛错
+   * （配置了提示词却没人解析，静默回落内置模板等于配置没生效）。
+   */
+  resolvePromptPack?: (promptRef: string, stageId: string) => Promise<NonNullable<StageContext['promptPack']>>;
+  /**
    * 可选：阶段文档源（M-DOC-01，人上传的阶段文档正文）。
    * 缺省 undefined = 不读文档（向后兼容）。注入后 buildStageContext 把上游阶段的
    * 最新文档正文填进 StageContext.documents，供 AI 读上游文档 / 校验查文档。
@@ -336,6 +343,9 @@ export class FlowEngineImpl implements FlowEngine {
   private readonly validationHistory: ValidationHistory | undefined;
   private readonly qualityArchive: QualityArchive | undefined;
   private readonly hookRuntime: HookRuntime | undefined;
+  private readonly resolvePromptPack:
+    | ((promptRef: string, stageId: string) => Promise<NonNullable<StageContext['promptPack']>>)
+    | undefined;
   private readonly stageDocumentSource: StageDocumentSource | undefined;
   private readonly gateManualStages: boolean;
   private readonly maxRollbacks: number;
@@ -375,6 +385,7 @@ export class FlowEngineImpl implements FlowEngine {
     this.validationHistory = options.validationHistory;
     this.qualityArchive = options.qualityArchive;
     this.hookRuntime = options.hookRuntime;
+    this.resolvePromptPack = options.resolvePromptPack;
     this.stageDocumentSource = options.stageDocumentSource;
     this.gateManualStages = options.gateManualStages ?? false;
     this.maxRollbacks = options.maxRollbacks ?? 3;
@@ -1114,7 +1125,9 @@ export class FlowEngineImpl implements FlowEngine {
       snapshot: runtime.snapshot,
       stageId,
     });
-    const ctx = await this.buildStageContext(runtime, stageId);
+    const baseCtx = await this.buildStageContext(runtime, stageId);
+    // ADR-014 D3-1：promptRef → team 模板 → promptPack（四段分段包，侧车按 D2 固定顺序拼装）。
+    const ctx = await this.attachPromptPack(baseCtx, cfg, stageId);
     await this.emit(runtime, 'stage-start', stageId, 'in-progress', { reason });
 
     // M-HOOK-01：产物生成前跑 pre hooks（StageConfig.prevHooks）；任一不 ok → 阻断，不进入执行体。
@@ -1129,6 +1142,33 @@ export class FlowEngineImpl implements FlowEngine {
     // M-HOOK-01：产物生成后跑 post hooks（StageConfig.postHooks）；任一不 ok → 阻断（可回退/打回）。
     const postBlocked = await this.runPostHooks(stageId, ctx, cfg, result);
     await this.applyResult(runtime, stageId, ctx, cfg, postBlocked ?? result);
+  }
+
+  /**
+   * ADR-014 D3-1：按 StageConfig.promptRef 解析 promptPack 并挂进 StageContext。
+   * - 未配置 promptRef：原样返回（零行为变化，侧车回落内置模板）；
+   * - 配置了 promptRef 但未注入解析器 / 模板不存在 / 引用平台模板 / 阶段不符：抛错（配置错误，不静默放过）。
+   */
+  private async attachPromptPack(
+    ctx: StageContext,
+    cfg: StageConfig,
+    stageId: string,
+  ): Promise<StageContext> {
+    const ref = cfg.promptRef;
+    if (ref === undefined || ref.trim() === '') return ctx;
+    if (this.resolvePromptPack === undefined) {
+      throw new Error(
+        `阶段 ${stageId} 配置了 promptRef='${ref}'，但 FlowEngine 未注入 resolvePromptPack（prompt 模板无法解析）`,
+      );
+    }
+    try {
+      const promptPack = await this.resolvePromptPack(ref, stageId);
+      return { ...ctx, promptPack };
+    } catch (err) {
+      throw new Error(
+        `阶段 ${stageId} 的 promptRef='${ref}' 解析失败: ${err instanceof Error ? err.message : String(err)}`,
+      );
+    }
   }
 
   /** pre hooks：产物生成前执行；任一 hook 不 ok → 返回 GATE_BLOCKED 结果（null = 放行）。 */

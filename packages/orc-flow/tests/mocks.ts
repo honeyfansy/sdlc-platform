@@ -396,6 +396,8 @@ export function createHarness(opts?: {
   resolveStageInputFilter?: (stageId: string) => string[] | undefined;
   /** 可选：注入阶段文档源（M-DOC-01；缺省注入 MemoryStageDocumentSource 空文档）。 */
   stageDocumentSource?: StageDocumentSource;
+  /** 可选：ADR-014 D3-1 promptRef 解析器（promptRef → promptPack）。 */
+  resolvePromptPack?: (promptRef: string, stageId: string) => Promise<NonNullable<StageContext['promptPack']>>;
 }): Harness {
   const gate = new MemoryGateChain();
   const hitl = new MemoryHITL();
@@ -425,6 +427,7 @@ export function createHarness(opts?: {
     gateManualStages: opts?.gateManualStages,
     resolveStageInputFilter: opts?.resolveStageInputFilter,
     stageDocumentSource: docs,
+    ...(opts?.resolvePromptPack !== undefined ? { resolvePromptPack: opts.resolvePromptPack } : {}),
     gateChain: gate,
     hitlOrchestrator: hitl,
     artifactStore: store,
