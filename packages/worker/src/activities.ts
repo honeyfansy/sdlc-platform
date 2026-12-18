@@ -116,6 +116,12 @@ export async function executeStageActivity(
   //    服务端重投 activity（-> workflow catch -> 接管，epoch+1）。观测事件仍保留一份，
   //    用于 trace 里看到阶段起止。
   const heartbeatStartedAt = Date.now();
+  // ADR-016 P1c：接管代（epoch>0）的到达就是「接管发生了」的实时信号。workflow sandbox
+  // 不能直接发观测事件，由 activity 入口发 lifecycle/takeover；epoch 由 emit 从 ctx 透传，
+  // metrics 看板按 epoch>0 单独切一栏。
+  if ((ctx.epoch ?? 0) > 0) {
+    await emit(observability, ctx, 'lifecycle', 'takeover', { epoch: ctx.epoch });
+  }
   await emit(observability, ctx, 'tool-call', 'heartbeat', { phase: 'start' });
   const activityContext = Context.current();
   // 30s 上报一次，heartbeatTimeout 90s 意味着连丢两次才判死——够容忍 GC/event loop 抖动，
@@ -214,7 +220,7 @@ export async function executeStageActivity(
 async function emit(
   observability: Observability,
   ctx: StageContext,
-  type: 'gate' | 'human-gate' | 'stage-end' | 'tool-call',
+  type: 'gate' | 'human-gate' | 'stage-end' | 'tool-call' | 'lifecycle',
   status: string,
   extra?: Record<string, unknown>,
 ): Promise<void> {
@@ -226,6 +232,10 @@ async function emit(
       stageId: ctx.stageId,
       status,
       channel: 'orchestration',
+      projectId: ctx.projectId,
+      ...(ctx.runId !== undefined ? { runId: ctx.runId } : {}),
+      ...(ctx.attempt !== undefined ? { attempt: ctx.attempt } : {}),
+      epoch: ctx.epoch ?? 0,
       timestamp: new Date().toISOString(),
       ...(extra as Partial<TraceEvent>),
     };

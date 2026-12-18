@@ -111,6 +111,28 @@ describe('ADR-016 P1a 接管循环', () => {
 
       // 后续阶段照常执行，没被接管事件打断。
       expect(pipeline.stages.build?.status).toBe('done');
+
+      // ADR-016 P1c：接管到达时发出 lifecycle/takeover 事件，带 epoch（实时流可见）；
+      // 首跑（epoch=0）不发 takeover。事件同时透传 runId/attempt，供看板按 epoch 分栏。
+      // 注：failWhen 对所有阶段生效，build 也会走一次接管 → 每阶段恰一条 takeover。
+      const prepareTakeovers = mocks.observability.events.filter(
+        (e) => e.type === 'lifecycle' && e.stageId === 'prepare',
+      );
+      expect(prepareTakeovers).toHaveLength(1);
+      expect(prepareTakeovers[0]?.status).toBe('takeover');
+      expect(prepareTakeovers[0]?.epoch).toBe(1);
+      expect(prepareTakeovers[0]?.attempt).toBe(1);
+      expect(prepareTakeovers[0]?.runId).toBe(prepareCalls[1]?.ctx.runId);
+      // 首跑（epoch=0）那段没有 lifecycle 事件。
+      expect(
+        mocks.observability.events.filter((e) => e.type === 'lifecycle' && (e.epoch ?? 0) === 0),
+      ).toHaveLength(0);
+      // stage-end 事件也带 epoch：接管代的收口归入 epoch>0 栏。
+      const stageEnd = mocks.observability.events.find(
+        (e) => e.type === 'stage-end' && e.stageId === 'prepare',
+      );
+      expect(stageEnd?.epoch).toBe(1);
+      expect(stageEnd?.status).toBe('success');
     },
     TEST_TIMEOUT,
   );
