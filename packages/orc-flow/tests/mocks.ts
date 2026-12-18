@@ -324,14 +324,14 @@ export class MemoryObservability implements Observability {
 
 export class MemoryHookRuntime implements HookRuntime {
   /** `${phase}:${stageId}` → 结果（缺省 ok=true 空 violations）。 */
-  results = new Map<string, { ok: boolean; violations: string[] }>();
+  results = new Map<string, { ok: boolean; violations: string[]; findings?: string[] }>();
   calls: Array<{ phase: 'pre' | 'post'; stageId: string; input: { artifacts: string[]; source?: string } }> = [];
 
   async runHooks(
     phase: 'pre' | 'post',
     stageId: string,
     input: { artifacts: string[]; source?: string },
-  ): Promise<{ ok: boolean; violations: string[] }> {
+  ): Promise<{ ok: boolean; violations: string[]; findings?: string[] }> {
     this.calls.push({ phase, stageId, input });
     return this.results.get(`${phase}:${stageId}`) ?? { ok: true, violations: [] };
   }

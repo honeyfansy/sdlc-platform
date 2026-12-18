@@ -622,21 +622,32 @@ export class FlowEngineImpl implements FlowEngine {
       const res = await this.hookRuntime.runHooks('pre', input.stageId, {
         artifacts: upstreamDocs.map((d) => d.content),
       });
-      if (!res.ok) {
+      const findings = res.findings ?? [];
+      const auditOnly = this.resolveHookGateMode(cfg) === 'audit-only';
+      if (!res.ok || (findings.length > 0 && !auditOnly)) {
+        const reasons = res.ok ? findings : res.violations;
+        const code = res.ok ? 'TEAM_CHECK_BLOCKED' : 'HOOK_PRE_BLOCKED';
         runtime.stages[input.stageId] = this.machine.block(
           running,
-          { code: 'HOOK_PRE_BLOCKED', reason: res.violations.join('; '), retryable: true },
+          { code, reason: reasons.join('; '), retryable: true },
           now,
         );
         await this.emit(runtime, 'gate', input.stageId, 'blocked', { decidedBy: 'hook' });
         await this.recordValidation(runtime, input.stageId, {
           outcome: 'block',
-          violations: [...res.violations],
+          violations: [...reasons],
           decidedBy: 'hook',
         });
         await this.emit(runtime, 'stage-end', input.stageId, 'blocked');
         await this.persist(runtime);
         return;
+      }
+      if (findings.length > 0) {
+        await this.emit(runtime, 'gate', input.stageId, 'flagged', {
+          decidedBy: 'team-check',
+          gateMode: 'audit-only',
+          findings,
+        });
       }
     }
 
@@ -649,21 +660,32 @@ export class FlowEngineImpl implements FlowEngine {
       const res = await this.hookRuntime.runHooks('post', input.stageId, {
         artifacts: docs.map((d) => d.content),
       });
-      if (!res.ok) {
+      const findings = res.findings ?? [];
+      const auditOnly = this.resolveHookGateMode(cfg) === 'audit-only';
+      if (!res.ok || (findings.length > 0 && !auditOnly)) {
+        const reasons = res.ok ? findings : res.violations;
+        const code = res.ok ? 'TEAM_CHECK_BLOCKED' : 'HOOK_POST_BLOCKED';
         runtime.stages[input.stageId] = this.machine.block(
           running,
-          { code: 'HOOK_POST_BLOCKED', reason: res.violations.join('; '), retryable: true },
+          { code, reason: reasons.join('; '), retryable: true },
           now,
         );
         await this.emit(runtime, 'gate', input.stageId, 'blocked', { decidedBy: 'hook' });
         await this.recordValidation(runtime, input.stageId, {
           outcome: 'block',
-          violations: [...res.violations],
+          violations: [...reasons],
           decidedBy: 'hook',
         });
         await this.emit(runtime, 'stage-end', input.stageId, 'blocked');
         await this.persist(runtime);
         return;
+      }
+      if (findings.length > 0) {
+        await this.emit(runtime, 'gate', input.stageId, 'flagged', {
+          decidedBy: 'team-check',
+          gateMode: 'audit-only',
+          findings,
+        });
       }
     }
 
@@ -1131,7 +1153,7 @@ export class FlowEngineImpl implements FlowEngine {
     await this.emit(runtime, 'stage-start', stageId, 'in-progress', { reason });
 
     // M-HOOK-01：产物生成前跑 pre hooks（StageConfig.prevHooks）；任一不 ok → 阻断，不进入执行体。
-    const preBlocked = await this.runPreHooks(stageId, ctx, cfg);
+    const preBlocked = await this.runPreHooks(stageId, ctx, cfg, runtime);
     if (preBlocked !== null) {
       await this.applyResult(runtime, stageId, ctx, cfg, preBlocked);
       return;
@@ -1140,7 +1162,7 @@ export class FlowEngineImpl implements FlowEngine {
     const result = await this.toolExecutor.executeStage(ctx, cfg);
 
     // M-HOOK-01：产物生成后跑 post hooks（StageConfig.postHooks）；任一不 ok → 阻断（可回退/打回）。
-    const postBlocked = await this.runPostHooks(stageId, ctx, cfg, result);
+    const postBlocked = await this.runPostHooks(stageId, ctx, cfg, result, runtime);
     await this.applyResult(runtime, stageId, ctx, cfg, postBlocked ?? result);
   }
 
@@ -1176,6 +1198,7 @@ export class FlowEngineImpl implements FlowEngine {
     stageId: string,
     ctx: StageContext,
     cfg: StageConfig,
+    runtime: WorkflowRuntime,
   ): Promise<StageResult | null> {
     if (this.hookRuntime === undefined || !cfg.prevHooks || cfg.prevHooks.length === 0) {
       return null;
@@ -1185,13 +1208,32 @@ export class FlowEngineImpl implements FlowEngine {
       artifacts,
       hookIds: cfg.prevHooks,
     });
-    if (res.ok) return null;
-    return {
-      status: 'GATE_BLOCKED',
-      artifacts: [],
-      metrics: { tokens: 0, durationMs: 0, retries: 0 },
-      failure: { code: 'HOOK_PRE_BLOCKED', reason: res.violations.join('; '), retryable: true },
-    };
+    if (!res.ok) {
+      return {
+        status: 'GATE_BLOCKED',
+        artifacts: [],
+        metrics: { tokens: 0, durationMs: 0, retries: 0 },
+        failure: { code: 'HOOK_PRE_BLOCKED', reason: res.violations.join('; '), retryable: true },
+      };
+    }
+    const findings = res.findings ?? [];
+    if (findings.length > 0) {
+      if (this.resolveHookGateMode(cfg) === 'audit-only') {
+        await this.emit(runtime, 'gate', stageId, 'flagged', {
+          decidedBy: 'team-check',
+          gateMode: 'audit-only',
+          findings,
+        });
+        return null;
+      }
+      return {
+        status: 'GATE_BLOCKED',
+        artifacts: [],
+        metrics: { tokens: 0, durationMs: 0, retries: 0 },
+        failure: { code: 'TEAM_CHECK_BLOCKED', reason: findings.join('; '), retryable: true },
+      };
+    }
+    return null;
   }
 
   /** post hooks：产物生成后执行；任一 hook 不 ok → 返回 GATE_BLOCKED 结果（null = 放行）。 */
@@ -1200,6 +1242,7 @@ export class FlowEngineImpl implements FlowEngine {
     ctx: StageContext,
     cfg: StageConfig,
     result: StageResult,
+    runtime: WorkflowRuntime,
   ): Promise<StageResult | null> {
     // 工具已失败/需人工/已被门禁拦 → 不再跑 post hooks（避免对失败产物做 lint/覆盖率门禁）。
     if (result.status !== 'SUCCESS') return null;
@@ -1211,12 +1254,50 @@ export class FlowEngineImpl implements FlowEngine {
       artifacts,
       hookIds: cfg.postHooks,
     });
-    if (res.ok) return null;
-    return {
-      ...result,
-      status: 'GATE_BLOCKED',
-      failure: { code: 'HOOK_POST_BLOCKED', reason: res.violations.join('; '), retryable: true },
-    };
+    if (!res.ok) {
+      return {
+        ...result,
+        status: 'GATE_BLOCKED',
+        failure: { code: 'HOOK_POST_BLOCKED', reason: res.violations.join('; '), retryable: true },
+      };
+    }
+    const findings = res.findings ?? [];
+    if (findings.length > 0) {
+      if (this.resolveHookGateMode(cfg) === 'audit-only') {
+        await this.emit(runtime, 'gate', stageId, 'flagged', {
+          decidedBy: 'team-check',
+          gateMode: 'audit-only',
+          findings,
+        });
+        return null;
+      }
+      return {
+        ...result,
+        status: 'GATE_BLOCKED',
+        failure: { code: 'TEAM_CHECK_BLOCKED', reason: findings.join('; '), retryable: true },
+      };
+    }
+    return null;
+  }
+
+  /**
+   * ADR-014 D3-3：团队检查项 finding 的采纳档位。多源 gates 取最严
+   * （strict > standard > relaxed > audit-only；此处只区分 audit-only 与其余档位，缺省 standard）。
+   */
+  private resolveHookGateMode(cfg: StageConfig): string {
+    const rank: Record<string, number> = { 'audit-only': 0, relaxed: 1, standard: 2, strict: 3 };
+    const gates = (cfg as { gates?: Array<{ mode?: string }> }).gates ?? [];
+    let mode: string | undefined;
+    let best = -1;
+    for (const gate of gates) {
+      const candidate = gate.mode;
+      const candidateRank = candidate !== undefined ? rank[candidate] : undefined;
+      if (candidate !== undefined && candidateRank !== undefined && candidateRank > best) {
+        best = candidateRank;
+        mode = candidate;
+      }
+    }
+    return mode ?? 'standard';
   }
 
   /** 执行结果落态：FAILED / GATE_BLOCKED / NEEDS_REVIEW(或 humanGate 开启) / SUCCESS。 */
