@@ -13,7 +13,9 @@
   跨副本共享没有意义（别的副本上根本没有这个 run）。
 - 不做持久化：进程重启后 run 已经没了，取消标记跟着消失是正确的。
 
-并发安全：执行体在线程里跑（FastAPI 同步 def），用 `threading.Lock` 保护字典。
+并发安全：执行体在线程里跑（FastAPI 同步 def）。登记表只做单条字典读写与 `Event.set()`，
+在 CPython GIL 下单步原子；需要遍历时先 `list(...)` 快照再迭代，避免并发改表抛
+`RuntimeError: dictionary changed size during iteration`。不自建锁（AT-4：锁载体 = 编排层 DB 租约）。
 """
 
 from __future__ import annotations
@@ -21,7 +23,6 @@ from __future__ import annotations
 import threading
 from typing import Iterable
 
-_LOCK = threading.Lock()
 # key = conversation_id（一次 stage run 的稳定身份；同一 stage 在不同项目下不同）
 _CANCEL_FLAGS: dict[str, threading.Event] = {}
 # conversation_id → stage_id（供「按 stage 取消」的粗粒度请求反查）
@@ -30,20 +31,18 @@ _CONVERSATION_STAGE: dict[str, str] = {}
 
 def register(conversation_id: str, stage_id: str) -> threading.Event:
     """run 开始时登记一个取消位（重复登记幂等，保留已有标记）。"""
-    with _LOCK:
-        event = _CANCEL_FLAGS.get(conversation_id)
-        if event is None:
-            event = threading.Event()
-            _CANCEL_FLAGS[conversation_id] = event
-        _CONVERSATION_STAGE[conversation_id] = stage_id
-        return event
+    event = _CANCEL_FLAGS.get(conversation_id)
+    if event is None:
+        event = threading.Event()
+        _CANCEL_FLAGS[conversation_id] = event
+    _CONVERSATION_STAGE[conversation_id] = stage_id
+    return event
 
 
 def unregister(conversation_id: str) -> None:
     """run 结束时清理（不清理会随副本存活期无界增长）。"""
-    with _LOCK:
-        _CANCEL_FLAGS.pop(conversation_id, None)
-        _CONVERSATION_STAGE.pop(conversation_id, None)
+    _CANCEL_FLAGS.pop(conversation_id, None)
+    _CONVERSATION_STAGE.pop(conversation_id, None)
 
 
 def request_cancel(
@@ -59,38 +58,34 @@ def request_cancel(
     - 都没给 → 不命中（返回空，避免「一键全停」这种误伤面）。
     """
     hit: list[str] = []
-    with _LOCK:
-        if conversation_id is not None:
-            event = _CANCEL_FLAGS.get(conversation_id)
+    if conversation_id is not None:
+        event = _CANCEL_FLAGS.get(conversation_id)
+        if event is not None:
+            event.set()
+            hit.append(conversation_id)
+    elif stage_id is not None:
+        for conv_id, stage in list(_CONVERSATION_STAGE.items()):
+            if stage != stage_id:
+                continue
+            event = _CANCEL_FLAGS.get(conv_id)
             if event is not None:
                 event.set()
-                hit.append(conversation_id)
-        elif stage_id is not None:
-            for conv_id, stage in _CONVERSATION_STAGE.items():
-                if stage != stage_id:
-                    continue
-                event = _CANCEL_FLAGS.get(conv_id)
-                if event is not None:
-                    event.set()
-                    hit.append(conv_id)
+                hit.append(conv_id)
     return hit
 
 
 def is_cancel_requested(conversation_id: str) -> bool:
     """执行体轮询用：该 run 是否已被要求取消。"""
-    with _LOCK:
-        event = _CANCEL_FLAGS.get(conversation_id)
+    event = _CANCEL_FLAGS.get(conversation_id)
     return event is not None and event.is_set()
 
 
 def in_flight() -> Iterable[str]:
     """只读：当前登记的 run（测试/观测用）。"""
-    with _LOCK:
-        return list(_CANCEL_FLAGS.keys())
+    return list(_CANCEL_FLAGS.keys())
 
 
 def reset_for_tests() -> None:
     """测试专用：清空全部状态（生产路径不要调用）。"""
-    with _LOCK:
-        _CANCEL_FLAGS.clear()
-        _CONVERSATION_STAGE.clear()
+    _CANCEL_FLAGS.clear()
+    _CONVERSATION_STAGE.clear()
