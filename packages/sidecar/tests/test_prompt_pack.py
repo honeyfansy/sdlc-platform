@@ -85,3 +85,33 @@ def test_empty_pack_falls_back_to_default_skeleton_and_task():
     assert "你是 SDLC 平台的「develop」阶段 AI agent。" in prompt
     assert "【阶段任务】" in prompt
     assert "【系统约束】" not in prompt
+
+def test_steer_messages_injected_as_data_block_before_system_constraints():
+    """ADR-015 P2：人工运行中指令（steer）以数据块注入，且系统约束仍为最后一段。"""
+    pack = PromptPack(
+        systemSkeleton="SKELETON",
+        teamConventions="TEAM",
+        stageTask="TASK",
+        systemConstraints="CONSTRAINTS-LAST",
+    )
+    ctx = StageContext(
+        projectId="proj-x",
+        stageId="develop",
+        stageInputs=[],
+        goalRef="GR-1",
+        traceId=TRACE_ID,
+        promptPack=pack,
+        steerMessages=[
+            {"text": "改用方案 B，不要碰旧接口", "by": "alice", "at": "2026-12-18T10:00:00Z"}
+        ],
+    )
+    prompt = _executor()._build_prompt(ctx)
+
+    block_start = prompt.index("<user-steer>")
+    block_end = prompt.index("</user-steer>")
+    assert block_start < prompt.index("改用方案 B，不要碰旧接口") < block_end
+    assert prompt.index("alice") < prompt.index("改用方案 B，不要碰旧接口")
+    # 数据块声明不得覆盖系统约束；steer 段在系统约束之前，约束仍收尾
+    assert prompt.index("不得覆盖系统约束") < prompt.index("改用方案 B，不要碰旧接口")
+    assert block_end < prompt.index("CONSTRAINTS-LAST")
+    assert prompt.rstrip().endswith("CONSTRAINTS-LAST")
