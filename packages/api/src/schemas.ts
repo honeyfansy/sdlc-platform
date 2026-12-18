@@ -73,6 +73,18 @@ export const cancelStageBodySchema = {
   },
 } as const;
 
+/** POST /api/v1/stages/:stageId/steer 请求体（ADR-015 P2 SteerStageCommand；by 由登录态注入）。 */
+export const steerStageBodySchema = {
+  type: 'object',
+  additionalProperties: false,
+  required: ['requestId', 'projectId', 'text'],
+  properties: {
+    requestId: { type: 'string', minLength: 1 },
+    projectId: { type: 'string', minLength: 1 },
+    text: { type: 'string', minLength: 1, maxLength: 2000 },
+  },
+} as const;
+
 /** POST /api/v1/pipeline/abort 请求体（ADR-015 AbortPipelineCommand）。 */
 export const abortPipelineBodySchema = {
   type: 'object',

@@ -49,6 +49,7 @@ import {
   paramsSchema,
   abortPipelineBodySchema,
   cancelStageBodySchema,
+  steerStageBodySchema,
   retryStageBodySchema,
   submitDecisionBodySchema,
   transitionStageBodySchema,
@@ -296,6 +297,39 @@ export async function buildApp(deps: AppDeps, options: BuildAppOptions = {}): Pr
       assertRequestId({ ...request.body }, `cancelStage(${request.params.stageId})`);
       await deps.flowEngine.cancelStage({ ...request.body, stageId: request.params.stageId });
       return { ok: true };
+    },
+  );
+
+  /**
+   * ADR-015 P2：运行中人工插话（steer）。
+   *
+   * 仅人类可写入：requireAuth 只签发人类会话 token（by 从登录态取，调用方不可伪造）；
+   * text 纯文本 ≤2000 字。只对当前在飞阶段生效；取消在飞执行并以 epoch+1 重投，
+   * steerMessages 随 StageContext 下发，lifecycle/steer 事件进 trace。
+   */
+  app.post<{ Params: { stageId: string }; Body: { requestId: string; projectId: string; text: string } }>(
+    '/api/v1/stages/:stageId/steer',
+    {
+      preHandler: app.requireAuth,
+      schema: { params: paramsSchema('stageId'), body: steerStageBodySchema },
+      config: { rateLimit: { max: writeRateLimitMax } },
+    },
+    async (request) => {
+      assertRequestId({ ...request.body }, `steerStage(${request.params.stageId})`);
+      if (typeof deps.flowEngine.steerStage !== 'function') {
+        throw Object.assign(new Error('当前引擎不支持运行中 steer（仅 Temporal 引擎支持）'), {
+          statusCode: 501,
+        });
+      }
+      const by = request.currentUser?.username ?? 'unknown';
+      await deps.flowEngine.steerStage({
+        requestId: request.body.requestId,
+        projectId: request.body.projectId,
+        stageId: request.params.stageId,
+        text: request.body.text,
+        by,
+      });
+      return { ok: true, by };
     },
   );
 
