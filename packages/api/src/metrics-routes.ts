@@ -7,6 +7,7 @@
  *   GET /api/v1/metrics/bhs?projectId= → BHS 序列（按 traceId 分组，时间序）
  *   GET /api/v1/metrics/gates?projectId=→ 门禁通过/拦截计数
  *   GET /api/v1/metrics/failure-modes?topN= → 失败模式 Top-N（缺省 10）
+ *   GET /api/v1/metrics/epoch-outcomes  → ADR-016 P1c：阶段终态按执行体代数（首跑/接管）分两栏
  *
  * projectId 查询参数：TraceEvent 尚无 projectId 字段（P7 已知 TODO，见 cost.ts F-702 注释），
  * MVP 忽略该参数返回全量；集成阶段补字段后在此过滤（三轨度量/对照组数据后续接入）。
@@ -18,6 +19,7 @@ import type { TraceEvent } from '@dlc/contracts';
 import type { Observability } from '@dlc/contracts-internal';
 import {
   aggregateBhsSeries,
+  aggregateEpochOutcomes,
   aggregateFailureModes,
   aggregateGateCounts,
   buildMetricsSummary,
@@ -86,6 +88,11 @@ export function registerMetricsRoutes(app: FastifyInstance, deps: MetricsRoutesD
     // G-06 v1：同 bhs，projectId 为扩展点。
     void query.projectId;
     return aggregateGateCounts(await readEvents());
+  });
+
+  // ADR-016 P1c：失败率按 epoch 分栏——首跑 vs 接管代（机器抖动不算阶段质量差）。
+  app.get('/api/v1/metrics/epoch-outcomes', async () => {
+    return aggregateEpochOutcomes(await readEvents());
   });
 
   app.get<{ Querystring: { topN?: string } }>('/api/v1/metrics/failure-modes', async ({ query }) => {

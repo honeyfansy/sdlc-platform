@@ -10,6 +10,7 @@ import {
   aggregateAiOutputQuality,
   aggregateBeforeAfter,
   aggregateBhsSeries,
+  aggregateEpochOutcomes,
   aggregateFailureModes,
   aggregateGateCounts,
   aggregateTeamComparison,
@@ -361,5 +362,55 @@ describe('buildThreeTrackMetrics（三轨组装 + 对照组说明）', () => {
     expect(metrics.teamComparison).toHaveLength(1);
     expect(metrics.teamComparison[0]?.eventCount).toBe(1);
     expect(metrics.unassignedEvents).toBe(1);
+  });
+});
+
+// ===========================================================================
+// 接管分栏（ADR-016 P1c）
+// ===========================================================================
+
+describe('aggregateEpochOutcomes（失败率按 epoch 分栏）', () => {
+  it('空事件 → 两栏全 0，失败率 0（除零守卫）', () => {
+    expect(aggregateEpochOutcomes([])).toEqual({
+      firstRun: { total: 0, done: 0, blocked: 0, failed: 0, failureRate: 0 },
+      takeover: { total: 0, done: 0, blocked: 0, failed: 0, failureRate: 0 },
+    });
+  });
+
+  it('stage-end 按 epoch 分栏；start/gate 等非终态事件不计数', () => {
+    const events = [
+      ev({ spanId: 's0', type: 'stage-start', stageId: 'a' }),
+      ev({ spanId: 'e0', type: 'stage-end', stageId: 'a', status: 'success' }),
+      ev({ spanId: 'e1', type: 'stage-end', stageId: 'b', status: 'FAILED' }),
+      ev({ spanId: 'g0', type: 'gate', stageId: 'b', status: 'BLOCK' }),
+      ev({ spanId: 'e2', type: 'stage-end', stageId: 'c', status: 'success', epoch: 0 }),
+      ev({ spanId: 't1', type: 'lifecycle', stageId: 'a', status: 'takeover', epoch: 1 }),
+      ev({ spanId: 'e3', type: 'stage-end', stageId: 'a', status: 'failed', epoch: 1 }),
+      ev({ spanId: 'e4', type: 'stage-end', stageId: 'a', status: 'success', epoch: 1 }),
+      ev({ spanId: 'e5', type: 'stage-end', stageId: 'b', status: 'GATE_BLOCKED', epoch: 2 }),
+    ];
+    const out = aggregateEpochOutcomes(events);
+    expect(out.firstRun).toEqual({ total: 3, done: 2, blocked: 0, failed: 1, failureRate: 0.333 });
+    expect(out.takeover).toEqual({ total: 3, done: 1, blocked: 1, failed: 1, failureRate: 0.333 });
+  });
+
+  it('旧事件缺 epoch 归首跑；blocked 不计入失败率分子', () => {
+    const events = [
+      ev({ spanId: 'e1', type: 'stage-end', status: 'success' }),
+      ev({ spanId: 'e2', type: 'stage-end', status: 'GATE_BLOCKED' }),
+    ];
+    const out = aggregateEpochOutcomes(events);
+    expect(out.firstRun).toEqual({ total: 2, done: 1, blocked: 1, failed: 0, failureRate: 0 });
+    expect(out.takeover.total).toBe(0);
+  });
+
+  it('buildMetricsSummary 带上 epochOutcomes（既有字段不变）', () => {
+    const summary = buildMetricsSummary(
+      [ev({ spanId: 'e1', type: 'stage-end', status: 'failed', epoch: 1 })],
+      { totalEvents: 1 },
+    );
+    expect(summary.epochOutcomes.takeover.failed).toBe(1);
+    expect(summary.epochOutcomes.takeover.failureRate).toBe(1);
+    expect(summary.epochOutcomes.firstRun.total).toBe(0);
   });
 });

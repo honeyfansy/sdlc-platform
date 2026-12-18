@@ -204,6 +204,74 @@ export function aggregateFailureModes(events: TraceEvent[], topN = 10): FailureM
 }
 
 // ===========================================================================
+// 接管分栏（ADR-016 P1c）：失败率按 epoch 分两栏——首跑 vs 接管代
+// ===========================================================================
+
+/**
+ * 单栏（首跑或接管代）的阶段终态计数。
+ *
+ * 数据源 = `stage-end` 事件（activity 在阶段真正收口时发的那一条；带 epoch）。
+ * 接管（epoch>0）的样本单独一栏：机器抖动（崩溃→接管）与「阶段本来跑不好」
+ * 不是同一类信号，混在一起会让失败率看板没法读（ADR-016 D1/D8）。
+ */
+export interface EpochOutcomeBucket {
+  /** 该栏的 stage-end 事件总数（样本数） */
+  total: number;
+  /** 成功（SUCCESS / DONE / COMPLETED） */
+  done: number;
+  /** 门禁拦截（BLOCKED / GATE_BLOCKED） */
+  blocked: number;
+  /** 失败（FAILED / ERROR / …非成功非拦截） */
+  failed: number;
+  /** 失败率 0~1（failed / total，保留 3 位小数；无样本 → 0） */
+  failureRate: number;
+}
+
+export interface EpochOutcomes {
+  /** 首跑（epoch 缺省或 0） */
+  firstRun: EpochOutcomeBucket;
+  /** 接管代（epoch > 0） */
+  takeover: EpochOutcomeBucket;
+}
+
+function emptyBucket(): EpochOutcomeBucket {
+  return { total: 0, done: 0, blocked: 0, failed: 0, failureRate: 0 };
+}
+
+function finalizeBucket(b: EpochOutcomeBucket): EpochOutcomeBucket {
+  return { ...b, failureRate: b.total > 0 ? Math.round((b.failed / b.total) * 1000) / 1000 : 0 };
+}
+
+/**
+ * 把 stage-end 事件按 epoch 分栏（0/缺省 → firstRun；>0 → takeover）。
+ *
+ * 不数 stage-start、不数 gate 事件：只有 stage-end 是「本次执行」的结果样本；
+ * 接管代最终的 stage-end 事件带 epoch>0（activities.ts emit 时从 ctx 透传）。
+ * 兼容旧事件（无 epoch）：归 firstRun。
+ */
+export function aggregateEpochOutcomes(events: TraceEvent[]): EpochOutcomes {
+  const firstRun = emptyBucket();
+  const takeover = emptyBucket();
+  for (const event of events) {
+    if (event.type !== 'stage-end') continue;
+    const bucket = (event.epoch ?? 0) > 0 ? takeover : firstRun;
+    bucket.total += 1;
+    const raw = (event.status ?? '').toUpperCase();
+    if (raw.includes('BLOCK')) {
+      bucket.blocked += 1;
+    } else if (raw === 'SUCCESS' || raw === 'DONE' || raw === 'COMPLETED') {
+      bucket.done += 1;
+    } else if (isBlockStatus(event.status)) {
+      bucket.failed += 1;
+    } else if (raw !== 'NEEDS-REVIEW' && raw !== 'NEEDS_REVIEW') {
+      // 未知非成功状态按失败计（看板宁可保守，不可把失败读成成功）
+      bucket.failed += 1;
+    }
+  }
+  return { firstRun: finalizeBucket(firstRun), takeover: finalizeBucket(takeover) };
+}
+
+// ===========================================================================
 // MetricsSummary（summary 端点聚合摘要）
 // ===========================================================================
 
@@ -221,6 +289,8 @@ export interface MetricsSummary {
   bhs: BhsSeries;
   gates: GateCounts;
   failureModes: FailureModeAggregate[];
+  /** ADR-016 P1c：失败率按 epoch 分两栏（首跑 / 接管代） */
+  epochOutcomes: EpochOutcomes;
   /** 聚合时间戳（ISO） */
   generatedAt: string;
 }
@@ -240,6 +310,7 @@ export function buildMetricsSummary(
     bhs: aggregateBhsSeries(events),
     gates: aggregateGateCounts(events),
     failureModes: aggregateFailureModes(events),
+    epochOutcomes: aggregateEpochOutcomes(events),
     generatedAt: new Date().toISOString(),
   };
 }
