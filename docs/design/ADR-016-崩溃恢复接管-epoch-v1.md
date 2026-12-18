@@ -1,6 +1,6 @@
 # ADR-016 崩溃恢复接管：同一 attempt 内的执行体接力（v1）
 
-状态：P1a/P1b 已落地（契约 3.9.0）；P1c 未开工
+状态：P1a/P1b/P1c 已落地（契约 3.9.0）；真实 `kill -9` 验收（验收 #1/#2）按用户要求暂缓
 关联：ADR-011（run 级沙箱）、ADR-012 D2/D5（runId、epoch、seq 判活）、ADR-015 P1（预算熔断）
 
 ## 一、问题
@@ -142,9 +142,19 @@ C 不需要我们做什么——workflow 是确定性的，replay 天然恢复�
 
 未做 / 边界：OpenHands conversation 的会话级复用未碰——接管方按「冷启动」处理（以 workspace 现场 + 实测清单为准）；执行体侧「能 resume 的续聊」不在 P1b 范围。
 
-### P1c 可见性与统计口径
+### P1c 可见性与统计口径（已落地）
 
-接管事件进 trace 实时流（依赖 P2 可见性），失败率看板按 `epoch>0` 单独切一栏。
+1. **接管事件进 trace 实时流**：`activities.ts` 的 `emit` 统一从 `ctx` 透传 `projectId / runId / attempt / epoch`（`epoch` 缺省写 0）；`executeStageActivity` 入口当 `ctx.epoch > 0` 时发 `lifecycle` 事件 `status='takeover'`，带 `epoch`。workflow sandbox 没有事件出口，事件时间戳 = 接管代到达 activity 的时刻（与接管决定之间隔着一次 activity 调度，属可接受偏差）。
+2. **失败率按 epoch 分两栏**：`observability/metrics.ts` 新增 `aggregateEpochOutcomes(events) → { firstRun, takeover }`，每栏 `{ total, done, blocked, failed, failureRate }`。口径：只数 `stage-end` 事件（一次执行的终态样本），`epoch>0` 归 takeover 栏，`epoch` 缺省/0 归 firstRun 栏（兼容旧事件）；`failureRate = failed / total`（保留 3 位小数，除零 → 0），GATE_BLOCKED 计入 blocked 不进失败率分子。
+   - 消费点：`buildMetricsSummary` 新增 `epochOutcomes` 字段；新增 `GET /api/v1/metrics/epoch-outcomes` 单独取这一栏。
+3. 测试：`observability/tests/metrics.test.ts` 新增 4 条（空/分栏+非终态不数/缺 epoch 归首跑/summary 携带）；`worker/tests/workflow-takeover.test.ts` 补断言（接管代恰一条 `lifecycle/takeover`，首跑不发，`runId/attempt/epoch` 透传，`stage-end` 带 epoch）。
+
+未做 / 边界：
+
+- **质量档案（`quality-archive` / `ArtifactQualityEntry`）未加 `epoch`**：该路径只有 orc-flow 内存引擎写，Temporal worker 路径本来就不写质量档案；P1c 的统计口径落在观测事件流（两条引擎路径的 `stage-end` 事件都覆盖）。
+- **取消码排除失败率**（ADR-015 遗留）未在本片落：本栏数据源 `stage-end` 不在取消时发射，取消不会被计成失败；`quality-archive` 里按 `USER_CANCELED / BUDGET_EXCEEDED / SCALE_IN_INTERRUPTED / PIPELINE_ABORTED` 排除失败率仍是待办。
+- `lifecycle/takeover` 只发一条（接管代开始），没有配对的结束事件；「接管后仍失败」可从 `stage-end (FAILED)` + 上一段 reason 读取。
+- P2 的「阶段内进度流 / 实时 UI」仍未做：当前是事件进了 JSONL 流，可视化还只有 metrics 聚合端点。
 
 ## 六、验收
 
