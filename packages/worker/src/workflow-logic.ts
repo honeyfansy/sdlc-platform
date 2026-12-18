@@ -759,6 +759,8 @@ function toFailure(
 const NON_TAKEOVER_ERROR_TYPES: ReadonlySet<string> = new Set([
   'SidecarConfigError',
   'SidecarProtocolError',
+  // ADR-014 D3-1：promptRef 解析失败是配置错误，换执行体重投也一样
+  'PromptConfigError',
 ]);
 
 /**

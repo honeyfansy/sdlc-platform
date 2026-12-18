@@ -76,6 +76,15 @@ export interface ActivityDeps {
   hitlOrchestrator: HITLOrchestrator;
   artifactStore: ArtifactStore;
   observability: Observability;
+  /**
+   * 可选：promptRef 解析器（ADR-014 D3-1）：promptRef → 四段 promptPack。
+   * workflow sandbox 不能做 I/O，解析放在 activity 里（组合根注入 @dlc/prompt-library 的
+   * resolvePromptPack）；缺省且阶段配置了 promptRef → 配置错误（PromptConfigError，nonRetryable）。
+   */
+  resolvePromptPack?: (
+    promptRef: string,
+    stageId: string,
+  ) => Promise<NonNullable<StageContext['promptPack']>>;
 }
 
 let deps: ActivityDeps | undefined;
@@ -107,7 +116,34 @@ export async function executeStageActivity(
   ctx: StageContext,
   cfg: StageConfig,
 ): Promise<StageResult> {
-  const { toolExecutor, gateChain, hitlOrchestrator, observability } = getActivityDeps();
+  const { toolExecutor, gateChain, hitlOrchestrator, observability, resolvePromptPack } =
+    getActivityDeps();
+
+  // ADR-014 D3-1：按 StageConfig.promptRef 解析 promptPack（team 模板 → 四段分段包）。
+  // 未配置 promptRef 时零行为变化（侧车回落内置模板）；配置了却解析不到 → 配置错误不重试。
+  let stageCtx: StageContext = ctx;
+  const promptRef = cfg.promptRef;
+  if (promptRef !== undefined && promptRef.trim() !== '') {
+    if (resolvePromptPack === undefined) {
+      throw ApplicationFailure.create({
+        message: `阶段 ${ctx.stageId} 配置了 promptRef='${promptRef}'，但 activity 依赖未注入 resolvePromptPack`,
+        type: 'PromptConfigError',
+        nonRetryable: true,
+      });
+    }
+    try {
+      const promptPack = await resolvePromptPack(promptRef, ctx.stageId);
+      stageCtx = { ...ctx, promptPack };
+    } catch (err) {
+      const cause = err instanceof Error ? err : new Error(String(err));
+      throw ApplicationFailure.create({
+        message: `阶段 ${ctx.stageId} 的 promptRef='${promptRef}' 解析失败: ${cause.message}`,
+        type: 'PromptConfigError',
+        nonRetryable: true,
+        cause,
+      });
+    }
+  }
 
   // 1) 边车执行（ToolExecutor，M-TOOL-01）。
   //    G-09 长任务心跳探活：**真心跳**（ADR-016 P1a）——activity 自称存活不算数，判死要靠
@@ -146,7 +182,7 @@ export async function executeStageActivity(
   let result: StageResult;
   try {
     // 取消信号透传：让 HTTP 请求能被真正 abort（否则 activity 只能等 30 分钟超时）。
-    result = await toolExecutor.executeStage(ctx, cfg, { signal: cancellation });
+    result = await toolExecutor.executeStage(stageCtx, cfg, { signal: cancellation });
   } catch (err) {
     // 瞬时故障保持可重试（proxyActivities 自动重试）；配置/协议错误标 nonRetryable。
     throw toActivityError(err);
@@ -167,7 +203,7 @@ export async function executeStageActivity(
         projectId: ctx.projectId,
         stageId: ctx.stageId,
         stageConfig: cfg,
-        stageContext: ctx,
+        stageContext: stageCtx,
         artifacts: result.artifacts,
         traceId: ctx.traceId,
       });

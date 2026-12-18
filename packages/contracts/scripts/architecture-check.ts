@@ -106,6 +106,8 @@ const RULE_CONFIG = {
         '@dlc/observability',
         '@dlc/tool-client',
         '@dlc/org',
+        // ADR-014 D3-1：组合根用 prompt-library 解析 promptRef（activity 内注入 resolvePromptPack）
+        '@dlc/prompt-library',
       ],
     },
   },

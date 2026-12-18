@@ -360,6 +360,7 @@ export function snapshotFromTemplate(
     stageConfigs[node.stageId] = {
       templateRef: { id: template.id, version: template.version },
       gates: [],
+      ...(node.config?.promptRef !== undefined ? { promptRef: node.config.promptRef } : {}),
       ...(node.config?.humanGate !== undefined ? { humanGate: node.config.humanGate } : {}),
     };
   }
@@ -375,6 +376,7 @@ export function templateInput(
     stageConfigs[node.stageId] = {
       templateRef: { id: template.id, version: template.version },
       gates: [],
+      ...(node.config?.promptRef !== undefined ? { promptRef: node.config.promptRef } : {}),
       ...(node.config?.humanGate !== undefined ? { humanGate: node.config.humanGate } : {}),
     };
   }

@@ -23,6 +23,11 @@ import { ArtifactStoreImpl, InMemoryStorage } from '@dlc/orc-artifact';
 import { GateChainImpl } from '@dlc/orc-gate';
 import { HITLOrchestratorImpl } from '@dlc/orc-human';
 import { MemoryJsonlSink, ObservabilityImpl } from '@dlc/observability';
+import {
+  InMemoryPromptLibrary,
+  resolvePromptPack as resolvePromptPackFromLibrary,
+  seedBaselines,
+} from '@dlc/prompt-library';
 import { SidecarHttpClient } from '@dlc/tool-client';
 import { Worker, type NativeConnection } from '@temporalio/worker';
 import { executeStageActivity, setActivityDeps, type ActivityDeps } from './activities.js';
@@ -57,12 +62,26 @@ export class StubToolExecutor implements ToolExecutor {
 export function defaultActivityDeps(): ActivityDeps {
   const artifactStore = new ArtifactStoreImpl(new InMemoryStorage());
   const observability = new ObservabilityImpl({ sink: new MemoryJsonlSink() });
+  // ADR-014 D3-1：promptRef 解析（activity 内执行，workflow sandbox 不能做 I/O）。
+  // 默认内存模板库 + 平台基线（seed 幂等、懒加载）；多副本共享团队模板时由组合根
+  // 覆写 deps.resolvePromptPack（PostgresPromptLibrary + resolvePromptPack）。
+  const promptLibrary = new InMemoryPromptLibrary();
+  let seeded: Promise<string[]> | undefined;
+  const resolvePromptPack = async (
+    promptRef: string,
+    stageId: string,
+  ): Promise<NonNullable<StageContext['promptPack']>> => {
+    seeded ??= seedBaselines(promptLibrary);
+    await seeded;
+    return resolvePromptPackFromLibrary(promptLibrary, promptRef, stageId);
+  };
   return {
     toolExecutor: new SidecarHttpClient(),
     gateChain: new GateChainImpl({ artifactStore, observability }),
     hitlOrchestrator: new HITLOrchestratorImpl({ artifactStore, observability }),
     artifactStore,
     observability,
+    resolvePromptPack,
   };
 }
 

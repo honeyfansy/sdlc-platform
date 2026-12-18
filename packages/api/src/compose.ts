@@ -116,6 +116,8 @@ import {
   InMemoryPromptLibrary,
   PostgresPromptLibrary,
   ensurePromptSchema,
+  resolvePromptPack,
+  seedBaselines,
   type PromptLibrary,
 } from '@dlc/prompt-library';
 import {
@@ -395,6 +397,8 @@ export async function assemble(options: AssembleOptions = {}): Promise<ComposedR
   const promptLibrary: PromptLibrary = pool
     ? new PostgresPromptLibrary(pool)
     : new InMemoryPromptLibrary();
+  // ADR-014 D3-2：幂等补齐平台提示词基线（已存在不覆盖）；团队 fork 后改写为 team 模板。
+  await seedBaselines(promptLibrary);
   // 知识库（G-01，WBS 3.3）：显式注入（HttpKnowledgeLibrary 等外部实现）优先；
   // 缺省 pool 存在时接 PostgresKnowledgeLibrary（关键词 ILIKE + 本地语义近似）。
   const knowledgeLibrary: KnowledgeLibrary =
@@ -521,6 +525,8 @@ export async function assemble(options: AssembleOptions = {}): Promise<ComposedR
       : {}),
     qualityArchive,
     stageDocumentSource,
+    // ADR-014 D3-1：promptRef → prompt-library（assertTeamUsable + 四段 promptPack）
+    resolvePromptPack: (promptRef, stageId) => resolvePromptPack(promptLibrary, promptRef, stageId),
     stageSchemaSource,
     stageOwnerSource,
     agentProfileSource,
