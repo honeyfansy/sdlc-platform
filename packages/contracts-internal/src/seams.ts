@@ -108,6 +108,12 @@ export interface FlowEngine {
    * workflow 退出终态、不再接受调度。
    */
   abortPipeline(cmd: AbortPipelineCommand): Promise<void>;
+  /**
+   * 运行中人工插话（ADR-015 P2 steer）：仅人类可写入。在飞执行体被取消并以 epoch+1 重投，
+   * 累计的 steerMessages 随 StageContext 下发；不改变阶段状态机（最终仍由结果落态）。
+   * 可选：内存引擎（本地/测试路径）未实现时 API 返回 501。
+   */
+  steerStage?(cmd: SteerStageCommand): Promise<void>;
 }
 
 /** 取消发起方：user 人工止损 / budget 预算熔断 / scale_in 编排侧缩容（不得与用户取消混计） */
@@ -121,6 +127,17 @@ export interface CancelStageCommand {
   /** 缺省 user（人工止损）；budget 由预算熔断器发起 */
   by?: CancelActor;
   reason?: string;
+}
+
+/** 运行中人工插话命令（ADR-015 P2 steer；by 必须是人类用户名） */
+export interface SteerStageCommand {
+  requestId: string;
+  projectId: string;
+  stageId: string;
+  /** 插话正文（纯文本，长度上限由 API 校验）；随 StageContext.steerMessages 下发 */
+  text: string;
+  /** 写入人（人类用户名；API 从登录态取，禁止调用方伪造 agent 身份） */
+  by: string;
 }
 
 /** 整条放弃命令（ADR-015 P0） */
