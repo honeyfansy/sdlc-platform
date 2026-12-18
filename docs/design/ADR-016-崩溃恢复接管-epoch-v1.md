@@ -1,6 +1,6 @@
 # ADR-016 崩溃恢复接管：同一 attempt 内的执行体接力（v1）
 
-状态：P1a 已落地（契约 3.9.0）；P1b/P1c 未开工
+状态：P1a/P1b 已落地（契约 3.9.0）；P1c 未开工
 关联：ADR-011（run 级沙箱）、ADR-012 D2/D5（runId、epoch、seq 判活）、ADR-015 P1（预算熔断）
 
 ## 一、问题
@@ -131,12 +131,16 @@ C 不需要我们做什么——workflow 是确定性的，replay 天然恢复�
 
 这一步不需要侧车改动，靠「同 runId 同目录」就能复用现场。
 
-### P1b 侧车感知 epoch 与「已完成清单」（约 1–2 天）
+### P1b 侧车感知 epoch 与「已完成清单」（已落地）
 
-1. `_runs/<runId>.json` 写 `epochs[]` + manifest。
-2. 冷启动时生成「已完成清单」并注入 prompt 段（与 ADR-014 的 `systemConstraints` 位置相邻，属于系统注入，团队不可改）。
-3. git commit 去重（`--grep=<runId>`）。
-4. 测试：模拟容器销毁 → 接管冷启动 → 断言清单来自文件系统实测、git 不重复提交。
+1. `_runs/<runId>.json`：`register_run` 合并写 `epochs[]`（同一 epoch 重复登记覆盖不增条），`record_manifest` 写 `manifest`（接管时刻的实测快照）。
+2. `snapshot_manifest` 从文件系统实测（跳过 `.git` / `node_modules` / `__pycache__` 等噪声目录，按路径排序，上限 200 条）。
+3. `_takeover_resume_block`：`epoch>0` 时生成「【接管续做（ADR-016）】」段，插在沙箱约束之后、系统约束之前——系统约束仍恒为最后一段（ADR-014 D2 不被接管打断）。清单是系统注入，团队不可改。
+4. 现场保护：`_ensure_workspace(resume=True)` 在接管代（epoch>0，目录非空）跳过 clone / checkout，只保证可写——任何「恢复干净基线」的动作都会毁掉现场；`_ensure_sandbox(preserve=True)` 接管的沙箱不清空。
+5. git 去重：commit message 追加 `DLC-Run-Id: <runId>` trailer，`find_run_commits` 按 runId 查历史；补推：无新变更、远端无分支、但本地已有本 run 的提交（上一代 commit 后 push 前崩溃）→ 补推 HEAD，不再误报 `GIT_NO_CHANGES`。
+6. 测试：`tests/test_takeover_resume.py` 9 条（epochs 累积/去重、实测 manifest、prompt 注入、现场不清、trailer、接管补推）。
+
+未做 / 边界：OpenHands conversation 的会话级复用未碰——接管方按「冷启动」处理（以 workspace 现场 + 实测清单为准）；执行体侧「能 resume 的续聊」不在 P1b 范围。
 
 ### P1c 可见性与统计口径
 
